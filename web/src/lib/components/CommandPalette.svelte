@@ -1,0 +1,525 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import Icon, { type IconName } from './Icon.svelte';
+  import type { Group } from '../types';
+
+  interface CommandItem {
+    id: string;
+    section: 'Groups' | 'Actions';
+    label: string;
+    keywords: string;
+    shortcut?: string;
+    meta?: string;
+    icon: IconName;
+    active?: boolean;
+    onSelect: () => void;
+  }
+
+  interface Props {
+    open: boolean;
+    groups: Group[];
+    activeGroupId: string | null;
+    balancesOpen?: boolean;
+    simplifyDebts?: boolean;
+    onClose: () => void;
+    onSelectGroup: (groupId: string) => void;
+    onNewExpense: () => void;
+    onNewGroup: () => void;
+    onCopyInviteLink: () => void;
+    onToggleBalances: () => void;
+    onToggleSimplifyDebts: () => void;
+    onOpenProfile: () => void;
+    onOpenShortcuts: () => void;
+  }
+
+  let {
+    open,
+    groups,
+    activeGroupId,
+    balancesOpen = true,
+    simplifyDebts = true,
+    onClose,
+    onSelectGroup,
+    onNewExpense,
+    onNewGroup,
+    onCopyInviteLink,
+    onToggleBalances,
+    onToggleSimplifyDebts,
+    onOpenProfile,
+    onOpenShortcuts,
+  }: Props = $props();
+
+  let query = $state('');
+  let highlightedIndex = $state(0);
+  let inputEl = $state<HTMLInputElement | null>(null);
+  let listEl = $state<HTMLDivElement | null>(null);
+
+  function portal(node: HTMLElement): () => void {
+    document.body.appendChild(node);
+    return () => {
+      if (node.parentNode) node.parentNode.removeChild(node);
+    };
+  }
+
+  function fuzzyScore(text: string, q: string): number {
+    const t = text.toLowerCase();
+    const s = q.toLowerCase();
+    if (!s) return 1;
+    const directIdx = t.indexOf(s);
+    if (directIdx === 0) return 100;
+    if (directIdx > 0) return 80 - directIdx * 0.2;
+
+    // Subsequence match
+    let qi = 0;
+    let score = 0;
+    let streak = 0;
+    for (let ti = 0; ti < t.length && qi < s.length; ti++) {
+      if (t[ti] === s[qi]) {
+        qi++;
+        streak++;
+        score += 4 + streak * 2;
+      } else {
+        streak = 0;
+      }
+    }
+    return qi === s.length ? score : 0;
+  }
+
+  let allItems = $derived.by<CommandItem[]>(() => {
+    const groupItems: CommandItem[] = groups.map((g) => ({
+      id: `group:${g.id}`,
+      section: 'Groups',
+      label: g.name,
+      keywords: `switch group ${g.name} ${g.default_currency}`,
+      meta: g.default_currency,
+      icon: 'users',
+      active: g.id === activeGroupId,
+      onSelect: () => onSelectGroup(g.id),
+    }));
+
+    const actionItems: CommandItem[] = [
+      {
+        id: 'action:new-expense',
+        section: 'Actions',
+        label: 'New expense',
+        keywords: 'add create expense quick add spend',
+        shortcut: 'C',
+        icon: 'plus',
+        onSelect: onNewExpense,
+      },
+      {
+        id: 'action:new-group',
+        section: 'Actions',
+        label: 'New group',
+        keywords: 'create group trip household',
+        shortcut: 'G',
+        icon: 'users',
+        onSelect: onNewGroup,
+      },
+      {
+        id: 'action:copy-invite',
+        section: 'Actions',
+        label: 'Copy invite link',
+        keywords: 'share invite link member join url',
+        shortcut: 'I',
+        icon: 'link',
+        onSelect: onCopyInviteLink,
+      },
+      {
+        id: 'action:toggle-balances',
+        section: 'Actions',
+        label: 'Toggle Balances panel',
+        keywords: 'balances sidebar panel right hide show',
+        shortcut: 'B',
+        meta: balancesOpen ? 'Visible' : 'Hidden',
+        icon: 'panel-right',
+        onSelect: onToggleBalances,
+      },
+      {
+        id: 'action:toggle-simplify',
+        section: 'Actions',
+        label: 'Toggle Simplify Debts',
+        keywords: 'simplify debts pairwise transfers minimize',
+        meta: simplifyDebts ? 'ON' : 'OFF',
+        icon: 'scale',
+        onSelect: onToggleSimplifyDebts,
+      },
+      {
+        id: 'action:profile',
+        section: 'Actions',
+        label: 'Profile & API Tokens',
+        keywords: 'profile settings payment handle api tokens keys account',
+        icon: 'key',
+        onSelect: onOpenProfile,
+      },
+      {
+        id: 'action:shortcuts',
+        section: 'Actions',
+        label: 'Keyboard shortcuts',
+        keywords: 'help hotkeys keys shortcuts reference',
+        shortcut: '?',
+        icon: 'keyboard',
+        onSelect: onOpenShortcuts,
+      },
+    ];
+
+    return [...groupItems, ...actionItems];
+  });
+
+  let filteredItems = $derived.by<CommandItem[]>(() => {
+    const q = query.trim();
+    if (!q) return allItems;
+    return allItems
+      .map((item) => ({
+        item,
+        score: Math.max(
+          fuzzyScore(item.label, q) * 1.2,
+          fuzzyScore(item.keywords, q),
+        ),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.item);
+  });
+
+  // Group filtered items preserving flat indices for arrow navigation
+  let sections = $derived.by(() => {
+    const groupRows: Array<{ item: CommandItem; flatIndex: number }> = [];
+    const actionRows: Array<{ item: CommandItem; flatIndex: number }> = [];
+    filteredItems.forEach((item, idx) => {
+      if (item.section === 'Groups') {
+        groupRows.push({ item, flatIndex: idx });
+      } else {
+        actionRows.push({ item, flatIndex: idx });
+      }
+    });
+    const out: Array<{ title: string; rows: Array<{ item: CommandItem; flatIndex: number }> }> = [];
+    if (groupRows.length > 0) out.push({ title: 'Groups', rows: groupRows });
+    if (actionRows.length > 0) out.push({ title: 'Actions', rows: actionRows });
+    return out;
+  });
+
+  function scrollHighlightedIntoView(): void {
+    tick().then(() => {
+      const el = listEl?.querySelector<HTMLElement>(
+        `[data-cmd-index="${highlightedIndex}"]`,
+      );
+      el?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function runItem(item: CommandItem): void {
+    onClose();
+    item.onSelect();
+  }
+
+  function handleKeydown(e: KeyboardEvent): void {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filteredItems.length > 0) {
+        highlightedIndex = (highlightedIndex + 1) % filteredItems.length;
+        scrollHighlightedIntoView();
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filteredItems.length > 0) {
+        highlightedIndex =
+          (highlightedIndex - 1 + filteredItems.length) % filteredItems.length;
+        scrollHighlightedIntoView();
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = filteredItems[highlightedIndex];
+      if (target) runItem(target);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  }
+
+  $effect(() => {
+    if (!open) return;
+    query = '';
+    highlightedIndex = 0;
+    tick().then(() => {
+      inputEl?.focus({ preventScroll: true });
+    });
+  });
+
+  $effect(() => {
+    const len = filteredItems.length;
+    if (highlightedIndex >= len) {
+      highlightedIndex = len > 0 ? 0 : -1;
+    }
+  });
+</script>
+
+{#if open}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    {@attach portal}
+    class="cp-backdrop"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) onClose();
+    }}
+  >
+    <div
+      class="cp-card"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      tabindex="-1"
+      onkeydown={handleKeydown}
+    >
+      <div class="cp-input-row">
+        <span class="cp-search-icon" aria-hidden="true">
+          <Icon name="search" size={15} />
+        </span>
+        <input
+          bind:this={inputEl}
+          bind:value={query}
+          type="text"
+          class="cp-input"
+          placeholder="Jump to group or run a command..."
+          aria-label="Search groups and commands"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <kbd>Esc</kbd>
+      </div>
+
+      <div bind:this={listEl} class="cp-list" role="listbox">
+        {#if filteredItems.length === 0}
+          <div class="cp-empty">No matching groups or commands</div>
+        {:else}
+          {#each sections as sec (sec.title)}
+            <div class="cp-section-label">{sec.title}</div>
+            {#each sec.rows as row (row.item.id)}
+              <button
+                type="button"
+                role="option"
+                data-cmd-index={row.flatIndex}
+                aria-selected={row.flatIndex === highlightedIndex}
+                class="cp-row {row.flatIndex === highlightedIndex ? 'highlighted' : ''}"
+                onmouseenter={() => (highlightedIndex = row.flatIndex)}
+                onclick={() => runItem(row.item)}
+              >
+                <span class="cp-row-left">
+                  <span class="cp-row-icon">
+                    <Icon name={row.item.icon} size={14} />
+                  </span>
+                  <span class="cp-row-label">{row.item.label}</span>
+                  {#if row.item.active}
+                    <span class="cp-active-pill">Current</span>
+                  {/if}
+                </span>
+
+                <span class="cp-row-right">
+                  {#if row.item.meta}
+                    <span class="cp-row-meta mono-num">{row.item.meta}</span>
+                  {/if}
+                  {#if row.item.shortcut}
+                    <kbd>{row.item.shortcut}</kbd>
+                  {/if}
+                </span>
+              </button>
+            {/each}
+          {/each}
+        {/if}
+      </div>
+
+      <div class="cp-footer">
+        <span class="cp-hint"><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+        <span class="cp-hint"><kbd>↵</kbd> select</span>
+        <span class="cp-hint"><kbd>Esc</kbd> close</span>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  :global(.cp-backdrop) {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 14vh 16px 16px;
+    background: rgba(17, 24, 39, 0.3);
+    backdrop-filter: blur(2px);
+    animation: cpFade 110ms ease-out;
+  }
+
+  @keyframes cpFade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  :global(.cp-card) {
+    width: 100%;
+    max-width: 520px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-modal);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    animation: cpPop 130ms var(--ease-out);
+  }
+
+  @keyframes cpPop {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  :global(.cp-input-row) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  :global(.cp-search-icon) {
+    display: inline-flex;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  :global(.cp-input) {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 14px;
+    color: var(--ink-primary);
+  }
+
+  :global(.cp-input::placeholder) {
+    color: var(--ink-muted);
+  }
+
+  :global(.cp-list) {
+    max-height: 340px;
+    overflow-y: auto;
+    padding: 6px;
+  }
+
+  :global(.cp-empty) {
+    padding: 28px 12px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  :global(.cp-section-label) {
+    padding: 6px 8px 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    letter-spacing: 0.02em;
+  }
+
+  :global(.cp-row) {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+    color: var(--ink-primary);
+    transition: background 75ms ease;
+  }
+
+  :global(.cp-row.highlighted) {
+    background: var(--bg-subtle);
+  }
+
+  :global(.cp-row-left) {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  :global(.cp-row-icon) {
+    display: inline-flex;
+    color: var(--ink-secondary);
+    flex-shrink: 0;
+  }
+
+  :global(.cp-row.highlighted .cp-row-icon) {
+    color: var(--ink-primary);
+  }
+
+  :global(.cp-row-label) {
+    font-size: 13px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :global(.cp-active-pill) {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--pos-ink);
+    background: var(--pos-bg);
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    flex-shrink: 0;
+  }
+
+  :global(.cp-row-right) {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  :global(.cp-row-meta) {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  :global(.cp-footer) {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-sidebar);
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  :global(.cp-hint) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+</style>

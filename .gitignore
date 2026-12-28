@@ -1,0 +1,8 @@
+.kata.local.toml
+data/
+bin/
+web/node_modules/
+web/dist/
+*.db
+*.db-wal
+*.db-shm

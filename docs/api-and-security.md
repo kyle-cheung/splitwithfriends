@@ -1,0 +1,126 @@
+# API Reference & Security Model
+
+All API routes live under `/api/v1`. A live OpenAPI 3.1.0 schema is served at `GET /api/v1/openapi.json` ([`internal/api/openapi.go`](../internal/api/openapi.go)).
+
+## Auth & Trust Boundaries
+
+Implemented in [`internal/auth/auth.go`](../internal/auth/auth.go) and [`internal/api/middleware.go`](../internal/api/middleware.go):
+
+| Mechanism | Transport | Storage | Mutating Protection | Privileges |
+| :--- | :--- | :--- | :--- | :--- |
+| **Web Session** | `swf_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` in prod/HTTPS) | SHA-256 `token_hash` in `sessions` (30-day TTL) | `X-CSRF-Token` header verified via `subtle.ConstantTimeCompare` on `POST`/`PUT`/`PATCH`/`DELETE` | Full user session (all scopes + session-only endpoints) |
+| **Agent / CLI Bearer Token** | `Authorization: Bearer swf_<token>` | SHA-256 `token_hash` in `api_tokens` (plaintext shown once at creation) | Scope-checked per route (`INSUFFICIENT_SCOPE`); revocable via `revoked_at` | Least-privilege scopes only; **blocked** from session-only endpoints (`403 SESSION_REQUIRED`) |
+
+### Supported API Token Scopes
+`read:groups`, `read:balances`, `write:expenses`, `write:settlements`, `manage:invites`, `manage:groups`.
+
+### Session-Only Endpoints (`RequireSession`)
+Bearer tokens are strictly forbidden on:
+- `PATCH /api/v1/auth/me` (profile & payout handle updates)
+- `GET/POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` (token lifecycle)
+- `POST /api/v1/join/{token}` (joining groups / claiming seats)
+
+### Idempotency (`internal/api/idempotency.go`)
+`WithIdempotency` wraps key `POST` creation routes (`POST /groups`, `POST /groups/{id}/members`, `POST /groups/{id}/invites/rotate`, `POST /groups/{id}/expenses`, `POST /groups/{id}/settlements`):
+- Triggered when `Idempotency-Key` header is present (max 256 chars).
+- Keyed by `(key, user_id)` in `idempotency_keys`; stores `(method, path, response_code, response_body)` for all `< 500` responses.
+- Reusing a key on a different method/path returns `409 IDEMPOTENCY_CONFLICT`.
+- Replays return the cached status/body with header `X-Idempotent-Replay: true`.
+- **Membership check runs BEFORE cache lookup:** For `/api/v1/groups/{id}/*`, `WithIdempotency` verifies active group membership before reading `idempotency_keys`, preventing removed members from replaying cached group responses.
+
+## Security Hardening Checklist
+
+Verified by [`internal/api/security_hardening_test.go`](../internal/api/security_hardening_test.go) and [`internal/api/integrity_hardening_test.go`](../internal/api/integrity_hardening_test.go):
+
+1. **IDOR Prevention:** Every group, member, expense, settlement, balance, and digest endpoint verifies the caller is a current member of the target group (`403 FORBIDDEN` if non-member, `404 NOT_FOUND` if nonexistent). Group deletion and role changes additionally require `role == 'owner'`.
+2. **Invite Token Isolation & Log Redaction:**
+   - `groupDTO` (`GET /groups`, `GET /groups/{id}`) intentionally omits `invite_token`.
+   - `invite_token` is only returned by `GET /api/v1/groups/{id}/invites` and `POST /api/v1/groups/{id}/invites/rotate`, both gated by `manage:invites`.
+   - `redactLogPath()` in `router.go` rewrites `/join/<token>` and `/api/v1/join/<token>` to `[redacted]` in both access logs and panic recovery logs.
+3. **Constant-Time Login & Password Limits:**
+   - Passwords require 6–72 bytes (`bcrypt.DefaultCost`).
+   - `AuthenticateUser` performs a dummy bcrypt verification (`getDummyPasswordHash()`) when an email is not found so unknown emails do not return faster than wrong passwords.
+4. **Rate Limiting:** Per-IP token bucket (`10,000` max buckets, `10m` TTL) returns `429 RATE_LIMITED` + `Retry-After` on `/api/v1/auth/{login,signup,register}` (20/min, burst 30) and `/api/v1/join/*` (30/min, burst 40).
+5. **Request Size & Strict JSON:** `DecodeJSON` enforces `MaxJSONBodyBytes = 1 MB` (`413 BODY_TOO_LARGE`) and rejects trailing JSON tokens (`400 INVALID_JSON`).
+6. **Browser Security Headers:** Every response sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy` (`default-src 'self'; script-src 'self'; frame-ancestors 'none'; object-src 'none'`; Google Fonts allowed for styles/fonts).
+7. **Payment Deep-Link & Handle Sanitization (`SettleModal.svelte`):**
+   - `sanitizePaymentHandle` strips leading `@`/`$` and rejects URL schemes, whitespace, slashes, query/fragment/control chars (and restricts Cash App `$Cashtag` to `[A-Za-z0-9_-]+`).
+   - Venmo (`venmo://paycharge?...`) and Cash App (`https://cash.app/$tag/...`) deep links **only include the numeric amount when `currency === "USD"`**; non-USD settlements omit the amount and show a conversion reminder.
+
+## `/api/v1` Endpoint Map
+
+### Auth & API Tokens (`internal/api/auth_handlers.go`)
+| Method & Path | Auth / Scope | Notes |
+| :--- | :--- | :--- |
+| `POST /api/v1/auth/signup` (alias `/register`) | Public (rate-limited) | Creates user, sets `swf_session` cookie, returns `{user, csrf_token}` (`201`) |
+| `POST /api/v1/auth/login` | Public (rate-limited) | Constant-time bcrypt login, sets cookie, returns `{user, csrf_token}` (`200`) |
+| `POST /api/v1/auth/logout` | Any auth | Deletes session row and clears cookie |
+| `GET /api/v1/auth/me` | Any auth | Returns `{user, csrf_token?}` |
+| `PATCH /api/v1/auth/me` | **Session only** | Updates `name`, `payment_method`, `payment_handle` |
+| `GET /api/v1/tokens` | **Session only** | Lists user's tokens (metadata + `token_prefix` only) |
+| `POST /api/v1/tokens` | **Session only** | Creates scoped `swf_...` token; returns one-time `plaintext` (`201`) |
+| `DELETE /api/v1/tokens/{id}` | **Session only** | Revokes token (`revoked_at`) |
+
+### Groups & Members (`internal/api/groups.go`)
+| Method & Path | Auth / Scope | Notes |
+| :--- | :--- | :--- |
+| `GET /api/v1/groups` | `read:groups` | Lists caller's groups (includes `members` & `total_spend_by_currency`; no `invite_token`) |
+| `POST /api/v1/groups` | `manage:groups` + Idem | Creates group + owner + optional `initial_members` placeholders (`201`) |
+| `GET /api/v1/groups/{id}` | `read:groups` | Group detail DTO (member check) |
+| `PATCH /api/v1/groups/{id}` | `manage:groups` | Updates name, currencies, `default_split_type`, `simplify_debts` |
+| `DELETE /api/v1/groups/{id}` | `manage:groups` (owner) | Deletes group (`204`) |
+| `GET /api/v1/groups/{id}/members` | `read:groups` | Lists members with joined user payout info |
+| `POST /api/v1/groups/{id}/members` | `manage:groups` + Idem | Adds unclaimed placeholder member (optional `backfill_historical` / `add_to_historical_equal_expenses`; returns member fields + `backfilled_expense_count`) (`201`) |
+| `PATCH /api/v1/groups/{id}/members/{memberId}` | `manage:groups` | Updates `display_name`; `role` change requires owner (blocks demoting last owner) |
+| `DELETE /api/v1/groups/{id}/members/{memberId}` | `manage:groups` | Removes member (blocks if member has activity or is last owner) (`204`) |
+
+### Invites & Join (`internal/api/invites.go`)
+| Method & Path | Auth / Scope | Notes |
+| :--- | :--- | :--- |
+| `GET /api/v1/groups/{id}/invites` | `manage:invites` | Returns `{group_id, invite_token, invite_url, backfill_eligible_expense_count}` |
+| `POST /api/v1/groups/{id}/invites/rotate` | `manage:invites` + Idem | Rotates 128-bit invite token, invalidating prior link (returns `backfill_eligible_expense_count`) |
+| `GET /api/v1/join/{token}` | Public (rate-limited) | Preview: group name, currencies, `unclaimed_members`, `backfill_eligible_count`, `already_member` |
+| `POST /api/v1/join/{token}` | **Session only** (rate-limited) | Claim `claim_member_id` OR join as new member (with optional `add_to_historical_equal_expenses` & payout info) |
+
+### Expenses & Bulk Operations (`internal/api/expenses.go`)
+| Method & Path | Auth / Scope | Notes |
+| :--- | :--- | :--- |
+| `GET /api/v1/groups/{id}/expenses` | `read:groups` | Filters: `member_id`, `paid_by_member_id`/`paid_by`, `currency`, `status`/`settled` (`all`/`settled`/`unsettled`), `from`/`to`, `q`, `limit`, `offset` |
+| `POST /api/v1/groups/{id}/expenses` | `write:expenses` + Idem | Creates expense + computed splits (`201`) |
+| `PATCH /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk update of currency, payer, or equal split reset |
+| `DELETE /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk soft-delete (rejects if any has active settlements) |
+| `GET /api/v1/expenses/{id}` | `read:groups` | Single active expense with splits |
+| `PATCH /api/v1/expenses/{id}` | `write:expenses` | Atomic read-modify-write via `PatchExpense`; preserves `settled_minor` |
+| `DELETE /api/v1/expenses/{id}` | `write:expenses` | Soft-deletes expense (rejects if active settlements exist) (`204`) |
+| `POST /api/v1/expenses/{id}/restore` | `write:expenses` | Restores soft-deleted expense |
+
+### Settlements (`internal/api/settlements.go`)
+| Method & Path | Auth / Scope | Notes |
+| :--- | :--- | :--- |
+| `GET /api/v1/groups/{id}/settlements` | `read:balances` | Lists settlements (`?include_voided=true` optional) |
+| `POST /api/v1/groups/{id}/settlements` | `write:settlements` + Idem | Modes: `expense_split`, `balance_total`, `partial` (`201`) |
+| `POST /api/v1/settlements/{id}/void` (alias `DELETE /api/v1/settlements/{id}`) | `write:settlements` | Atomically voids settlement and rolls back `expense_splits.settled_minor` |
+
+### Balances, Cross-Group Search, Digest & Meta (`internal/api/balances.go`, `openapi.go`)
+| Method & Path | Auth / Scope | Notes |
+| :--- | :--- | :--- |
+| `GET /api/v1/groups/{id}/balances` | `read:balances` | Per-currency `member_balances`, active `transfers`, `simplified_transfers`, `direct_transfers`/`pairwise_transfers`, `unsettled_splits` |
+| `GET /api/v1/balances/search` | `read:balances` | Cross-group search (`member`, `group_id`, `group`, `currency`, `status=unsettled\|settled\|all`) |
+| `GET /api/v1/groups/{id}/digest` | `read:balances` | Compact agent summary: balances, oldest unsettled expenses (w/ `age_days`), recent expenses/settlements, unclaimed seats |
+| `GET /api/v1/openapi.json` | Public | Cached OpenAPI 3.1.0 specification |
+| `GET /healthz` | Public | DB ping readiness probe (`200` / `503`) |
+
+## Canonical Error Envelope & Codes
+
+All API errors return `{"error": {"code": "...", "message": "...", "details": {...}}}` ([`internal/api/errors.go`](../internal/api/errors.go)):
+
+| HTTP | Codes |
+| :--- | :--- |
+| `400` | `INVALID_JSON`, `VALIDATION_ERROR`, `INVALID_AMOUNT`, `UNSUPPORTED_CURRENCY`, `CURRENCY_NOT_ALLOWED`, `NO_PARTICIPANTS`, `DUPLICATE_PARTICIPANT`, `INVALID_PARTICIPANT`, `INVALID_SPLIT_TYPE`, `SPLIT_SUM_MISMATCH`, `PERCENTAGE_SUM_MISMATCH`, `AMOUNT_EXCEEDS_REMAINING` |
+| `401` | `UNAUTHORIZED`, `INVALID_CREDENTIALS` |
+| `403` | `FORBIDDEN`, `CSRF_INVALID`, `INSUFFICIENT_SCOPE`, `SESSION_REQUIRED` |
+| `404` | `NOT_FOUND`, `INVITE_NOT_FOUND` |
+| `409` | `EMAIL_TAKEN`, `IDEMPOTENCY_CONFLICT`, `MEMBER_HAS_ACTIVITY`, `CANNOT_REMOVE_LAST_OWNER`, `ALREADY_MEMBER`, `SEAT_ALREADY_CLAIMED`, `EXPENSE_HAS_SETTLEMENTS`, `ALREADY_SETTLED`, `OVERPAYMENT`, `ALREADY_VOIDED` |
+| `413` | `BODY_TOO_LARGE` |
+| `429` | `RATE_LIMITED` (includes `Retry-After` header) |
+| `500` | `INTERNAL_ERROR` |
