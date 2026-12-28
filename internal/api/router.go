@@ -1,0 +1,373 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kyle-cheung/splitwithfriends/internal/auth"
+	"github.com/kyle-cheung/splitwithfriends/internal/config"
+	"github.com/kyle-cheung/splitwithfriends/internal/store"
+)
+
+const (
+	contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+
+	defaultAuthRatePerSec   = 20.0 / 60.0 // 20 req/min sustained
+	defaultAuthRateBurst    = 30
+	defaultJoinRatePerSec   = 30.0 / 60.0 // 30 req/min sustained
+	defaultJoinRateBurst    = 40
+	defaultLimiterTTL       = 10 * time.Minute
+	defaultLimiterCleanup   = 1 * time.Minute
+	defaultLimiterMaxBucket = 10000
+)
+
+// NewRouter constructs the unified HTTP handler wiring healthz, all API route groups,
+// OpenAPI discovery, optional embedded SPA assets, authentication, rate limiting,
+// panic recovery, structured access logging, and browser security headers.
+func NewRouter(st *store.Store, cfg config.Config, distFS fs.FS) http.Handler {
+	authSvc := auth.NewService(st)
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if err := st.Ping(ctx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"status": "error",
+				"error":  "database unavailable",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+
+	NewAuthHandlers(authSvc, cfg).RegisterRoutes(mux, RequireAuth)
+	NewGroupHandlers(st, cfg).RegisterRoutes(mux)
+	NewExpenseHandlers(st).RegisterRoutes(mux)
+	NewSettlementHandlers(st).RegisterRoutes(mux)
+	NewBalanceHandlers(st).RegisterRoutes(mux)
+	RegisterOpenAPIRoutes(mux)
+
+	if distFS != nil {
+		mux.Handle("/", NewSPAHandler(distFS))
+	}
+
+	authLimiter := newIPRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
+	joinLimiter := newIPRateLimiter(defaultJoinRatePerSec, defaultJoinRateBurst)
+
+	var handler http.Handler = Authenticate(authSvc, mux)
+	handler = routeRateLimitMiddleware(authLimiter, joinLimiter, handler)
+	handler = RecoverMiddleware(handler)
+	handler = accessLogMiddleware(handler)
+	handler = securityHeadersMiddleware(handler)
+	return handler
+}
+
+type statusResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	bytes       int
+	wroteHeader bool
+}
+
+func (w *statusResponseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.status = code
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusResponseWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += n
+	return n, err
+}
+
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		next.ServeHTTP(w, r)
+	})
+}
+
+type ipBucket struct {
+	tokens     float64
+	lastRefill time.Time
+	lastSeen   time.Time
+}
+
+type ipRateLimiter struct {
+	mu              sync.Mutex
+	ratePerSec      float64
+	burst           float64
+	ttl             time.Duration
+	cleanupInterval time.Duration
+	maxBuckets      int
+	lastCleanup     time.Time
+	nowFunc         func() time.Time
+	buckets         map[string]*ipBucket
+}
+
+func newIPRateLimiter(ratePerSec float64, burst int) *ipRateLimiter {
+	if ratePerSec <= 0 {
+		ratePerSec = 1
+	}
+	if burst < 1 {
+		burst = 1
+	}
+	now := time.Now()
+	return &ipRateLimiter{
+		ratePerSec:      ratePerSec,
+		burst:           float64(burst),
+		ttl:             defaultLimiterTTL,
+		cleanupInterval: defaultLimiterCleanup,
+		maxBuckets:      defaultLimiterMaxBucket,
+		lastCleanup:     now,
+		nowFunc:         time.Now,
+		buckets:         make(map[string]*ipBucket),
+	}
+}
+
+func (l *ipRateLimiter) allow(ip string) (bool, time.Duration) {
+	now := l.nowFunc()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if now.Sub(l.lastCleanup) >= l.cleanupInterval || len(l.buckets) >= l.maxBuckets {
+		l.cleanupLocked(now)
+	}
+
+	b, ok := l.buckets[ip]
+	if !ok {
+		if len(l.buckets) >= l.maxBuckets {
+			l.evictOldestLocked()
+		}
+		b = &ipBucket{
+			tokens:     l.burst,
+			lastRefill: now,
+			lastSeen:   now,
+		}
+		l.buckets[ip] = b
+	} else {
+		if elapsed := now.Sub(b.lastRefill).Seconds(); elapsed > 0 {
+			b.tokens = math.Min(l.burst, b.tokens+elapsed*l.ratePerSec)
+			b.lastRefill = now
+		}
+		b.lastSeen = now
+	}
+
+	if b.tokens >= 1.0 {
+		b.tokens -= 1.0
+		return true, 0
+	}
+
+	needed := 1.0 - b.tokens
+	waitSeconds := math.Ceil(needed / l.ratePerSec)
+	if waitSeconds < 1 {
+		waitSeconds = 1
+	}
+	return false, time.Duration(waitSeconds) * time.Second
+}
+
+func (l *ipRateLimiter) cleanupLocked(now time.Time) {
+	cutoff := now.Add(-l.ttl)
+	for ip, b := range l.buckets {
+		if b.lastSeen.Before(cutoff) {
+			delete(l.buckets, ip)
+		}
+	}
+	l.lastCleanup = now
+}
+
+func (l *ipRateLimiter) evictOldestLocked() {
+	var oldestIP string
+	var oldestTime time.Time
+	first := true
+	for ip, b := range l.buckets {
+		if first || b.lastSeen.Before(oldestTime) {
+			oldestIP = ip
+			oldestTime = b.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(l.buckets, oldestIP)
+	}
+}
+
+func (l *ipRateLimiter) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if allowed, retryAfter := l.allow(clientIP(r)); !allowed {
+			writeRateLimited(w, retryAfter)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func routeRateLimitMiddleware(authLimiter, joinLimiter *ipRateLimiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var limiter *ipRateLimiter
+		switch {
+		case r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/signup" || r.URL.Path == "/api/v1/auth/register":
+			limiter = authLimiter
+		case strings.HasPrefix(r.URL.Path, "/api/v1/join/"):
+			limiter = joinLimiter
+		}
+
+		if limiter != nil {
+			if allowed, retryAfter := limiter.allow(clientIP(r)); !allowed {
+				writeRateLimited(w, retryAfter)
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
+	secs := int(math.Ceil(retryAfter.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	WriteError(
+		w,
+		http.StatusTooManyRequests,
+		"RATE_LIMITED",
+		"Too many requests, please try again later",
+		map[string]any{"retry_after_seconds": secs},
+	)
+}
+
+func clientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first := xff
+		if idx := strings.IndexByte(first, ','); idx >= 0 {
+			first = first[:idx]
+		}
+		first = strings.TrimSpace(first)
+		if first != "" {
+			if host, _, err := net.SplitHostPort(first); err == nil && host != "" {
+				return host
+			}
+			return first
+		}
+	}
+	remote := strings.TrimSpace(r.RemoteAddr)
+	if remote != "" {
+		if host, _, err := net.SplitHostPort(remote); err == nil && host != "" {
+			return host
+		}
+		return remote
+	}
+	return "unknown"
+}
+
+// redactLogPath replaces any invite token segment following /join/ or /api/v1/join/
+// with [redacted] so secret invite tokens are never written to access or panic logs.
+func redactLogPath(path string) string {
+	for _, prefix := range []string{"/api/v1/join/", "/join/"} {
+		if strings.HasPrefix(path, prefix) {
+			rest := strings.TrimLeft(path[len(prefix):], "/")
+			if rest == "" {
+				return path
+			}
+			if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+				return prefix + "[redacted]" + rest[idx:]
+			}
+			return prefix + "[redacted]"
+		}
+	}
+	return path
+}
+
+// RecoverMiddleware catches panics from downstream handlers and returns a clean
+// 500 INTERNAL_ERROR JSON response for API routes (or plain 500 for non-API routes).
+func RecoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sr, ok := w.(*statusResponseWriter)
+		if !ok {
+			sr = &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		}
+
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Default().Error(
+					"http handler panic",
+					"method", r.Method,
+					"path", redactLogPath(r.URL.Path),
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				if !sr.wroteHeader {
+					if isAPIPath(r.URL.Path) {
+						WriteError(sr, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
+					} else {
+						http.Error(sr, "Internal Server Error", http.StatusInternalServerError)
+					}
+				}
+			}
+		}()
+
+		next.ServeHTTP(sr, r)
+	})
+}
+
+func accessLogMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sr := &statusResponseWriter{
+			ResponseWriter: w,
+			status:         http.StatusOK,
+		}
+
+		next.ServeHTTP(sr, r)
+
+		if r.URL.Path == "/healthz" && sr.status < http.StatusBadRequest {
+			return
+		}
+
+		slog.Default().Info(
+			"http request",
+			"method", r.Method,
+			"path", redactLogPath(r.URL.Path),
+			"status", sr.status,
+			"bytes", sr.bytes,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}
+
+func isAPIPath(p string) bool {
+	return p == "/api" || strings.HasPrefix(p, "/api/") || p == "/healthz"
+}

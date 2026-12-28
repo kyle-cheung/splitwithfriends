@@ -1,0 +1,260 @@
+<script lang="ts">
+  import { tick, type Snippet } from 'svelte';
+  import Icon from './Icon.svelte';
+
+  interface Props {
+    open: boolean;
+    onClose: () => void;
+    title?: string;
+    subtitle?: string;
+    size?: 'sm' | 'md' | 'lg';
+    closeOnBackdrop?: boolean;
+    closeOnEscape?: boolean;
+    hideCloseButton?: boolean;
+    ariaLabel?: string;
+    children: Snippet;
+    headerExtra?: Snippet;
+    footer?: Snippet;
+  }
+
+  let {
+    open,
+    onClose,
+    title,
+    subtitle,
+    size = 'md',
+    closeOnBackdrop = true,
+    closeOnEscape = true,
+    hideCloseButton = false,
+    ariaLabel,
+    children,
+    headerExtra,
+    footer,
+  }: Props = $props();
+
+  let dialogEl = $state<HTMLDivElement | null>(null);
+  let previouslyFocused: HTMLElement | null = null;
+
+  const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
+
+  function portal(node: HTMLElement): () => void {
+    document.body.appendChild(node);
+    return () => {
+      if (node.parentNode) {
+        node.parentNode.removeChild(node);
+      }
+    };
+  }
+
+  $effect(() => {
+    if (!open) return;
+
+    previouslyFocused = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    tick().then(() => {
+      if (!dialogEl) return;
+      const autoFocusTarget = dialogEl.querySelector<HTMLElement>(
+        '[data-autofocus], input:not([disabled]), textarea:not([disabled]), button:not([disabled])',
+      );
+      if (autoFocusTarget) {
+        autoFocusTarget.focus({ preventScroll: true });
+      } else {
+        dialogEl.focus({ preventScroll: true });
+      }
+    });
+
+    const handleKeydown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && closeOnEscape) {
+        if (e.defaultPrevented || document.querySelector('.ps-menu, .sp-popover')) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeydown);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeydown);
+      document.body.style.overflow = prevOverflow;
+      previouslyFocused?.focus?.({ preventScroll: true });
+    };
+  });
+
+  function handleBackdropClick(e: MouseEvent): void {
+    if (closeOnBackdrop && e.target === e.currentTarget) {
+      onClose();
+    }
+  }
+</script>
+
+{#if open}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div {@attach portal} class="modal-backdrop" onclick={handleBackdropClick}>
+    <div
+      bind:this={dialogEl}
+      class="modal-card size-{size}"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={title ? titleId : undefined}
+      aria-label={!title ? (ariaLabel ?? 'Dialog') : undefined}
+      tabindex="-1"
+    >
+      {#if title || !hideCloseButton || headerExtra}
+        <div class="modal-header">
+          <div class="modal-heading">
+            {#if title}
+              <h2 id={titleId} class="modal-title">{title}</h2>
+            {/if}
+            {#if subtitle}
+              <p class="modal-subtitle">{subtitle}</p>
+            {/if}
+          </div>
+          <div class="modal-header-actions">
+            {#if headerExtra}
+              {@render headerExtra()}
+            {/if}
+            {#if !hideCloseButton}
+              <button
+                type="button"
+                class="btn-icon"
+                aria-label="Close modal"
+                onclick={onClose}
+              >
+                <Icon name="x" size={15} />
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/if}
+
+      <div class="modal-body">
+        {@render children()}
+      </div>
+
+      {#if footer}
+        <div class="modal-footer">
+          {@render footer()}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  :global(.modal-backdrop) {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(17, 24, 39, 0.34);
+    backdrop-filter: blur(2px);
+    animation: modalFadeIn 120ms ease-out;
+  }
+
+  :global(.modal-card) {
+    width: 100%;
+    max-height: calc(100vh - 32px);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-modal);
+    overflow: hidden;
+    outline: none;
+    animation: modalPopIn 140ms var(--ease-out);
+  }
+
+  :global(.modal-card.size-sm) {
+    max-width: 380px;
+  }
+
+  :global(.modal-card.size-md) {
+    max-width: 460px;
+  }
+
+  :global(.modal-card.size-lg) {
+    max-width: 580px;
+  }
+
+  :global(.modal-header) {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border-hairline);
+    flex-shrink: 0;
+  }
+
+  :global(.modal-heading) {
+    min-width: 0;
+  }
+
+  :global(.modal-title) {
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--ink-primary);
+    line-height: 1.3;
+  }
+
+  :global(.modal-subtitle) {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+
+  :global(.modal-header-actions) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  :global(.modal-body) {
+    padding: 16px 18px;
+    overflow-y: auto;
+    flex: 1;
+  }
+
+  :global(.modal-footer) {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 18px;
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-sidebar);
+    flex-shrink: 0;
+  }
+
+  @keyframes modalFadeIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes modalPopIn {
+    from {
+      opacity: 0;
+      transform: translateY(4px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+</style>

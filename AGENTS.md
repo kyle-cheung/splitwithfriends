@@ -1,0 +1,70 @@
+# SplitWithFriends — Agent & Contributor Guide
+
+Self-hosted group expense splitting web app and agent-friendly REST API.
+**Stack:** Go 1.25 (`net/http` `ServeMux`) + pure-Go SQLite WAL (`modernc.org/sqlite`) + Svelte 5 (runes, Vite 6, TypeScript) embedded into a single static binary via `//go:embed all:dist` and deployed on Railway.
+
+## Quick Commands
+
+```bash
+# Run API (port 8080) and Vite dev server (port 5173, proxies /api and /healthz -> :8080)
+make dev-api
+make dev-web
+
+# Typecheck Svelte + TypeScript
+cd web && npm run check
+
+# Run full Go test suite with race detector
+go test -race ./...
+
+# Build embedded production binary (builds web/dist first, then CGO_ENABLED=0 Go binary)
+make build
+```
+
+## Topic Index (Where to Read Before Touching Code)
+
+Read only the doc(s) relevant to your task instead of loading the entire repository:
+
+| Task Area | Read First | Key Source Files |
+| :--- | :--- | :--- |
+| Server bootstrap, middleware, DB schema, migrations, Railway deploy | [`docs/architecture.md`](docs/architecture.md) | `cmd/server/main.go`, `internal/config/config.go`, `internal/api/router.go`, `internal/store/db.go`, `internal/store/migrations/001_init.sql`, `Dockerfile`, `railway.toml` |
+| Currencies, split math, balances, Simplify Debts, settlements, seat claiming & backfill | [`docs/financial-model.md`](docs/financial-model.md) | `internal/domain/currency.go`, `internal/split/split.go`, `internal/split/ledger.go`, `internal/store/expenses.go`, `internal/store/settlements.go`, `internal/store/invites.go`, `web/src/lib/currency.ts` |
+| Auth (sessions/CSRF vs Bearer tokens), scopes, rate limits, security hardening, `/api/v1` routes & error codes | [`docs/api-and-security.md`](docs/api-and-security.md) | `internal/auth/auth.go`, `internal/api/middleware.go`, `internal/api/idempotency.go`, `internal/api/errors.go`, `internal/api/*_handlers.go`, `internal/api/openapi.go` |
+| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile drawers, Landing Page reuse | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/components/SettleModal.svelte` |
+
+## Non-Negotiable Invariants
+
+1. **Exact Integer Money Only:** All amounts are `int64` minor units (`*_minor`), never floating-point. Positive amounts are capped at `domain.MaxAmountMinor` (`1_000_000_000_000_000`). Keep Go (`ParseAmountToMinor`) and TypeScript (`parseToMinor` with `BigInt`) parsing semantics in lockstep, including 0-decimal currencies (`VND`, `JPY`, `KRW`, `IDR`, `TWD`).
+2. **Financial Integrity & Ledger Conservation:**
+   - Per currency, `SUM(net_by_member)` MUST equal `0` (`paid - owed_shares + settlements_sent - settlements_received`).
+   - **Never silently clamp `settled_minor`** on expense edits; reject edits that change payer/settle currency, drop settled participants, or lower `share_minor < settled_minor` (`409 EXPENSE_HAS_SETTLEMENTS`), and reject deletes/bulk-deletes on expenses with active non-voided settlements.
+   - Enforce overpayment caps (`409 OVERPAYMENT`), already-settled guards (`409 ALREADY_SETTLED`), and simplified-settlement double-pay protection (`ErrMemberNetSettled`).
+3. **Security & Trust Boundaries:**
+   - Never expose `invite_token` in general group DTOs (`GET /groups`, `GET /groups/{id}`) or access/panic logs (`redactLogPath` replaces `/join/<token>` and `/api/v1/join/<token>` with `[redacted]`).
+   - Verify group membership on every group, member, expense, settlement, balance, digest, and **idempotency replay** check (before reading `idempotency_keys`).
+   - Keep `PATCH /api/v1/auth/me`, `POST /api/v1/join/{token}`, and `/api/v1/tokens*` strictly **session-only** (`RequireSession`); never allow Bearer tokens there.
+   - Sanitize external payment handles and only pass numeric amounts to Venmo/Cash App deep links when `currency == "USD"`.
+4. **UI & Interaction Contract:**
+   - **Zero native `<select>` elements** anywhere in `web/src/` — always use `PopoverSelect.svelte`.
+   - Use natural **Arrow keys (`↑`/`↓`)** for table navigation — **no `J`/`K` shortcuts**.
+   - **No expense categories** and **no top KPI summary banner** above the expense table.
+   - Enforce `group.available_currencies` in pickers and backend store validation.
+
+## Living Docs Maintenance Rule
+
+> **Update docs in the same change.** Whenever you modify the SQLite schema, HTTP routes/middleware, split or settlement math, security boundaries, design tokens, or UI conventions, update the corresponding `docs/*.md` file (and this index if needed) in the same commit/PR. If a doc disagrees with actual code, verify which is correct and fix the drift immediately.
+
+## Issue Tracking (Kata)
+
+This repo tracks work with `kata`:
+
+```bash
+kata list --agent              # View open issues and epics
+kata claim <id>                # Claim an issue before starting work
+kata close <id> --done         # Mark completed work
+```
+
+Active epics:
+- `0c9e` — MVP: SplitWithFriends Go Web App & Agent API (closed)
+- `0ja3` — Epic: Itemized Expenses, Receipt Scanning & Collaborative Allocation
+- `yhgb` — Epic: Use-Case-Driven Interactive Marketing Landing Pages (Vacation Expenses, Night Out Downtown, Splitting Dinner)
+- `9ypj` — Phase 2: Textable Receipt Agent, MCP/CLI & Future Quality-of-Life

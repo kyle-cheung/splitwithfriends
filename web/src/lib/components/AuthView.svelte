@@ -1,0 +1,432 @@
+<script lang="ts">
+  import Icon from './Icon.svelte';
+  import PopoverSelect from './PopoverSelect.svelte';
+  import {
+    appState,
+    AUTH_PAYMENT_METHOD_OPTIONS,
+    extractErrorMessage,
+    getPaymentHandleLabel,
+    getPaymentHandlePlaceholder,
+  } from '../stores/app.svelte';
+  import type { PaymentMethod } from '../types';
+
+  interface Props {
+    initialMode?: 'login' | 'register';
+    subtitle?: string;
+    onAuthenticated?: () => void;
+    embedded?: boolean;
+  }
+
+  let {
+    initialMode = 'login',
+    subtitle,
+    onAuthenticated,
+    embedded = false,
+  }: Props = $props();
+
+  let mode = $state<'login' | 'register'>('login');
+  let name = $state('');
+  let email = $state('');
+  let password = $state('');
+  let paymentMethod = $state<PaymentMethod>('');
+  let paymentHandle = $state('');
+  let submitting = $state(false);
+  let errorMessage = $state('');
+
+  $effect(() => {
+    mode = initialMode;
+  });
+
+  function switchMode(next: 'login' | 'register'): void {
+    mode = next;
+    errorMessage = '';
+  }
+
+  function handlePaymentMethodSelect(val: string): void {
+    paymentMethod = val as PaymentMethod;
+    if (!val) {
+      paymentHandle = '';
+    }
+  }
+
+  async function handleSubmit(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    if (submitting) return;
+
+    errorMessage = '';
+    const trimmedEmail = email.trim();
+    const trimmedName = name.trim();
+
+    if (mode === 'register' && !trimmedName) {
+      errorMessage = 'Please enter your name.';
+      return;
+    }
+    if (!trimmedEmail) {
+      errorMessage = 'Please enter your email address.';
+      return;
+    }
+    if (!password) {
+      errorMessage = 'Please enter a password.';
+      return;
+    }
+
+    submitting = true;
+    try {
+      if (mode === 'login') {
+        await appState.login({
+          email: trimmedEmail,
+          password,
+        });
+      } else {
+        await appState.register({
+          name: trimmedName,
+          email: trimmedEmail,
+          password,
+          ...(paymentMethod ? { payment_method: paymentMethod } : {}),
+          ...(paymentMethod && paymentHandle.trim()
+            ? { payment_handle: paymentHandle.trim() }
+            : {}),
+        });
+      }
+      onAuthenticated?.();
+    } catch (err) {
+      errorMessage = extractErrorMessage(
+        err,
+        mode === 'login' ? 'Sign in failed. Please check your credentials.' : 'Could not create account.',
+      );
+    } finally {
+      submitting = false;
+    }
+  }
+</script>
+
+<div class="auth-shell {embedded ? 'embedded' : ''}">
+  <div class="auth-card">
+    {#if !embedded}
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <Icon name="scale" size={14} strokeWidth={2.1} />
+        </span>
+        <span class="brand-name">SplitWithFriends</span>
+      </div>
+    {/if}
+
+    {#if subtitle}
+      <p class="auth-subtitle">{subtitle}</p>
+    {:else if !embedded}
+      <p class="auth-subtitle">
+        {mode === 'login'
+          ? 'Sign in to track shared expenses and balances.'
+          : 'Create an account to start splitting expenses cleanly.'}
+      </p>
+    {/if}
+
+    <div class="mode-tabs" role="tablist" aria-label="Authentication mode">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={mode === 'login'}
+        class="mode-tab {mode === 'login' ? 'active' : ''}"
+        onclick={() => switchMode('login')}
+      >
+        Sign in
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={mode === 'register'}
+        class="mode-tab {mode === 'register' ? 'active' : ''}"
+        onclick={() => switchMode('register')}
+      >
+        Create account
+      </button>
+    </div>
+
+    {#if errorMessage}
+      <div class="auth-error" role="alert">
+        <Icon name="alert-circle" size={14} />
+        <span>{errorMessage}</span>
+      </div>
+    {/if}
+
+    <form class="auth-form" onsubmit={handleSubmit} novalidate>
+      {#if mode === 'register'}
+        <div class="field">
+          <label class="field-label" for="auth-name">Name</label>
+          <input
+            id="auth-name"
+            class="input auth-input"
+            type="text"
+            bind:value={name}
+            placeholder="Alex Chen"
+            autocomplete="name"
+            required
+            disabled={submitting}
+          />
+        </div>
+      {/if}
+
+      <div class="field">
+        <label class="field-label" for="auth-email">Email</label>
+        <input
+          id="auth-email"
+          class="input auth-input"
+          type="email"
+          bind:value={email}
+          placeholder="you@example.com"
+          autocomplete="email"
+          required
+          disabled={submitting}
+        />
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="auth-password">Password</label>
+        <input
+          id="auth-password"
+          class="input auth-input"
+          type="password"
+          bind:value={password}
+          placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter password'}
+          autocomplete={mode === 'register' ? 'new-password' : 'current-password'}
+          required
+          disabled={submitting}
+        />
+      </div>
+
+      {#if mode === 'register'}
+        <div class="payment-section">
+          <div class="payment-section-header">
+            <span class="field-label">Default payment method</span>
+            <span class="optional-tag">Optional</span>
+          </div>
+
+          <PopoverSelect
+            options={AUTH_PAYMENT_METHOD_OPTIONS}
+            value={paymentMethod}
+            onSelect={handlePaymentMethodSelect}
+            placeholder="None"
+            ariaLabel="Default payment method"
+            disabled={submitting}
+            class="auth-select-full"
+          />
+
+          {#if paymentMethod}
+            <div class="field handle-field">
+              <label class="field-label" for="auth-payment-handle">
+                {getPaymentHandleLabel(paymentMethod)}
+              </label>
+              <input
+                id="auth-payment-handle"
+                class="input auth-input"
+                type="text"
+                bind:value={paymentHandle}
+                placeholder={getPaymentHandlePlaceholder(paymentMethod)}
+                disabled={submitting}
+              />
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      <button type="submit" class="btn btn-primary auth-submit" disabled={submitting}>
+        {#if submitting}
+          {mode === 'login' ? 'Signing in...' : 'Creating account...'}
+        {:else}
+          {mode === 'login' ? 'Sign in' : 'Create account'}
+        {/if}
+      </button>
+    </form>
+  </div>
+</div>
+
+<style>
+  .auth-shell {
+    min-height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+    background: var(--bg-sidebar);
+  }
+
+  .auth-shell.embedded {
+    min-height: auto;
+    padding: 0;
+    background: transparent;
+  }
+
+  .auth-card {
+    width: 100%;
+    max-width: 396px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .auth-shell.embedded .auth-card {
+    max-width: none;
+    box-shadow: none;
+    padding: 20px;
+  }
+
+  .auth-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-sm);
+    background: var(--action-primary);
+    color: var(--ink-inverse);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--ink-primary);
+  }
+
+  .auth-subtitle {
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    margin-bottom: 16px;
+    line-height: 1.45;
+  }
+
+  .mode-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    padding: 3px;
+    background: var(--bg-subtle);
+    border-radius: var(--radius-md);
+    margin-bottom: 16px;
+  }
+
+  .mode-tab {
+    height: 30px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease,
+      box-shadow var(--dur-fast) ease;
+  }
+
+  .mode-tab:hover:not(.active) {
+    color: var(--ink-primary);
+  }
+
+  .mode-tab.active {
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .auth-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 9px 10px;
+    margin-bottom: 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--neg-border);
+    background: var(--neg-bg);
+    color: var(--neg-ink);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .auth-error :global(.ic) {
+    margin-top: 1px;
+  }
+
+  .auth-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .field-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+  }
+
+  .auth-input {
+    height: 34px;
+  }
+
+  .payment-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+    margin-top: 2px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .payment-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .optional-tag {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .handle-field {
+    margin-top: 2px;
+  }
+
+  .auth-form :global(.auth-select-full) {
+    width: 100%;
+    height: 34px;
+  }
+
+  .auth-submit {
+    width: 100%;
+    height: 36px;
+    margin-top: 4px;
+    font-size: 13px;
+  }
+
+  @media (max-width: 767px) {
+    .auth-card {
+      padding: 20px 18px;
+    }
+
+    .mode-tab {
+      height: 38px;
+    }
+
+    .auth-input,
+    .auth-submit,
+    .auth-form :global(.auth-select-full) {
+      height: 44px;
+      font-size: 14px;
+    }
+  }
+</style>
