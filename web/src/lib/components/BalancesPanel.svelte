@@ -29,6 +29,7 @@
     loading?: boolean;
     hidden?: boolean;
     onClose?: () => void;
+    onOpenGroupSettings?: () => void;
     onOpenSettleTransfer: (transfer: SuggestedTransfer) => void;
     onVoidSettlement: (settlement: Settlement) => void | Promise<void>;
   }
@@ -43,19 +44,26 @@
     loading = false,
     hidden = false,
     onClose,
+    onOpenGroupSettings,
     onOpenSettleTransfer,
     onVoidSettlement,
   }: Props = $props();
 
   const HOVER_CLOSE_DELAY_MS = 150;
   const AMT_TIP_CLOSE_DELAY_MS = 120;
+  const HIGHER_OVERLAY_SELECTOR =
+    '.modal-backdrop, .cp-backdrop, .gh-popover, .qa-sheet-backdrop, .ps-menu, .sp-popover';
+  const SPEND_DRAWER_BLOCKING_OVERLAY_SELECTOR =
+    `${HIGHER_OVERLAY_SELECTOR}, .bp-breakdown-popover, .bp-amt-breakdown-tip`;
   const instanceId = Math.random().toString(36).slice(2, 8);
 
   let isMobile = $state(
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
   let recentOpen = $state(false);
+  let spendBreakdownOpen = $state(false);
   let voidingId = $state<string | null>(null);
+  let spendBtnEl = $state<HTMLButtonElement | null>(null);
 
   // Desktop hover / focus / pin popover state & mobile inline accordion state
   let hoveredMemberId = $state<string | null>(null);
@@ -577,30 +585,51 @@
 
   let headerSpendInfo = $derived.by(() => {
     const currencies = balances?.currencies ?? [];
-    const nonZero = currencies.filter((c) => c.total_spend_minor > 0);
-    const defaultEntry = currencies.find((c) => c.currency === defaultCurrency);
+    const breakdownMap = new Map<string, number>();
 
-    let displayAmount =
-      defaultEntry?.total_spend_minor ??
-      group.total_spend_by_currency?.[defaultCurrency] ??
-      0;
-    let displayCur = defaultCurrency;
-
-    if (displayAmount === 0 && nonZero.length > 0) {
-      displayAmount = nonZero[0].total_spend_minor;
-      displayCur = nonZero[0].currency;
+    for (const c of currencies) {
+      if (c.total_spend_minor > 0) {
+        breakdownMap.set(c.currency.toUpperCase(), c.total_spend_minor);
+      }
     }
 
+    if (breakdownMap.size === 0 && group.total_spend_by_currency) {
+      for (const [code, amt] of Object.entries(group.total_spend_by_currency)) {
+        if (amt > 0) {
+          breakdownMap.set(code.toUpperCase(), amt);
+        }
+      }
+    }
+
+    const defUpper = defaultCurrency.toUpperCase();
+    const breakdown = Array.from(breakdownMap.entries())
+      .map(([currency, amount_minor]) => ({
+        currency,
+        amount_minor,
+        formatted: formatMinor(amount_minor, currency),
+        isDefault: currency === defUpper,
+      }))
+      .sort((a, b) => {
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        if (b.amount_minor !== a.amount_minor) return b.amount_minor - a.amount_minor;
+        return a.currency.localeCompare(b.currency);
+      });
+
+    const primary = breakdown[0] ?? null;
+    const displayAmount = primary?.amount_minor ?? 0;
+    const displayCur = primary?.currency ?? defaultCurrency;
+
     const tooltip =
-      nonZero.length > 0
-        ? `Total spend: ${nonZero.map((c) => formatMinor(c.total_spend_minor, c.currency)).join(' · ')}`
+      breakdown.length > 0
+        ? `Total spend: ${breakdown.map((c) => `${c.formatted} (${c.currency})`).join(' · ')}`
         : `Total spend in ${defaultCurrency}`;
 
     return {
       formatted: formatMinor(displayAmount, displayCur),
-      extraCount: nonZero.length > 1 ? nonZero.length - 1 : 0,
+      extraCount: breakdown.length > 1 ? breakdown.length - 1 : 0,
+      breakdown,
       tooltip,
-      hasSpend: displayAmount > 0 || nonZero.length > 0,
+      hasSpend: displayAmount > 0 || breakdown.length > 0,
     };
   });
 
@@ -1592,6 +1621,7 @@
       closeDesktopPopover(false);
       mobileExpandedId = null;
       mobileExpandedPeerKey = null;
+      spendBreakdownOpen = false;
     }
   });
 
@@ -1604,7 +1634,34 @@
       closeDesktopPopover(false);
       mobileExpandedId = null;
       mobileExpandedPeerKey = null;
+      spendBreakdownOpen = false;
     }
+  });
+
+  // Auto-collapse spend breakdown if group no longer has multi-currency spend
+  $effect(() => {
+    if (headerSpendInfo.extraCount === 0 && spendBreakdownOpen) {
+      spendBreakdownOpen = false;
+    }
+  });
+
+  // Capture Escape to collapse spend breakdown before dismissing the Balances panel
+  $effect(() => {
+    if (!spendBreakdownOpen || hidden) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector(SPEND_DRAWER_BLOCKING_OVERLAY_SELECTOR)) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      spendBreakdownOpen = false;
+      spendBtnEl?.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', handleEscape, true);
+    return () => {
+      window.removeEventListener('keydown', handleEscape, true);
+    };
   });
 
   // Close amount tip & inline settle strip when switching active desktop member
@@ -1716,6 +1773,7 @@
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector(HIGHER_OVERLAY_SELECTOR)) return;
         e.preventDefault();
         e.stopPropagation();
         if (activeTipPeerId) {
@@ -1773,7 +1831,7 @@
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (document.querySelector('.modal-backdrop, .ps-menu, .sp-popover')) return;
+        if (document.querySelector(HIGHER_OVERLAY_SELECTOR)) return;
         e.preventDefault();
         e.stopPropagation();
         if (mobileExpandedPeerKey) {
@@ -2060,26 +2118,69 @@
     <div class="bp-header-left">
       <span class="bp-title">Balances</span>
       {#if headerSpendInfo.hasSpend}
-        <span class="bp-total-spend mono-num" title={headerSpendInfo.tooltip}>
-          {headerSpendInfo.formatted}{#if headerSpendInfo.extraCount > 0}
+        {#if headerSpendInfo.extraCount > 0}
+          <button
+            bind:this={spendBtnEl}
+            type="button"
+            class="bp-total-spend-btn mono-num {spendBreakdownOpen ? 'open' : ''}"
+            title={headerSpendInfo.tooltip}
+            aria-expanded={spendBreakdownOpen}
+            aria-controls="bp-spend-bd-{instanceId}"
+            aria-label="Total spend {headerSpendInfo.formatted} plus {headerSpendInfo.extraCount} more {headerSpendInfo.extraCount === 1 ? 'currency' : 'currencies'}. Toggle breakdown."
+            onclick={() => (spendBreakdownOpen = !spendBreakdownOpen)}
+          >
+            <span>{headerSpendInfo.formatted}</span>
             <span class="bp-spend-extra">+{headerSpendInfo.extraCount}</span>
-          {/if}
-        </span>
+            <Icon name={spendBreakdownOpen ? 'chevron-up' : 'chevron-down'} size={11} class="bp-spend-chev" />
+          </button>
+        {:else}
+          <span class="bp-total-spend mono-num" title={headerSpendInfo.tooltip}>
+            {headerSpendInfo.formatted}
+          </span>
+        {/if}
       {/if}
     </div>
     {#if onClose}
       <button
         type="button"
         class="bp-close-btn"
-        aria-label="Hide balances panel (B)"
-        title="Hide balances (B)"
+        aria-label={isMobile ? 'Close balances panel' : 'Hide balances panel (B)'}
+        title={isMobile ? 'Close balances' : 'Hide balances (B)'}
         onclick={onClose}
       >
-        <kbd>B</kbd>
+        {#if !isMobile}
+          <kbd>B</kbd>
+        {/if}
         <Icon name="x" size={14} />
       </button>
     {/if}
   </header>
+
+  {#if spendBreakdownOpen && headerSpendInfo.breakdown.length > 1}
+    <div
+      id="bp-spend-bd-{instanceId}"
+      class="bp-spend-drawer"
+      role="region"
+      aria-label="Total spend by currency"
+    >
+      <div class="bp-spend-drawer-head">
+        <span class="bp-spend-drawer-label">Total spend</span>
+        <span class="bp-spend-drawer-count mono-num">
+          {headerSpendInfo.breakdown.length} currencies
+        </span>
+      </div>
+      <div class="bp-spend-drawer-list">
+        {#each headerSpendInfo.breakdown as item (item.currency)}
+          <div class="bp-spend-drawer-row">
+            <span class="bp-spend-drawer-code {item.isDefault ? 'def' : ''}">
+              {item.currency}
+            </span>
+            <span class="bp-spend-drawer-amt mono-num">{item.formatted}</span>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
 
   <div bind:this={scrollEl} class="bp-scroll">
     {#if loading && !balances}
@@ -2101,13 +2202,35 @@
         </div>
       </div>
     {:else if involvedMembers.length === 0}
-      <div class="bp-settled-empty">
-        <span class="bp-settled-icon" aria-hidden="true">
-          <Icon name="check-circle" size={16} strokeWidth={1.9} />
-        </span>
-        <div class="bp-settled-copy">
-          <span class="bp-settled-title">All settled up</span>
-          <span class="bp-settled-sub">No open balances in this group.</span>
+      <div class="bp-settled-wrap">
+        <div class="bp-settled-empty">
+          <span class="bp-settled-icon" aria-hidden="true">
+            <Icon name="check-circle" size={16} strokeWidth={1.9} />
+          </span>
+          <div class="bp-settled-copy">
+            <span class="bp-settled-title">All settled up</span>
+            <span class="bp-settled-sub">No open balances in this group.</span>
+          </div>
+        </div>
+
+        <div class="bp-panel-meta">
+          {#if onOpenGroupSettings}
+            <button
+              type="button"
+              class="bp-routing-btn"
+              title="Debt routing mode — open Group defaults"
+              onclick={onOpenGroupSettings}
+            >
+              <Icon name="arrow-left-right" size={11} />
+              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+              <Icon name="chevron-right" size={11} class="bp-routing-chev" />
+            </button>
+          {:else}
+            <div class="bp-routing-static">
+              <Icon name="arrow-left-right" size={11} />
+              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+            </div>
+          {/if}
         </div>
       </div>
     {:else}
@@ -2207,18 +2330,38 @@
           {/each}
         </div>
 
-        {#if fxFootnote}
-          <div
-            class="bp-fx-footnote {fxFootnote.kind}"
-            title={fxFootnote.tooltip || undefined}
-          >
-            <Icon
-              name={fxFootnote.kind === 'warn' ? 'alert-circle' : 'info'}
-              size={12}
-            />
-            <span>{fxFootnote.text}</span>
-          </div>
-        {/if}
+        <div class="bp-panel-meta">
+          {#if fxFootnote}
+            <div
+              class="bp-fx-footnote {fxFootnote.kind}"
+              title={fxFootnote.tooltip || undefined}
+            >
+              <Icon
+                name={fxFootnote.kind === 'warn' ? 'alert-circle' : 'info'}
+                size={12}
+              />
+              <span>{fxFootnote.text}</span>
+            </div>
+          {/if}
+
+          {#if onOpenGroupSettings}
+            <button
+              type="button"
+              class="bp-routing-btn"
+              title="Debt routing mode — open Group defaults"
+              onclick={onOpenGroupSettings}
+            >
+              <Icon name="arrow-left-right" size={11} />
+              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+              <Icon name="chevron-right" size={11} class="bp-routing-chev" />
+            </button>
+          {:else}
+            <div class="bp-routing-static">
+              <Icon name="arrow-left-right" size={11} />
+              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+            </div>
+          {/if}
+        </div>
       </section>
     {/if}
 
@@ -2263,16 +2406,22 @@
                       <span>{formatShortTimestamp(s.created_at)}</span>
                     {/if}
                   </div>
+                  {#if s.note?.trim()}
+                    <p class="bp-recent-note" title={s.note.trim()}>
+                      {s.note.trim()}
+                    </p>
+                  {/if}
                 </div>
                 <button
                   type="button"
-                  class="bp-undo-btn"
+                  class="bp-void-btn"
                   disabled={voidingId === s.id}
-                  title="Undo settlement"
+                  title="Void settlement"
+                  aria-label="Void {formatMinor(s.amount_minor, s.currency)} settlement from {memberLabel(s.from_member_id)} to {memberLabel(s.to_member_id)}"
                   onclick={() => void handleVoid(s)}
                 >
                   <Icon name="undo" size={11} />
-                  <span>{voidingId === s.id ? '...' : 'Undo'}</span>
+                  <span>{voidingId === s.id ? '...' : 'Void'}</span>
                 </button>
               </div>
             {/each}
@@ -2455,7 +2604,7 @@
 
   .bp-header-left {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     min-width: 0;
   }
@@ -2465,6 +2614,7 @@
     font-weight: 600;
     letter-spacing: -0.01em;
     color: var(--ink-primary);
+    flex-shrink: 0;
   }
 
   .bp-total-spend {
@@ -2475,10 +2625,117 @@
     white-space: nowrap;
   }
 
+  .bp-total-spend-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 6px;
+    border-radius: var(--radius-xs);
+    border: 1px solid transparent;
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+    background: var(--bg-subtle);
+    white-space: nowrap;
+    min-width: 0;
+    transition:
+      background var(--dur-fast) ease,
+      border-color var(--dur-fast) ease,
+      color var(--dur-fast) ease;
+  }
+
+  .bp-total-spend-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-hairline);
+    color: var(--ink-primary);
+  }
+
+  .bp-total-spend-btn.open {
+    background: var(--bg-selected);
+    border-color: var(--border-selected);
+    color: var(--ink-primary);
+  }
+
+  .bp-total-spend-btn:focus-visible {
+    outline: none;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--focus-ring-soft);
+  }
+
   .bp-spend-extra {
-    margin-left: 3px;
     font-size: 10px;
+    font-weight: 600;
     color: var(--ink-muted);
+  }
+
+  .bp-total-spend-btn.open .bp-spend-extra {
+    color: var(--ink-secondary);
+  }
+
+  .bp-total-spend-btn :global(.bp-spend-chev) {
+    color: var(--ink-muted);
+    margin-left: 1px;
+  }
+
+  .bp-spend-drawer {
+    padding: 8px 16px 10px;
+    background: var(--bg-canvas);
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .bp-spend-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .bp-spend-drawer-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-muted);
+  }
+
+  .bp-spend-drawer-count {
+    font-size: 10.5px;
+    color: var(--ink-muted);
+  }
+
+  .bp-spend-drawer-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .bp-spend-drawer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .bp-spend-drawer-code {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    letter-spacing: 0.02em;
+  }
+
+  .bp-spend-drawer-code.def {
+    color: var(--ink-secondary);
+    font-weight: 600;
+  }
+
+  .bp-spend-drawer-amt {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-primary);
   }
 
   .bp-close-btn {
@@ -2552,6 +2809,14 @@
   }
 
   /* All Settled Empty State */
+  .bp-settled-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
   .bp-settled-empty {
     display: flex;
     align-items: center;
@@ -2804,6 +3069,13 @@
     box-shadow: var(--shadow-xs);
   }
 
+  /* Panel Meta Footer (FX Footnote & Debt Routing Mode) */
+  .bp-panel-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
   /* FX Status Footnote */
   .bp-fx-footnote {
     display: flex;
@@ -2829,6 +3101,48 @@
   .bp-fx-footnote.stale {
     background: var(--bg-subtle);
     color: var(--ink-secondary);
+  }
+
+  .bp-routing-btn,
+  .bp-routing-static {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--ink-muted);
+    align-self: flex-start;
+  }
+
+  .bp-routing-btn {
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
+  }
+
+  .bp-routing-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .bp-routing-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--focus-ring);
+    color: var(--ink-primary);
+  }
+
+  .bp-routing-btn :global(.bp-routing-chev) {
+    opacity: 0.55;
+    transition:
+      opacity var(--dur-fast) ease,
+      transform var(--dur-fast) ease;
+  }
+
+  .bp-routing-btn:hover :global(.bp-routing-chev) {
+    opacity: 1;
+    transform: translateX(1px);
   }
 
   /* Desktop Portaled Breakdown Popover */
@@ -3612,16 +3926,17 @@
 
   .bp-recent-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 8px;
+    padding: 7px 8px;
     border-radius: var(--radius-sm);
     background: var(--bg-canvas);
     border: 1px solid var(--border-subtle);
   }
 
   .bp-recent-main {
+    flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -3646,8 +3961,9 @@
   }
 
   .bp-recent-meta {
-    display: inline-flex;
+    display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 4px;
     font-size: 10.5px;
     color: var(--ink-muted);
@@ -3662,7 +3978,17 @@
     opacity: 0.6;
   }
 
-  .bp-undo-btn {
+  .bp-recent-note {
+    margin-top: 2px;
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--ink-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bp-void-btn {
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -3677,28 +4003,80 @@
       color var(--dur-fast) ease;
   }
 
-  .bp-undo-btn:hover:not(:disabled) {
+  .bp-void-btn:hover:not(:disabled) {
     background: var(--bg-hover);
     color: var(--ink-primary);
   }
 
+  .bp-void-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--focus-ring);
+  }
+
   @media (max-width: 767px) {
+    .bp-close-btn {
+      min-width: 36px;
+      min-height: 36px;
+      padding: 0 8px;
+      justify-content: center;
+    }
+
+    .bp-close-btn kbd {
+      display: none;
+    }
+
+    .bp-total-spend-btn {
+      min-height: 30px;
+      padding: 3px 8px;
+    }
+
     .bp-member-btn {
       min-height: 44px;
     }
 
     .bp-inline-breakdown {
-      padding: 10px 12px;
+      padding: 10px;
+    }
+
+    :global(.bp-ledger-main) {
+      gap: 6px;
+    }
+
+    :global(.bp-ledger-right) {
+      gap: 6px;
     }
 
     :global(.bp-amt-trigger) {
-      min-height: 30px;
-      padding: 4px 4px;
+      min-height: 36px;
+      padding: 4px 6px;
     }
 
-    :global(.bp-settle-btn) {
-      height: 30px;
-      padding: 0 11px;
+    :global(.bp-settle-btn),
+    :global(.bp-mobile-cur-settle) {
+      min-height: 36px;
+      height: auto;
+      padding: 6px 12px;
+      font-size: 12px;
+    }
+
+    :global(.bp-mobile-peer-bd) {
+      margin: 7px 0 2px 14px;
+      padding-left: 10px;
+    }
+
+    .bp-routing-btn {
+      min-height: 32px;
+      padding: 5px 8px;
+    }
+
+    .bp-recent-toggle {
+      min-height: 36px;
+    }
+
+    .bp-void-btn {
+      min-height: 32px;
+      padding: 0 9px;
+      font-size: 11.5px;
     }
   }
 </style>

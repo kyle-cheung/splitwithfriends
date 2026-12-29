@@ -337,6 +337,11 @@ export const api = {
         method: 'DELETE',
       });
     },
+    restore(expenseId: string): Promise<Expense> {
+      return request<Expense>(`/expenses/${encodeURIComponent(expenseId)}/restore`, {
+        method: 'POST',
+      });
+    },
     bulkUpdate(
       groupId: string,
       payload: BulkUpdateExpensesPayload,

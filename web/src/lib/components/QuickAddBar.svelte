@@ -1,19 +1,39 @@
+<script lang="ts" module>
+  // Persist last-used currency per group.id during the session for multi-receipt trip logging
+  const lastCurrencyByGroup = new Map<string, string>();
+</script>
+
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
-  import { formatMinor, getCurrencyInfo, parseToMinor } from '../currency';
+  import {
+    formatMinor,
+    getCurrencyInfo,
+    minorToInputString,
+    parseToMinor,
+  } from '../currency';
   import type {
     CreateExpensePayload,
+    FXRateApplied,
     Group,
+    GroupBalancesResponse,
     GroupMember,
   } from '../types';
+
+  const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
+  const instanceId = Math.random().toString(36).slice(2, 8);
+  const desktopAmountErrorId = `qa-amt-err-${instanceId}`;
+  const desktopFxErrorId = `qa-fx-err-${instanceId}`;
+  const mobileAmountErrorId = `qa-m-amt-err-${instanceId}`;
+  const mobileFxErrorId = `qa-m-fx-err-${instanceId}`;
 
   interface Props {
     group: Group;
     members: GroupMember[];
     currentMemberId: string | null;
+    balances?: GroupBalancesResponse | null;
     submitting?: boolean;
     onCreateExpense: (payload: CreateExpensePayload) => boolean | void | Promise<boolean | void>;
   }
@@ -22,6 +42,7 @@
     group,
     members,
     currentMemberId,
+    balances = null,
     submitting = false,
     onCreateExpense,
   }: Props = $props();
@@ -32,6 +53,7 @@
   let paidByMemberId = $state('');
   let manualFxOpen = $state(false);
   let settleAmountInput = $state('');
+  let fxAutoPrefilled = $state(false);
   let splitResetNonce = $state(0);
   let mobileSheetOpen = $state(false);
 
@@ -48,8 +70,84 @@
   let mobileTitleEl = $state<HTMLInputElement | null>(null);
   let mobileAmountEl = $state<HTMLInputElement | null>(null);
   let fxInputEl = $state<HTMLInputElement | null>(null);
+  let mobileFxInputEl = $state<HTMLInputElement | null>(null);
 
   let lastGroupId = '';
+
+  function getAmountValidationError(raw: string, currency: string): string | null {
+    let s = raw.trim();
+    if (!s) return null;
+
+    const info = getCurrencyInfo(currency);
+    const sym = info.symbol.trim();
+    if (sym && s.startsWith(sym)) {
+      s = s.slice(sym.length).trimStart();
+    } else if (info.symbol.includes('$') && s.startsWith('$')) {
+      s = s.slice(1).trimStart();
+    }
+
+    if (!s) return 'Enter a valid amount';
+    if (s.startsWith('-')) return 'Enter a positive amount';
+
+    const parsed = parseToMinor(raw, currency);
+    if (parsed !== null) {
+      if (parsed > MAX_AMOUNT_MINOR) return 'Amount is too large';
+      return null;
+    }
+
+    if (info.decimals === 0 && s.includes('.')) {
+      return `${info.code} has no decimals`;
+    }
+
+    if (info.decimals > 0) {
+      if (s === '.') return null;
+      const dotIdx = s.indexOf('.');
+      if (dotIdx !== -1 && s.indexOf('.', dotIdx + 1) === -1) {
+        const frac = s.slice(dotIdx + 1);
+        if (frac.length > info.decimals && /^\d+$/.test(frac)) {
+          return `Max ${info.decimals} decimal places`;
+        }
+      }
+    }
+
+    return 'Enter a valid amount';
+  }
+
+  function convertMinorWithRate(
+    amountMinor: number,
+    fromCode: string,
+    toCode: string,
+    rateStr: string,
+    inverse: boolean,
+  ): number | null {
+    if (amountMinor <= 0) return null;
+    const cleaned = rateStr.trim();
+    if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
+    const [intPart, fracPart = ''] = cleaned.split('.');
+    const rawNum = BigInt((intPart + fracPart).replace(/^0+(?=\d)/, '') || '0');
+    const rawDen = 10n ** BigInt(fracPart.length);
+    if (rawNum <= 0n || rawDen <= 0n) return null;
+
+    const rateNum = inverse ? rawDen : rawNum;
+    const rateDen = inverse ? rawNum : rawDen;
+
+    const fromDecimals = getCurrencyInfo(fromCode).decimals;
+    const toDecimals = getCurrencyInfo(toCode).decimals;
+
+    let num: bigint;
+    let den: bigint;
+    if (toDecimals >= fromDecimals) {
+      num = BigInt(amountMinor) * rateNum * (10n ** BigInt(toDecimals - fromDecimals));
+      den = rateDen;
+    } else {
+      num = BigInt(amountMinor) * rateNum;
+      den = rateDen * (10n ** BigInt(fromDecimals - toDecimals));
+    }
+
+    const rounded = (num + den / 2n) / den;
+    if (rounded <= 0n || rounded > BigInt(MAX_AMOUNT_MINOR)) return null;
+    return Number(rounded);
+  }
 
   function defaultPayerId(): string {
     if (currentMemberId && members.some((m) => m.id === currentMemberId)) {
@@ -67,17 +165,42 @@
     return unique.length > 0 ? unique : ['USD'];
   }
 
+  function resolvePreferredCurrency(): string {
+    const allowed = groupCurrencyList();
+    const remembered = lastCurrencyByGroup.get(group.id);
+    if (remembered && allowed.includes(remembered)) {
+      return remembered;
+    }
+    if (remembered && !allowed.includes(remembered)) {
+      lastCurrencyByGroup.delete(group.id);
+    }
+    const def = group.default_currency?.trim().toUpperCase();
+    if (def && allowed.includes(def)) {
+      return def;
+    }
+    return allowed[0];
+  }
+
+  function handleCurrencySelect(val: string): void {
+    paidCurrency = val;
+    lastCurrencyByGroup.set(group.id, val);
+    if (manualFxOpen && fxAutoPrefilled) {
+      settleAmountInput = '';
+    }
+  }
+
   function resetToDefaults(): void {
     title = '';
     amountInput = '';
-    paidCurrency = group.default_currency || groupCurrencyList()[0];
+    paidCurrency = resolvePreferredCurrency();
     paidByMemberId = defaultPayerId();
     manualFxOpen = false;
     settleAmountInput = '';
+    fxAutoPrefilled = false;
     splitResetNonce += 1;
   }
 
-  // Sync defaults whenever active group changes or payer hasn't been initialized yet
+  // Sync defaults whenever active group changes or payer/currency constraints change
   $effect(() => {
     const gid = group.id;
     if (gid !== lastGroupId) {
@@ -90,7 +213,8 @@
     }
     const allowed = groupCurrencyList();
     if (!allowed.includes(paidCurrency)) {
-      paidCurrency = group.default_currency || allowed[0];
+      lastCurrencyByGroup.delete(gid);
+      paidCurrency = resolvePreferredCurrency();
     }
   });
 
@@ -99,6 +223,7 @@
     if (paidCurrency === group.default_currency) {
       manualFxOpen = false;
       settleAmountInput = '';
+      fxAutoPrefilled = false;
     }
   });
 
@@ -134,6 +259,7 @@
   );
 
   let paidMinor = $derived(parseToMinor(amountInput, paidCurrency) ?? 0);
+  let amountError = $derived(getAmountValidationError(amountInput, paidCurrency));
   let showFxPrompt = $derived(
     Boolean(group.default_currency) && paidCurrency !== group.default_currency,
   );
@@ -142,9 +268,76 @@
       ? (parseToMinor(settleAmountInput, group.default_currency) ?? 0)
       : 0,
   );
-  let hasActiveManualFx = $derived(
-    manualFxOpen && showFxPrompt && manualSettleMinor > 0,
+  let settleAmountError = $derived(
+    manualFxOpen && showFxPrompt
+      ? getAmountValidationError(settleAmountInput, group.default_currency)
+      : null,
   );
+  let hasActiveManualFx = $derived(
+    manualFxOpen &&
+      showFxPrompt &&
+      !settleAmountError &&
+      manualSettleMinor > 0 &&
+      manualSettleMinor <= MAX_AMOUNT_MINOR,
+  );
+
+  // Cached FX rate lookup from balances.unified_summary.fx_status.rates_applied.
+  // Pick the newest matching entry by effective_date || rate_date (array is ascending/oldest-first).
+  let cachedFxEntry = $derived.by(() => {
+    if (!showFxPrompt) return null;
+    const rates = balances?.unified_summary?.fx_status?.rates_applied;
+    if (!rates || rates.length === 0) return null;
+    const from = paidCurrency.toUpperCase();
+    const to = group.default_currency.toUpperCase();
+
+    const pickNewest = (
+      predicate: (r: FXRateApplied) => boolean,
+    ): FXRateApplied | null => {
+      let best: FXRateApplied | null = null;
+      let bestDate = '';
+      for (const r of rates) {
+        if (!predicate(r)) continue;
+        const d = r.effective_date || r.rate_date || '';
+        if (!best || d >= bestDate) {
+          best = r;
+          bestDate = d;
+        }
+      }
+      return best;
+    };
+
+    const direct = pickNewest(
+      (r) => r.base_currency.toUpperCase() === from && r.quote_currency.toUpperCase() === to,
+    );
+    if (direct) return { rate: direct.rate, inverse: false };
+
+    const inverse = pickNewest(
+      (r) => r.base_currency.toUpperCase() === to && r.quote_currency.toUpperCase() === from,
+    );
+    if (inverse) return { rate: inverse.rate, inverse: true };
+    return null;
+  });
+
+  let suggestedSettleMinor = $derived.by(() => {
+    if (!showFxPrompt || paidMinor <= 0 || !cachedFxEntry) return null;
+    return convertMinorWithRate(
+      paidMinor,
+      paidCurrency,
+      group.default_currency,
+      cachedFxEntry.rate,
+      cachedFxEntry.inverse,
+    );
+  });
+
+  // Keep auto-prefilled FX suggestion synced if user adjusts amount before typing manually
+  $effect(() => {
+    if (!manualFxOpen || !fxAutoPrefilled || !showFxPrompt) return;
+    if (suggestedSettleMinor !== null && suggestedSettleMinor > 0) {
+      settleAmountInput = minorToInputString(suggestedSettleMinor, group.default_currency);
+    } else if (paidMinor <= 0) {
+      settleAmountInput = '';
+    }
+  });
 
   let effectiveSettleCurrency = $derived(
     hasActiveManualFx ? group.default_currency : paidCurrency,
@@ -161,11 +354,17 @@
   let canSubmit = $derived(
     !submitting &&
       title.trim().length > 0 &&
+      !amountError &&
       paidMinor > 0 &&
+      paidMinor <= MAX_AMOUNT_MINOR &&
       Boolean(paidByMemberId) &&
       splitDraft.isValid &&
       splitDraft.splits.length > 0 &&
-      (!manualFxOpen || settleAmountInput.trim() === '' || manualSettleMinor > 0),
+      (!manualFxOpen ||
+        settleAmountInput.trim() === '' ||
+        (!settleAmountError &&
+          manualSettleMinor > 0 &&
+          manualSettleMinor <= MAX_AMOUNT_MINOR)),
   );
 
   function computeFxRateMicros(): number | null {
@@ -278,13 +477,28 @@
 
   async function enableManualFx(): Promise<void> {
     manualFxOpen = true;
+    if (
+      settleAmountInput.trim() === '' &&
+      suggestedSettleMinor !== null &&
+      suggestedSettleMinor > 0
+    ) {
+      settleAmountInput = minorToInputString(suggestedSettleMinor, group.default_currency);
+      fxAutoPrefilled = true;
+    } else {
+      fxAutoPrefilled = false;
+    }
     await tick();
-    fxInputEl?.focus();
+    const targetInput = mobileSheetOpen ? mobileFxInputEl : fxInputEl;
+    targetInput?.focus({ preventScroll: true });
+    if (fxAutoPrefilled) {
+      targetInput?.select();
+    }
   }
 
   function clearManualFx(): void {
     manualFxOpen = false;
     settleAmountInput = '';
+    fxAutoPrefilled = false;
   }
 
   let defaultSymbol = $derived(getCurrencyInfo(group.default_currency).symbol.trim());
@@ -300,7 +514,7 @@
   }}
   onkeydown={handleFormKeydown}
 >
-  <div class="qa-main-row">
+  <div class="qa-main-row {amountError ? 'has-error' : ''}">
     <div class="qa-title-wrap">
       <span class="qa-plus-icon" aria-hidden="true">
         <Icon name="plus" size={14} strokeWidth={2} />
@@ -326,9 +540,7 @@
       <PopoverSelect
         options={currencyOptions}
         value={paidCurrency}
-        onSelect={(val) => {
-          paidCurrency = val;
-        }}
+        onSelect={handleCurrencySelect}
         compact
         searchable={currencyOptions.length > 6}
         ariaLabel={`Expense currency (${paidCurrency})`}
@@ -340,10 +552,12 @@
         bind:this={desktopAmountEl}
         bind:value={amountInput}
         type="text"
-        inputmode="decimal"
-        class="qa-amount-input mono-num"
+        inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
+        class="qa-amount-input mono-num {amountError ? 'is-invalid' : ''}"
         placeholder={getCurrencyInfo(paidCurrency).decimals === 0 ? '0' : '0.00'}
         aria-label="Expense amount"
+        aria-invalid={amountError ? 'true' : undefined}
+        aria-describedby={amountError ? desktopAmountErrorId : undefined}
         autocomplete="off"
         onkeydown={(e) => handleAmountKeydown(e, desktopTitleEl)}
       />
@@ -391,49 +605,84 @@
     </button>
   </div>
 
-  <!-- Optional Manual FX Secondary Pill -->
-  {#if showFxPrompt}
-    <div class="qa-fx-row">
-      {#if !manualFxOpen}
-        <button type="button" class="qa-fx-pill" onclick={enableManualFx}>
-          <Icon name="arrow-left-right" size={12} />
-          <span>Settle in {group.default_currency}?</span>
-          <span class="qa-fx-muted">Optional manual conversion</span>
-        </button>
-      {:else}
-        <div class="qa-fx-editor">
-          <span class="qa-fx-label">
-            <Icon name="arrow-left-right" size={12} />
-            Settle in {group.default_currency}
-          </span>
-          <div class="qa-fx-input-box">
-            <span class="qa-currency-sym">{defaultSymbol}</span>
-            <input
-              bind:this={fxInputEl}
-              bind:value={settleAmountInput}
-              type="text"
-              inputmode="decimal"
-              class="qa-fx-input mono-num"
-              placeholder={getCurrencyInfo(group.default_currency).decimals === 0 ? '0' : '0.00'}
-              aria-label="Settled amount in {group.default_currency}"
-            />
-          </div>
-          {#if impliedFxSummary}
-            <span class="qa-fx-preview mono-num">{impliedFxSummary}</span>
-          {/if}
-          <button
-            type="button"
-            class="qa-fx-clear"
-            onclick={clearManualFx}
-            title="Keep settled in {paidCurrency}"
-          >
-            <Icon name="x" size={12} />
-            <span>Keep {paidCurrency}</span>
-          </button>
-        </div>
-      {/if}
-    </div>
+  <!-- Crisp Inline Amount Validation Hint -->
+  {#if amountError}
+    <p id={desktopAmountErrorId} class="qa-validation-hint" role="alert">
+      <Icon name="alert-circle" size={11} />
+      <span>{amountError}</span>
+    </p>
   {/if}
+
+  <!-- Calm, Smoothly Collapsible Manual FX Secondary Bar -->
+  <div class="qa-fx-collapse {showFxPrompt ? 'open' : ''}" inert={!showFxPrompt}>
+    <div class="qa-fx-clip">
+      <div class="qa-fx-row">
+        {#if !manualFxOpen}
+          <button type="button" class="qa-fx-pill" onclick={enableManualFx}>
+            <Icon name="arrow-left-right" size={11} />
+            <span>Settle in {group.default_currency}?</span>
+            {#if suggestedSettleMinor !== null && suggestedSettleMinor > 0}
+              <span class="qa-fx-muted mono-num">
+                ≈ {formatMinor(suggestedSettleMinor, group.default_currency)} est.
+              </span>
+            {:else}
+              <span class="qa-fx-muted">Optional conversion</span>
+            {/if}
+          </button>
+        {:else}
+          <div class="qa-fx-editor {settleAmountError ? 'has-error' : ''}">
+            <span class="qa-fx-label">
+              <Icon name="arrow-left-right" size={11} />
+              Settle in {group.default_currency}
+            </span>
+            <div class="qa-fx-input-box {settleAmountError ? 'has-error' : ''}">
+              <span class="qa-currency-sym">{defaultSymbol}</span>
+              <input
+                bind:this={fxInputEl}
+                bind:value={settleAmountInput}
+                type="text"
+                inputmode={getCurrencyInfo(group.default_currency).decimals === 0 ? 'numeric' : 'decimal'}
+                class="qa-fx-input mono-num"
+                placeholder={getCurrencyInfo(group.default_currency).decimals === 0 ? '0' : '0.00'}
+                aria-label="Settled amount in {group.default_currency}"
+                aria-invalid={settleAmountError ? 'true' : undefined}
+                aria-describedby={settleAmountError ? desktopFxErrorId : undefined}
+                oninput={() => {
+                  fxAutoPrefilled = false;
+                }}
+              />
+            </div>
+            {#if fxAutoPrefilled && hasActiveManualFx}
+              <span
+                class="qa-fx-est"
+                title="Estimated from cached FX rate — edit freely"
+              >
+                est.
+              </span>
+            {/if}
+            {#if impliedFxSummary}
+              <span class="qa-fx-preview mono-num">{impliedFxSummary}</span>
+            {/if}
+            <button
+              type="button"
+              class="qa-fx-clear"
+              onclick={clearManualFx}
+              title="Keep settled in {paidCurrency}"
+            >
+              <Icon name="x" size={11} />
+              <span>Keep {paidCurrency}</span>
+            </button>
+          </div>
+          {#if settleAmountError}
+            <p id={desktopFxErrorId} class="qa-validation-hint qa-fx-error" role="alert">
+              <Icon name="alert-circle" size={11} />
+              <span>{settleAmountError}</span>
+            </p>
+          {/if}
+        {/if}
+      </div>
+    </div>
+  </div>
 </form>
 
 <!-- Mobile Compact Trigger -->
@@ -503,13 +752,11 @@
 
         <div class="qa-sheet-field">
           <label class="qa-sheet-label" for="qa-mobile-amount">Amount</label>
-          <div class="qa-sheet-amount-box">
+          <div class="qa-sheet-amount-box {amountError ? 'has-error' : ''}">
             <PopoverSelect
               options={currencyOptions}
               value={paidCurrency}
-              onSelect={(val) => {
-                paidCurrency = val;
-              }}
+              onSelect={handleCurrencySelect}
               compact
               searchable={currencyOptions.length > 6}
               ariaLabel={`Expense currency (${paidCurrency})`}
@@ -522,14 +769,22 @@
               id="qa-mobile-amount"
               bind:value={amountInput}
               type="text"
-              inputmode="decimal"
+              inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
               enterkeyhint={title.trim() ? 'done' : 'next'}
-              class="qa-amount-input mono-num"
+              class="qa-amount-input mono-num {amountError ? 'is-invalid' : ''}"
               placeholder={getCurrencyInfo(paidCurrency).decimals === 0 ? '0' : '0.00'}
+              aria-invalid={amountError ? 'true' : undefined}
+              aria-describedby={amountError ? mobileAmountErrorId : undefined}
               autocomplete="off"
               onkeydown={(e) => handleAmountKeydown(e, mobileTitleEl)}
             />
           </div>
+          {#if amountError}
+            <p id={mobileAmountErrorId} class="qa-validation-hint" role="alert">
+              <Icon name="alert-circle" size={11} />
+              <span>{amountError}</span>
+            </p>
+          {/if}
         </div>
 
         {#if showFxPrompt}
@@ -538,25 +793,53 @@
               <button type="button" class="qa-fx-pill" onclick={enableManualFx}>
                 <Icon name="arrow-left-right" size={12} />
                 <span>Settle in {group.default_currency}?</span>
+                {#if suggestedSettleMinor !== null && suggestedSettleMinor > 0}
+                  <span class="qa-fx-muted mono-num">
+                    ≈ {formatMinor(suggestedSettleMinor, group.default_currency)} est.
+                  </span>
+                {/if}
               </button>
             {:else}
               <div class="qa-sheet-fx-open">
                 <div class="qa-sheet-fx-top">
-                  <span class="qa-sheet-label">Settle in {group.default_currency}</span>
+                  <span class="qa-sheet-label qa-sheet-fx-heading">
+                    <span>Settle in {group.default_currency}</span>
+                    {#if fxAutoPrefilled && hasActiveManualFx}
+                      <span
+                        class="qa-fx-est"
+                        title="Estimated from cached FX rate — edit freely"
+                      >
+                        est.
+                      </span>
+                    {/if}
+                  </span>
                   <button type="button" class="qa-fx-clear" onclick={clearManualFx}>
                     Keep {paidCurrency}
                   </button>
                 </div>
-                <div class="qa-sheet-amount-box">
+                <div class="qa-sheet-amount-box {settleAmountError ? 'has-error' : ''}">
                   <span class="qa-currency-sym">{defaultSymbol}</span>
                   <input
+                    bind:this={mobileFxInputEl}
                     bind:value={settleAmountInput}
                     type="text"
-                    inputmode="decimal"
+                    inputmode={getCurrencyInfo(group.default_currency).decimals === 0 ? 'numeric' : 'decimal'}
                     class="qa-amount-input mono-num"
                     placeholder={getCurrencyInfo(group.default_currency).decimals === 0 ? '0' : '0.00'}
+                    aria-label="Settled amount in {group.default_currency}"
+                    aria-invalid={settleAmountError ? 'true' : undefined}
+                    aria-describedby={settleAmountError ? mobileFxErrorId : undefined}
+                    oninput={() => {
+                      fxAutoPrefilled = false;
+                    }}
                   />
                 </div>
+                {#if settleAmountError}
+                  <p id={mobileFxErrorId} class="qa-validation-hint" role="alert">
+                    <Icon name="alert-circle" size={11} />
+                    <span>{settleAmountError}</span>
+                  </p>
+                {/if}
               </div>
             {/if}
           </div>
@@ -619,7 +902,7 @@
     background: var(--bg-canvas);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 0;
     flex-shrink: 0;
   }
 
@@ -641,6 +924,31 @@
     box-shadow:
       0 0 0 3px var(--focus-ring-soft),
       0 4px 16px -4px rgba(37, 99, 235, 0.14);
+  }
+
+  .qa-main-row.has-error {
+    border-color: var(--neg-ink);
+  }
+
+  .qa-main-row.has-error:focus-within {
+    border-color: var(--neg-ink);
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.12);
+  }
+
+  .qa-amount-input.is-invalid {
+    color: var(--neg-ink);
+  }
+
+  .qa-validation-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 5px;
+    padding-left: 2px;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--neg-ink);
   }
 
   .qa-title-wrap {
@@ -823,31 +1131,62 @@
     opacity: 0.65;
   }
 
-  /* Manual FX Bar */
+  /* Calm, Smoothly Collapsible Manual FX Bar */
+  .qa-fx-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      grid-template-rows var(--dur-normal) var(--ease-out),
+      opacity var(--dur-fast) ease,
+      visibility 0s var(--dur-normal);
+  }
+
+  .qa-fx-collapse.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+    transition:
+      grid-template-rows var(--dur-normal) var(--ease-out),
+      opacity var(--dur-normal) ease,
+      visibility 0s;
+  }
+
+  .qa-fx-clip {
+    overflow: hidden;
+    min-height: 0;
+  }
+
   .qa-fx-row {
     display: flex;
     align-items: center;
-    padding-left: 2px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 0 0 2px;
   }
 
   .qa-fx-pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 9px;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
     border-radius: var(--radius-full);
-    border: 1px dashed var(--border-strong);
+    border: 1px solid var(--border-hairline);
     background: var(--bg-sidebar);
     color: var(--ink-secondary);
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 500;
-    transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+    transition:
+      background var(--dur-fast) ease,
+      border-color var(--dur-fast) ease,
+      color var(--dur-fast) ease;
   }
 
   .qa-fx-pill:hover {
     background: var(--bg-hover);
-    border-color: var(--ink-muted);
+    border-color: var(--border-strong);
     color: var(--ink-primary);
   }
 
@@ -860,18 +1199,23 @@
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
-    padding: 3px 8px;
+    gap: 6px;
+    padding: 2px 7px;
+    min-height: 26px;
     border-radius: var(--radius-sm);
     background: var(--bg-sidebar);
     border: 1px solid var(--border-hairline);
-    font-size: 12px;
+    font-size: 11.5px;
+  }
+
+  .qa-fx-editor.has-error {
+    border-color: var(--neg-border);
   }
 
   .qa-fx-label {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     color: var(--ink-secondary);
     font-weight: 500;
   }
@@ -880,9 +1224,9 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    height: 24px;
+    height: 22px;
     padding: 0 6px;
-    width: 96px;
+    width: 92px;
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-xs);
     background: var(--bg-canvas);
@@ -893,6 +1237,14 @@
     box-shadow: 0 0 0 2px var(--focus-ring-soft);
   }
 
+  .qa-fx-input-box.has-error {
+    border-color: var(--neg-ink);
+  }
+
+  .qa-fx-input-box.has-error:focus-within {
+    box-shadow: 0 0 0 2px rgba(225, 29, 72, 0.14);
+  }
+
   .qa-fx-input {
     width: 100%;
     min-width: 0;
@@ -900,21 +1252,40 @@
     outline: none;
     background: transparent;
     text-align: right;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--ink-primary);
   }
 
+  .qa-fx-est {
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: var(--radius-full);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    letter-spacing: 0.01em;
+    line-height: 1;
+  }
+
   .qa-fx-preview {
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--pos-ink);
     font-weight: 500;
+  }
+
+  .qa-fx-error {
+    margin-top: 0;
   }
 
   .qa-fx-clear {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--ink-muted);
     padding: 2px 5px;
     border-radius: var(--radius-xs);
@@ -1045,6 +1416,14 @@
     box-shadow: 0 0 0 3px var(--focus-ring-soft);
   }
 
+  .qa-sheet-amount-box.has-error {
+    border-color: var(--neg-ink);
+  }
+
+  .qa-sheet-amount-box.has-error:focus-within {
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14);
+  }
+
   .qa-sheet-fx-open {
     display: flex;
     flex-direction: column;
@@ -1061,6 +1440,12 @@
     justify-content: space-between;
   }
 
+  .qa-sheet-fx-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
   .qa-sheet-footer {
     display: flex;
     justify-content: flex-end;
@@ -1071,7 +1456,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .qa-amount-wrap :global(.qa-currency-trigger .ps-chevron) {
+    .qa-amount-wrap :global(.qa-currency-trigger .ps-chevron),
+    .qa-fx-collapse {
       transition: none;
     }
   }

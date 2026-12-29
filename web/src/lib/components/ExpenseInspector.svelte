@@ -21,6 +21,46 @@
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const mobileAmountErrorId = `ei-m-amt-err-${Math.random().toString(36).slice(2, 8)}`;
+
+  function getAmountValidationError(raw: string, currency: string): string | null {
+    let s = raw.trim();
+    if (!s) return null;
+
+    const info = getCurrencyInfo(currency);
+    const sym = info.symbol.trim();
+    if (sym && s.startsWith(sym)) {
+      s = s.slice(sym.length).trimStart();
+    } else if (info.symbol.includes('$') && s.startsWith('$')) {
+      s = s.slice(1).trimStart();
+    }
+
+    if (!s) return 'Enter a valid amount';
+    if (s.startsWith('-')) return 'Enter a positive amount';
+
+    const parsed = parseToMinor(raw, currency);
+    if (parsed !== null) {
+      if (parsed > MAX_AMOUNT_MINOR) return 'Amount is too large';
+      return null;
+    }
+
+    if (info.decimals === 0 && s.includes('.')) {
+      return `${info.code} has no decimals`;
+    }
+
+    if (info.decimals > 0) {
+      if (s === '.') return null;
+      const dotIdx = s.indexOf('.');
+      if (dotIdx !== -1 && s.indexOf('.', dotIdx + 1) === -1) {
+        const frac = s.slice(dotIdx + 1);
+        if (frac.length > info.decimals && /^\d+$/.test(frac)) {
+          return `Max ${info.decimals} decimal places`;
+        }
+      }
+    }
+
+    return 'Enter a valid amount';
+  }
 
   interface Props {
     expense: Expense;
@@ -291,11 +331,13 @@
 
   let editCurrencyInfo = $derived(getCurrencyInfo(editCurrency));
   let parsedEditMinor = $derived(parseToMinor(editAmountInput, editCurrency) ?? 0);
+  let editAmountError = $derived(getAmountValidationError(editAmountInput, editCurrency));
 
   let canSaveMobileEdit = $derived(
     !saving &&
       editTitle.trim().length > 0 &&
       DATE_RE.test(editDate.trim()) &&
+      !editAmountError &&
       parsedEditMinor > 0 &&
       parsedEditMinor <= MAX_AMOUNT_MINOR &&
       Boolean(editPaidByMemberId) &&
@@ -416,17 +458,25 @@
             <label class="ei-label" for="ei-m-amount">
               {hasFxDiff ? `Settled amount (${expense.settle_currency})` : 'Amount'}
             </label>
-            <div class="ei-money-box">
+            <div class="ei-money-box {editAmountError ? 'has-error' : ''}">
               <span class="ei-sym">{editCurrencyInfo.symbol.trim()}</span>
               <input
                 id="ei-m-amount"
                 bind:value={editAmountInput}
                 type="text"
-                inputmode="decimal"
-                class="ei-money-input mono-num"
+                inputmode={editCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
+                class="ei-money-input mono-num {editAmountError ? 'is-invalid' : ''}"
                 placeholder={editCurrencyInfo.decimals === 0 ? '0' : '0.00'}
+                aria-invalid={editAmountError ? 'true' : undefined}
+                aria-describedby={editAmountError ? mobileAmountErrorId : undefined}
               />
             </div>
+            {#if editAmountError}
+              <p id={mobileAmountErrorId} class="ei-form-err" role="alert">
+                <Icon name="alert-circle" size={11} />
+                <span>{editAmountError}</span>
+              </p>
+            {/if}
           </div>
 
           {#if !hasFxDiff}
@@ -893,6 +943,29 @@
   .ei-money-box:focus-within {
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  }
+
+  .ei-money-box.has-error {
+    border-color: var(--neg-ink);
+  }
+
+  .ei-money-box.has-error:focus-within {
+    border-color: var(--neg-ink);
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14);
+  }
+
+  .ei-money-input.is-invalid {
+    color: var(--neg-ink);
+  }
+
+  .ei-form-err {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--neg-ink);
+    line-height: 1.3;
   }
 
   .ei-sym {

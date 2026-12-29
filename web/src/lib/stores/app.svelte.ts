@@ -160,6 +160,27 @@ function writeSavedGroupId(id: string | null): void {
   }
 }
 
+function sortExpensesChronologically(list: Expense[]): Expense[] {
+  return [...list].sort((a, b) => {
+    const byDate = (b.expense_date || '').localeCompare(a.expense_date || '');
+    if (byDate !== 0) return byDate;
+    const byCreated = (b.created_at || '').localeCompare(a.created_at || '');
+    if (byCreated !== 0) return byCreated;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+async function restoreSoftDeletedExpense(snapshot: Expense): Promise<Expense> {
+  try {
+    return await api.expenses.restore(snapshot.id);
+  } catch (err) {
+    if (err instanceof APIError && err.status === 404) {
+      return api.expenses.create(snapshot.group_id, expenseToCreatePayload(snapshot));
+    }
+    throw err;
+  }
+}
+
 function expenseToCreatePayload(expense: Expense): CreateExpensePayload {
   return {
     title: expense.title,
@@ -191,12 +212,20 @@ export class AppStore {
   balances = $state<GroupBalancesResponse | null>(null);
   settlements = $state<Settlement[]>([]);
   loadingGroup = $state(false);
-  rightPanelMode = $state<RightPanelMode>('balances');
+  rightPanelMode = $state<RightPanelMode>(
+    typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth < 1180
+      ? 'hidden'
+      : 'balances',
+  );
   inspectedExpenseId = $state<string | null>(null);
   selectedExpenseIds = $state<string[]>([]);
+  focusedExpenseId = $state<string | null>(null);
   focusedExpenseIndex = $state(-1);
+  lastCreatedExpenseId = $state<string | null>(null);
+  lastGroupSyncAt = $state(0);
 
   private refreshSeq = 0;
+  private silentSyncInFlight = false;
 
   get activeGroup(): Group | null {
     if (!this.activeGroupId) return null;
@@ -221,7 +250,10 @@ export class AppStore {
     this.settlements = [];
     this.inspectedExpenseId = null;
     this.selectedExpenseIds = [];
+    this.focusedExpenseId = null;
     this.focusedExpenseIndex = -1;
+    this.lastCreatedExpenseId = null;
+    this.lastGroupSyncAt = 0;
     if (this.rightPanelMode === 'inspector') {
       this.rightPanelMode = 'balances';
     }
@@ -334,12 +366,17 @@ export class AppStore {
     await this.refreshActiveGroup();
   }
 
-  async refreshActiveGroup(): Promise<void> {
+  async refreshActiveGroup(options?: { silent?: boolean }): Promise<void> {
     const groupId = this.activeGroupId;
     if (!groupId) return;
 
+    const silent = Boolean(options?.silent);
+    if (silent && this.loadingGroup) return;
+
     const seq = ++this.refreshSeq;
-    this.loadingGroup = true;
+    if (!silent) {
+      this.loadingGroup = true;
+    }
 
     try {
       const [group, membersRes, expensesRes, balancesRes, settlementsRes] = await Promise.all([
@@ -350,7 +387,7 @@ export class AppStore {
         api.settlements.list(groupId),
       ]);
 
-      // Discard stale responses if the user switched groups mid-flight.
+      // Discard stale responses if the user switched groups or a newer refresh started mid-flight.
       if (seq !== this.refreshSeq || this.activeGroupId !== groupId) return;
 
       const spendByCurrency: Record<string, number> = {};
@@ -377,9 +414,10 @@ export class AppStore {
       }
 
       this.members = membersRes.members;
-      this.expenses = expensesRes.expenses;
+      this.expenses = sortExpensesChronologically(expensesRes.expenses);
       this.balances = balancesRes;
       this.settlements = settlementsRes.settlements;
+      this.lastGroupSyncAt = Date.now();
 
       const validIds = new Set(this.expenses.map((e) => e.id));
       if (this.selectedExpenseIds.length > 0) {
@@ -391,14 +429,33 @@ export class AppStore {
           this.rightPanelMode = 'balances';
         }
       }
+      if (this.lastCreatedExpenseId && !validIds.has(this.lastCreatedExpenseId)) {
+        this.lastCreatedExpenseId = null;
+      }
+      this.syncFocusedExpenseFromId();
     } catch (err) {
-      if (seq === this.refreshSeq) {
+      if (!silent && seq === this.refreshSeq) {
         toast.error(extractErrorMessage(err, 'Failed to load group data'));
       }
     } finally {
-      if (seq === this.refreshSeq) {
+      if (!silent && seq === this.refreshSeq) {
         this.loadingGroup = false;
       }
+    }
+  }
+
+  async syncActiveGroupIfStale(minIntervalMs = 5000): Promise<void> {
+    if (!this.user || !this.activeGroupId || this.loadingGroup || this.silentSyncInFlight) {
+      return;
+    }
+    if (Date.now() - this.lastGroupSyncAt < minIntervalMs) {
+      return;
+    }
+    this.silentSyncInFlight = true;
+    try {
+      await this.refreshActiveGroup({ silent: true });
+    } finally {
+      this.silentSyncInFlight = false;
     }
   }
 
@@ -512,6 +569,9 @@ export class AppStore {
     }
     const created = await api.expenses.create(targetGroupId, payload);
     if (targetGroupId === this.activeGroupId) {
+      this.lastCreatedExpenseId = created.id;
+      this.focusedExpenseId = null;
+      this.focusedExpenseIndex = -1;
       await this.refreshActiveGroup();
     }
     await this.syncGroupsQuietly();
@@ -534,6 +594,10 @@ export class AppStore {
 
     const updated = await api.expenses.update(id, payload);
     if (this.activeGroupId === activeGroupId) {
+      this.expenses = sortExpensesChronologically(
+        this.expenses.map((e) => (e.id === id ? updated : e)),
+      );
+      this.syncFocusedExpenseFromId();
       await this.refreshActiveGroup();
     }
     await this.syncGroupsQuietly();
@@ -549,10 +613,18 @@ export class AppStore {
     if (!activeGroupId) {
       throw new Error('No active group selected');
     }
-    const snapshot = this.expenses.find((e) => e.id === id) ?? null;
+    const snapshotIdx = this.expenses.findIndex((e) => e.id === id);
+    const snapshot = snapshotIdx >= 0 ? this.expenses[snapshotIdx] : null;
     if (!snapshot || snapshot.group_id !== activeGroupId) {
       throw new Error('Expense does not belong to the active group');
     }
+
+    const wasFocused =
+      this.focusedExpenseId === id ||
+      (this.focusedExpenseId === null && this.focusedExpenseIndex === snapshotIdx);
+    const neighborFocusId = wasFocused
+      ? (this.expenses[snapshotIdx + 1]?.id ?? this.expenses[snapshotIdx - 1]?.id ?? null)
+      : this.focusedExpenseId;
 
     await api.expenses.delete(id);
 
@@ -563,6 +635,12 @@ export class AppStore {
       if (this.selectedExpenseIds.includes(id)) {
         this.selectedExpenseIds = this.selectedExpenseIds.filter((eid) => eid !== id);
       }
+      if (this.lastCreatedExpenseId === id) {
+        this.lastCreatedExpenseId = null;
+      }
+      if (wasFocused) {
+        this.focusedExpenseId = neighborFocusId;
+      }
       await this.refreshActiveGroup();
     }
     await this.syncGroupsQuietly();
@@ -572,7 +650,7 @@ export class AppStore {
         label: 'Undo',
         onClick: async () => {
           try {
-            await api.expenses.create(snapshot.group_id, expenseToCreatePayload(snapshot));
+            await restoreSoftDeletedExpense(snapshot);
             if (this.activeGroupId === snapshot.group_id) {
               await this.refreshActiveGroup();
             }
@@ -632,11 +710,43 @@ export class AppStore {
     }
 
     const idSet = new Set(ids);
+    const focusedIdx = this.focusedExpenseId
+      ? this.expenses.findIndex((e) => e.id === this.focusedExpenseId)
+      : this.focusedExpenseIndex;
+    const focusedBeingDeleted = Boolean(
+      (this.focusedExpenseId && idSet.has(this.focusedExpenseId)) ||
+        (focusedIdx >= 0 && this.expenses[focusedIdx] && idSet.has(this.expenses[focusedIdx].id)),
+    );
+    let nextFocusId: string | null = this.focusedExpenseId;
+    if (focusedBeingDeleted) {
+      nextFocusId = null;
+      for (let i = Math.max(0, focusedIdx) + 1; i < this.expenses.length; i++) {
+        if (!idSet.has(this.expenses[i].id)) {
+          nextFocusId = this.expenses[i].id;
+          break;
+        }
+      }
+      if (!nextFocusId) {
+        for (let i = Math.min(this.expenses.length - 1, focusedIdx) - 1; i >= 0; i--) {
+          if (!idSet.has(this.expenses[i].id)) {
+            nextFocusId = this.expenses[i].id;
+            break;
+          }
+        }
+      }
+    }
+
     const res = await api.expenses.bulkDelete(groupId, { expense_ids: ids });
     if (this.activeGroupId === groupId) {
       this.clearSelection();
       if (this.inspectedExpenseId && idSet.has(this.inspectedExpenseId)) {
         this.inspectExpense(null);
+      }
+      if (this.lastCreatedExpenseId && idSet.has(this.lastCreatedExpenseId)) {
+        this.lastCreatedExpenseId = null;
+      }
+      if (focusedBeingDeleted) {
+        this.focusedExpenseId = nextFocusId;
       }
       await this.refreshActiveGroup();
     }
@@ -649,19 +759,24 @@ export class AppStore {
           ? {
               label: 'Undo',
               onClick: async () => {
+                let restoredCount = 0;
                 try {
                   for (const snap of snapshots) {
-                    await api.expenses.create(snap.group_id, expenseToCreatePayload(snap));
+                    await restoreSoftDeletedExpense(snap);
+                    restoredCount += 1;
                   }
-                  if (this.activeGroupId === groupId) {
-                    await this.refreshActiveGroup();
-                  }
-                  await this.syncGroupsQuietly();
                   toast.success(
-                    `Restored ${snapshots.length} expense${snapshots.length === 1 ? '' : 's'}`,
+                    `Restored ${restoredCount} expense${restoredCount === 1 ? '' : 's'}`,
                   );
                 } catch (err) {
                   toast.error(extractErrorMessage(err, 'Could not restore expenses'));
+                } finally {
+                  if (restoredCount > 0) {
+                    if (this.activeGroupId === groupId) {
+                      await this.refreshActiveGroup();
+                    }
+                    await this.syncGroupsQuietly();
+                  }
                 }
               },
             }
@@ -731,6 +846,66 @@ export class AppStore {
     });
 
     return voided;
+  }
+
+  setRightPanelMode(mode: RightPanelMode): void {
+    if (mode !== 'inspector') {
+      this.inspectedExpenseId = null;
+    }
+    this.rightPanelMode = mode;
+  }
+
+  setFocusedExpenseById(id: string | null): void {
+    if (!id) {
+      this.focusedExpenseId = null;
+      this.focusedExpenseIndex = -1;
+      return;
+    }
+    const idx = this.expenses.findIndex((e) => e.id === id);
+    if (idx >= 0) {
+      this.focusedExpenseId = id;
+      this.focusedExpenseIndex = idx;
+    } else {
+      this.focusedExpenseId = null;
+      this.focusedExpenseIndex = -1;
+    }
+  }
+
+  setFocusedExpenseByIndex(index: number): void {
+    if (index < 0 || index >= this.expenses.length) {
+      this.focusedExpenseId = null;
+      this.focusedExpenseIndex = -1;
+      return;
+    }
+    this.focusedExpenseIndex = index;
+    this.focusedExpenseId = this.expenses[index].id;
+  }
+
+  syncFocusedExpenseFromId(): void {
+    if (this.expenses.length === 0) {
+      this.focusedExpenseId = null;
+      this.focusedExpenseIndex = -1;
+      return;
+    }
+    if (this.focusedExpenseId) {
+      const idx = this.expenses.findIndex((e) => e.id === this.focusedExpenseId);
+      if (idx >= 0) {
+        this.focusedExpenseIndex = idx;
+        return;
+      }
+      const fallbackIdx =
+        this.focusedExpenseIndex >= 0
+          ? Math.min(this.focusedExpenseIndex, this.expenses.length - 1)
+          : -1;
+      this.focusedExpenseIndex = fallbackIdx;
+      this.focusedExpenseId = fallbackIdx >= 0 ? this.expenses[fallbackIdx].id : null;
+      return;
+    }
+    if (this.focusedExpenseIndex >= 0) {
+      const clamped = Math.min(this.focusedExpenseIndex, this.expenses.length - 1);
+      this.focusedExpenseIndex = clamped;
+      this.focusedExpenseId = this.expenses[clamped].id;
+    }
   }
 
   inspectExpense(id: string | null): void {

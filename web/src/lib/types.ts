@@ -128,6 +128,23 @@ export interface SuggestedTransfer {
   mode?: UnifiedTransferMode;
 }
 
+export interface UnsettledSplitItem {
+  expense_id: string;
+  title: string;
+  expense_date: string;
+  currency: string;
+  from_member_id: string;
+  from_name: string;
+  to_member_id: string;
+  to_name: string;
+  to_payment_method?: PaymentMethod;
+  to_payment_handle?: string;
+  share_minor: number;
+  settled_minor: number;
+  remaining_minor: number;
+  formatted?: string;
+}
+
 export interface CurrencyBalances {
   currency: string;
   total_spend_minor: number;
@@ -137,6 +154,7 @@ export interface CurrencyBalances {
   simplified_transfers: SuggestedTransfer[];
   pairwise_transfers?: SuggestedTransfer[];
   direct_transfers?: SuggestedTransfer[];
+  unsettled_splits?: UnsettledSplitItem[];
 }
 
 export interface UnifiedCurrencyNet {

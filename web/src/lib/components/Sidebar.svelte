@@ -65,21 +65,60 @@
     hoveredGroupId ? (appState.groups.find((g) => g.id === hoveredGroupId) ?? null) : null,
   );
 
-  function formatGroupSpend(group: Group): string {
-    const totals = group.total_spend_by_currency;
-    if (totals && Object.keys(totals).length > 0) {
-      if (totals[group.default_currency] !== undefined) {
-        return formatMinor(totals[group.default_currency], group.default_currency);
-      }
-      const firstNonZero = Object.entries(totals).find(([, amt]) => amt > 0);
-      if (firstNonZero) {
-        return formatMinor(firstNonZero[1], firstNonZero[0]);
-      }
-    }
-    return formatMinor(0, group.default_currency);
+  interface GroupSpendDisplay {
+    primary: string;
+    extraCount: number;
+    breakdown: string | null;
   }
 
+  function getGroupSpendDisplay(group: Group): GroupSpendDisplay {
+    const spendMap: Record<string, number> = {};
+    if (group.id === appState.activeGroupId && appState.balances?.currencies?.length) {
+      for (const cur of appState.balances.currencies) {
+        spendMap[cur.currency] = cur.total_spend_minor;
+      }
+    } else if (group.total_spend_by_currency) {
+      for (const [code, amt] of Object.entries(group.total_spend_by_currency)) {
+        spendMap[code] = amt;
+      }
+    }
+
+    const nonZero = Object.entries(spendMap).filter(([, amt]) => amt > 0);
+    const defaultAmt = spendMap[group.default_currency] ?? 0;
+
+    let displayCur = group.default_currency;
+    let displayAmt = defaultAmt;
+
+    if (displayAmt === 0 && nonZero.length > 0) {
+      displayCur = nonZero[0][0];
+      displayAmt = nonZero[0][1];
+    }
+
+    const extraCount = nonZero.filter(([code]) => code !== displayCur).length;
+    const breakdown =
+      nonZero.length > 1
+        ? nonZero.map(([code, amt]) => formatMinor(amt, code)).join(' · ')
+        : null;
+
+    return {
+      primary: formatMinor(displayAmt, displayCur),
+      extraCount,
+      breakdown,
+    };
+  }
+
+  let groupRows = $derived(
+    appState.groups.map((group) => ({
+      group,
+      spend: getGroupSpendDisplay(group),
+    })),
+  );
+
   function formatGroupPreview(group: Group): string {
+    const spend = getGroupSpendDisplay(group);
+    if (spend.breakdown) {
+      return spend.breakdown;
+    }
     const parts: string[] = [];
     const memberCount =
       group.id === appState.activeGroupId && appState.members.length > 0
@@ -230,7 +269,7 @@
         No groups yet. Create one to start splitting.
       </div>
     {:else}
-      {#each appState.groups as group (group.id)}
+      {#each groupRows as { group, spend } (group.id)}
         <button
           type="button"
           class="group-row {group.id === effectiveActiveGroupId ? 'active' : ''}"
@@ -259,7 +298,17 @@
         >
           <span class="g-dot" style="background:{getGroupColor(group.id)}"></span>
           <span class="g-name">{group.name}</span>
-          <span class="g-spend mono-num">{formatGroupSpend(group)}</span>
+          <span class="g-spend mono-num">
+            <span>{spend.primary}</span>
+            {#if spend.extraCount > 0}
+              <span
+                class="g-spend-extra"
+                aria-label="plus {spend.extraCount} more {spend.extraCount === 1 ? 'currency' : 'currencies'}"
+              >
+                +{spend.extraCount}
+              </span>
+            {/if}
+          </span>
         </button>
       {/each}
     {/if}
@@ -536,13 +585,34 @@
   }
 
   .g-spend {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     font-size: 11px;
     font-weight: 400;
     color: var(--ink-muted);
     flex-shrink: 0;
   }
 
+  .g-spend-extra {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 3.5px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-muted);
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1.45;
+  }
+
   .group-row.active .g-spend {
+    color: var(--ink-secondary);
+  }
+
+  .group-row.active .g-spend-extra {
+    background: var(--bg-sidebar);
     color: var(--ink-secondary);
   }
 

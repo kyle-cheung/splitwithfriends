@@ -292,7 +292,7 @@ func loadGroupMembersWithPayoutWithExec(ctx context.Context, exec queryExecutor,
 }
 
 // ListExpenses returns group expenses matching filter with their splits populated,
-// ordered by expense_date DESC, created_at DESC.
+// ordered by expense_date DESC, created_at DESC, id DESC.
 func (s *Store) ListExpenses(ctx context.Context, groupID string, filter ExpenseFilter) ([]domain.Expense, error) {
 	return listExpensesWithExec(ctx, s.db, groupID, filter)
 }

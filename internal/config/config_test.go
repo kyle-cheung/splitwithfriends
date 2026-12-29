@@ -70,3 +70,23 @@ func TestLoadProductionDefaultsAndOverrides(t *testing.T) {
 		t.Errorf("expected FXDisabled override true to take effect")
 	}
 }
+
+func TestLoadBaseURLDefaultsToPort(t *testing.T) {
+	t.Setenv("PORT", "18202")
+	t.Setenv("BASE_URL", "")
+
+	cfg := Load()
+
+	if cfg.Port != "18202" {
+		t.Errorf("expected Port 18202, got %q", cfg.Port)
+	}
+	if cfg.BaseURL != "http://localhost:18202" {
+		t.Errorf("expected BaseURL http://localhost:18202, got %q", cfg.BaseURL)
+	}
+
+	t.Setenv("BASE_URL", "https://custom.example.com/")
+	cfg = Load()
+	if cfg.BaseURL != "https://custom.example.com" {
+		t.Errorf("expected explicit BASE_URL override https://custom.example.com, got %q", cfg.BaseURL)
+	}
+}

@@ -4,6 +4,12 @@
   import { toast, type ToastItem } from '../stores/toast.svelte';
   import Icon from './Icon.svelte';
 
+  interface Props {
+    bottomOffset?: boolean;
+  }
+
+  let { bottomOffset = false }: Props = $props();
+
   const hoveredIds = new Set<string>();
   const focusedIds = new Set<string>();
 
@@ -72,7 +78,7 @@
 </script>
 
 <div
-  class="toast-host"
+  class="toast-host {bottomOffset ? 'bottom-offset' : ''}"
   role="region"
   aria-label="Notifications"
   aria-live="polite"
@@ -158,6 +164,11 @@
     width: max-content;
     max-width: calc(100vw - 24px);
     pointer-events: none;
+    transition: bottom 150ms var(--ease-out);
+  }
+
+  .toast-host.bottom-offset {
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   }
 
   .toast-slot {
@@ -336,7 +347,49 @@
     }
   }
 
+  @keyframes toastInTop {
+    from {
+      opacity: 0;
+      transform: translateY(-8px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes toastOutTop {
+    from {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+    }
+  }
+
+  @media (max-width: 767px) {
+    .toast-host,
+    .toast-host.bottom-offset {
+      top: calc(var(--header-height, 56px) + 8px + env(safe-area-inset-top, 0px));
+      bottom: auto;
+    }
+
+    .toast-item {
+      animation: toastInTop 150ms var(--ease-out);
+    }
+
+    .toast-item.is-exiting {
+      animation: toastOutTop 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    .toast-host {
+      transition: none;
+    }
+
     .toast-item {
       animation: toastInReduced 120ms ease-out;
     }

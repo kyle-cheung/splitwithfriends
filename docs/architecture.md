@@ -108,7 +108,7 @@ users (1) ──< sessions
   - Persistent Railway volume mounted at `/data` (`DB_PATH=/data/split.db`, `PORT=8080`, `APP_ENV=production`).
   - Healthcheck: `GET /healthz` (`healthcheckTimeout = 30`, `restartPolicyType = "ON_FAILURE"`).
 - **Environment variables ([`internal/config/config.go`](../internal/config/config.go)):**
-  - `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for invite URLs), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`).
+  - `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for invite URLs; defaults to `http://localhost:<PORT>` when unset), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`).
 - **When to stay on SQLite vs. move to Postgres:**
   - SQLite WAL on a single Railway service + volume easily handles personal, friend-group, and small public deployments (thousands of groups, sub-millisecond reads, zero external DB ops).
   - Migrate `internal/store` to Postgres **only** if you need multi-replica horizontal scaling behind a load balancer, zero-downtime rolling deploys with concurrent writers across instances, or heavy concurrent write throughput (>~500 write tx/sec).

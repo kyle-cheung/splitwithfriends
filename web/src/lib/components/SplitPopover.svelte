@@ -45,6 +45,8 @@
   }
 
   const TOTAL_BPS = 10000;
+  const MAX_PCT_BPS = 1_000_000;
+  const SPLIT_MODES: SplitType[] = ['equal', 'exact', 'percentage'];
 
   let {
     members,
@@ -73,6 +75,7 @@
   let menuStyle = $state('');
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let panelEl = $state<HTMLDivElement | null>(null);
+  let tabsEl = $state<HTMLDivElement | null>(null);
 
   let activeType = $state<SplitType>('equal');
   let selectedIds = $state<string[]>([]);
@@ -94,7 +97,9 @@
     if (!/^\d*(\.\d*)?$/.test(cleaned)) return null;
     const num = Number(cleaned);
     if (!Number.isFinite(num) || num < 0) return null;
-    return Math.round(num * 100);
+    const bps = Math.round(num * 100);
+    if (!Number.isSafeInteger(bps) || bps > MAX_PCT_BPS) return null;
+    return bps;
   }
 
   function computeEqualShares(total: number, ids: string[]): Map<string, number> {
@@ -118,7 +123,7 @@
     const result = new Map<string, number>();
     const ids = [...bpsByMember.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     if (ids.length === 0) return result;
-    if (total <= 0) {
+    if (!Number.isSafeInteger(total) || total <= 0) {
       for (const id of ids) result.set(id, 0);
       return result;
     }
@@ -126,8 +131,9 @@
     const totalBig = BigInt(total);
     const denom = BigInt(TOTAL_BPS);
     const items = ids.map((id) => {
-      const bps = Math.max(0, Math.trunc(bpsByMember.get(id) ?? 0));
-      const prod = totalBig * BigInt(bps);
+      const rawBps = Math.trunc(bpsByMember.get(id) ?? 0);
+      const safeBps = Number.isSafeInteger(rawBps) && rawBps > 0 ? rawBps : 0;
+      const prod = totalBig * BigInt(safeBps);
       const floor = Number(prod / denom);
       const rem = prod % denom;
       return { id, floor, rem };
@@ -148,6 +154,30 @@
 
     for (const item of items) {
       result.set(item.id, item.floor + (bonus.has(item.id) ? 1 : 0));
+    }
+    return result;
+  }
+
+  function computeProportionalBpsPreview(
+    total: number,
+    bpsByMember: Map<string, number>,
+  ): Map<string, number> {
+    const result = new Map<string, number>();
+    const validTotal = Number.isSafeInteger(total) && total > 0;
+    for (const [id, bps] of bpsByMember.entries()) {
+      if (!validTotal) {
+        result.set(id, 0);
+      } else {
+        const rawBps = Math.trunc(bps);
+        const safeBps = Number.isSafeInteger(rawBps) && rawBps > 0 ? rawBps : 0;
+        // Exact integer half-up rounding via BigInt: Math.round((total * bps) / 10000)
+        const roundedBig = (BigInt(total) * BigInt(safeBps) + 5000n) / BigInt(TOTAL_BPS);
+        const rounded =
+          roundedBig > BigInt(Number.MAX_SAFE_INTEGER)
+            ? Number.MAX_SAFE_INTEGER
+            : Number(roundedBig);
+        result.set(id, rounded);
+      }
     }
     return result;
   }
@@ -281,10 +311,7 @@
     const sharePreview =
       sumBps === TOTAL_BPS && totalMinor > 0
         ? computeBpsShares(totalMinor, bpsMap)
-        : computeBpsShares(
-            totalMinor > 0 ? Math.round((totalMinor * sumBps) / TOTAL_BPS) : 0,
-            bpsMap,
-          );
+        : computeProportionalBpsPreview(totalMinor, bpsMap);
     return { bpsMap, sumBps, remainingBps, hasInvalidInput, sharePreview };
   });
 
@@ -506,16 +533,71 @@
     }
   }
 
+  function focusFirstInteractive(): void {
+    if (!panelEl) return;
+    const activeTab = panelEl.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-selected="true"]:not(:disabled)',
+    );
+    if (activeTab) {
+      activeTab.focus({ preventScroll: true });
+      return;
+    }
+    const fallback = panelEl.querySelector<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    );
+    (fallback ?? panelEl).focus({ preventScroll: true });
+  }
+
+  function closePopover(returnFocus = true): void {
+    open = false;
+    if (returnFocus) {
+      triggerEl?.focus({ preventScroll: true });
+    }
+  }
+
+  function cancelAnchored(returnFocus = true): void {
+    if (saving) return;
+    const returnTarget = anchorEl;
+    onCancel?.();
+    if (returnFocus && returnTarget?.isConnected) {
+      returnTarget.focus({ preventScroll: true });
+    }
+  }
+
+  function handleTabKeydown(e: KeyboardEvent, current: SplitType): void {
+    if (e.isComposing) return;
+    let next: SplitType | null = null;
+    const idx = SPLIT_MODES.indexOf(current);
+    if (e.key === 'ArrowRight') {
+      next = SPLIT_MODES[(idx + 1) % SPLIT_MODES.length];
+    } else if (e.key === 'ArrowLeft') {
+      next = SPLIT_MODES[(idx - 1 + SPLIT_MODES.length) % SPLIT_MODES.length];
+    } else if (e.key === 'Home') {
+      next = SPLIT_MODES[0];
+    } else if (e.key === 'End') {
+      next = SPLIT_MODES[SPLIT_MODES.length - 1];
+    }
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    switchType(next);
+    void tick().then(() => {
+      tabsEl
+        ?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+        ?.focus({ preventScroll: true });
+    });
+  }
+
   async function toggleOpen(): Promise<void> {
     if (disabled) return;
     if (open) {
-      open = false;
-      triggerEl?.focus({ preventScroll: true });
+      closePopover(true);
       return;
     }
     open = true;
     await tick();
     updatePosition();
+    focusFirstInteractive();
   }
 
   $effect(() => {
@@ -529,7 +611,7 @@
       }
       void tick().then(() => {
         updatePosition();
-        panelEl?.focus({ preventScroll: true });
+        focusFirstInteractive();
       });
     }
 
@@ -546,15 +628,29 @@
     };
 
     const handleKeydown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         if (mode === 'anchored') {
-          if (saving) return;
-          onCancel?.();
+          cancelAnchored(true);
         } else {
-          open = false;
-          triggerEl?.focus({ preventScroll: true });
+          closePopover(true);
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (!panelEl?.contains(e.target as Node | null) && e.target !== panelEl) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (!currentDraft.isValid || saving) return;
+        if (mode === 'anchored') {
+          void onConfirm?.(currentDraft);
+        } else {
+          void onConfirm?.(currentDraft);
+          closePopover(true);
         }
       }
     };
@@ -607,10 +703,27 @@
   );
 
   function handleInputEnter(e: KeyboardEvent): void {
-    if (mode === 'anchored' && e.key === 'Enter' && currentDraft.isValid && !saving) {
+    if (e.isComposing) return;
+    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && currentDraft.isValid && !saving) {
+      if (mode === 'anchored') {
+        e.preventDefault();
+        e.stopPropagation();
+        void onConfirm?.(currentDraft);
+      } else if (mode === 'popover') {
+        e.preventDefault();
+        e.stopPropagation();
+        void onConfirm?.(currentDraft);
+        closePopover(true);
+      }
+    }
+  }
+
+  function handleCheckboxKeydown(e: KeyboardEvent, onToggle: () => void): void {
+    if (e.isComposing) return;
+    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       e.stopPropagation();
-      void onConfirm?.(currentDraft);
+      onToggle();
     }
   }
 </script>
@@ -625,13 +738,15 @@
     {/if}
 
     <!-- Segmented Split Mode Tabs -->
-    <div class="sp-tabs" role="tablist" aria-label="Split mode">
+    <div bind:this={tabsEl} class="sp-tabs" role="tablist" aria-label="Split mode">
       <button
         type="button"
         role="tab"
         aria-selected={activeType === 'equal'}
+        tabindex={activeType === 'equal' ? 0 : -1}
         class="sp-tab {activeType === 'equal' ? 'active' : ''}"
         onclick={() => switchType('equal')}
+        onkeydown={(e) => handleTabKeydown(e, 'equal')}
       >
         Equal
       </button>
@@ -639,8 +754,10 @@
         type="button"
         role="tab"
         aria-selected={activeType === 'exact'}
+        tabindex={activeType === 'exact' ? 0 : -1}
         class="sp-tab {activeType === 'exact' ? 'active' : ''}"
         onclick={() => switchType('exact')}
+        onkeydown={(e) => handleTabKeydown(e, 'exact')}
       >
         Exact
       </button>
@@ -648,8 +765,10 @@
         type="button"
         role="tab"
         aria-selected={activeType === 'percentage'}
+        tabindex={activeType === 'percentage' ? 0 : -1}
         class="sp-tab {activeType === 'percentage' ? 'active' : ''}"
         onclick={() => switchType('percentage')}
+        onkeydown={(e) => handleTabKeydown(e, 'percentage')}
       >
         %
       </button>
@@ -690,6 +809,7 @@
                 type="checkbox"
                 checked={row.checked}
                 onchange={() => toggleMember(row.member.id)}
+                onkeydown={(e) => handleCheckboxKeydown(e, () => toggleMember(row.member.id))}
               />
               <span class="sp-member-name" title={row.member.display_name}>
                 {row.member.display_name}
@@ -720,7 +840,7 @@
                   <span class="sp-unit">{currencySymbol}</span>
                   <input
                     type="text"
-                    inputmode="decimal"
+                    inputmode={currencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
                     class="sp-num-input mono-num"
                     placeholder={exactPlaceholder}
                     disabled={!row.checked}
@@ -774,6 +894,10 @@
         <input
           type="checkbox"
           bind:checked={includeFutureMembers}
+          onkeydown={(e) =>
+            handleCheckboxKeydown(e, () => {
+              includeFutureMembers = !includeFutureMembers;
+            })}
         />
         <span>Include future members who join with backfill</span>
       </label>
@@ -847,7 +971,7 @@
         type="button"
         class="btn btn-sm"
         disabled={saving}
-        onclick={() => onCancel?.()}
+        onclick={() => cancelAnchored(true)}
       >
         Cancel
       </button>
@@ -887,6 +1011,7 @@
       class="sp-popover {placedAbove ? 'above' : 'below'}"
       style={menuStyle}
       role="dialog"
+      tabindex="-1"
       aria-label={ariaLabel}
     >
       {@render editorBody()}
@@ -894,10 +1019,7 @@
         <button
           type="button"
           class="btn btn-sm btn-primary"
-          onclick={() => {
-            open = false;
-            triggerEl?.focus({ preventScroll: true });
-          }}
+          onclick={() => closePopover(true)}
         >
           Done
         </button>
@@ -1052,6 +1174,13 @@
     background: var(--bg-canvas);
     color: var(--ink-primary);
     box-shadow: var(--shadow-xs);
+  }
+
+  :global(.sp-tab:focus-visible) {
+    outline: none;
+    box-shadow:
+      0 0 0 2px var(--focus-ring),
+      var(--shadow-xs);
   }
 
   :global(.sp-subbar) {

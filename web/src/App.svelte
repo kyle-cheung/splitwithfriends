@@ -65,6 +65,7 @@
 
   // Refs, two-pane keyboard focus & range selection anchor
   const SIDEBAR_SWITCH_DEBOUNCE_MS = 80;
+  let groupHeaderRef = $state<{ openGroupDefaults: () => Promise<void> } | null>(null);
   let quickAddRef = $state<{ focusTitle: () => Promise<void> } | null>(null);
   let sidebarRef = $state<{ focusGroup: (groupId?: string | null) => Promise<boolean> } | null>(null);
   let expenseTableRef = $state<{
@@ -83,6 +84,13 @@
   let mobileViewport = $state(
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
+  let compactDesktop = $state(
+    typeof window !== 'undefined'
+      ? window.innerWidth >= 768 && window.innerWidth < 1180
+      : false,
+  );
+  let autoCollapsedForCompact = false;
+  let rightPanelModeBeforeInspect: 'balances' | 'hidden' = 'balances';
 
   let activeGroup = $derived(appState.activeGroup);
   let currentMemberId = $derived(appState.currentMember?.id ?? null);
@@ -90,6 +98,9 @@
     appState.rightPanelMode === 'inspector' && appState.inspectedExpense !== null,
   );
   let rightPanelCollapsed = $derived(appState.rightPanelMode === 'hidden');
+  let rightPanelHidden = $derived(
+    mobileViewport ? !mobileRightPanelOpen : rightPanelCollapsed,
+  );
   let effectiveSimplifyDebts = $derived(
     appState.balances
       ? appState.balances.simplify_debts
@@ -104,7 +115,24 @@
     };
     const handleResize = () => {
       const mobile = window.innerWidth < 768;
+      const compact = !mobile && window.innerWidth < 1180;
+      const wasCompact = compactDesktop;
       mobileViewport = mobile;
+      compactDesktop = compact;
+
+      if (compact && !wasCompact) {
+        if (appState.rightPanelMode === 'balances') {
+          blurIfInsideRightPanel();
+          appState.setRightPanelMode('hidden');
+          autoCollapsedForCompact = true;
+        }
+      } else if (!compact && !mobile && wasCompact) {
+        if (autoCollapsedForCompact && appState.rightPanelMode === 'hidden') {
+          appState.setRightPanelMode('balances');
+          autoCollapsedForCompact = false;
+        }
+      }
+
       if (!mobile) {
         if (mobileSidebarOpen) mobileSidebarOpen = false;
         if (mobileRightPanelOpen) mobileRightPanelOpen = false;
@@ -112,6 +140,10 @@
         exitSidebarFocus({ blurActive: true });
       }
     };
+    if (compactDesktop && appState.rightPanelMode === 'balances') {
+      appState.setRightPanelMode('hidden');
+      autoCollapsedForCompact = true;
+    }
     handleResize();
     const syncTypingFocus = () => {
       isTypingFocused = isTypingTarget(document.activeElement);
@@ -122,6 +154,11 @@
     const syncPopoverOpen = () => {
       popoverOpen = hasOpenPopover();
     };
+    const handleBackgroundSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (!canRunBackgroundSync()) return;
+      void appState.syncActiveGroupIfStale(5000);
+    };
     const bodyObserver = new MutationObserver(syncPopoverOpen);
     bodyObserver.observe(document.body, { childList: true });
     syncTypingFocus();
@@ -131,6 +168,8 @@
     window.addEventListener('resize', handleResize, { passive: true });
     window.addEventListener('focusin', syncTypingFocus, true);
     window.addEventListener('focusout', handleFocusOut, true);
+    document.addEventListener('visibilitychange', handleBackgroundSync);
+    window.addEventListener('focus', handleBackgroundSync);
     return () => {
       clearPendingSidebarSwitch();
       bodyObserver.disconnect();
@@ -138,6 +177,8 @@
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('focusin', syncTypingFocus, true);
       window.removeEventListener('focusout', handleFocusOut, true);
+      document.removeEventListener('visibilitychange', handleBackgroundSync);
+      window.removeEventListener('focus', handleBackgroundSync);
     };
   });
 
@@ -153,17 +194,27 @@
     }
   });
 
-  // Keep focusedExpenseIndex in bounds when expenses list changes
+  // Keep focusedExpenseId / focusedExpenseIndex & selection anchor in sync when expenses list changes
   $effect(() => {
     const len = appState.expenses.length;
+    appState.syncFocusedExpenseFromId();
     if (len === 0) {
-      if (appState.focusedExpenseIndex !== -1) {
-        appState.focusedExpenseIndex = -1;
-      }
       selectionAnchorIndex = -1;
-    } else if (appState.focusedExpenseIndex >= len) {
-      appState.focusedExpenseIndex = len - 1;
+    } else if (selectionAnchorIndex >= len) {
+      selectionAnchorIndex = len - 1;
     }
+  });
+
+  // Silently revalidate balances if stale (>10s) whenever SettleModal opens
+  let settleWasOpen = false;
+  $effect(() => {
+    const isOpen = settleContext !== null;
+    if (isOpen && !settleWasOpen) {
+      if (appState.activeGroupId && !appState.loadingGroup) {
+        void appState.syncActiveGroupIfStale(10_000);
+      }
+    }
+    settleWasOpen = isOpen;
   });
 
   // Complete deferred first-row focus if user pressed Enter/→ from sidebar while group was loading
@@ -176,7 +227,7 @@
         appState.expenses.length > 0 &&
         appState.focusedExpenseIndex < 0
       ) {
-        appState.focusedExpenseIndex = 0;
+        appState.setFocusedExpenseByIndex(0);
       }
     }
   });
@@ -276,12 +327,12 @@
       return;
     }
     if (appState.expenses.length > 0) {
-      appState.focusedExpenseIndex = 0;
+      appState.setFocusedExpenseByIndex(0);
       pendingFocusFirstExpense = false;
     } else if (appState.loadingGroup) {
       pendingFocusFirstExpense = true;
     } else {
-      appState.focusedExpenseIndex = -1;
+      appState.setFocusedExpenseById(null);
       pendingFocusFirstExpense = false;
     }
   }
@@ -317,13 +368,13 @@
   }
 
   function openMobileBalances(): void {
-    appState.inspectExpense(null);
-    appState.rightPanelMode = 'balances';
+    appState.setRightPanelMode('balances');
     mobileRightPanelOpen = true;
   }
 
   function handleToggleBalances(): void {
     if (!activeGroup) return;
+    autoCollapsedForCompact = false;
     if (isMobileViewport()) {
       if (mobileRightPanelOpen && appState.rightPanelMode === 'balances') {
         mobileRightPanelOpen = false;
@@ -339,23 +390,60 @@
   }
 
   function handleCloseBalancesPanel(): void {
+    autoCollapsedForCompact = false;
     if (isMobileViewport()) {
       mobileRightPanelOpen = false;
     } else {
       blurIfInsideRightPanel();
-      appState.rightPanelMode = 'hidden';
+      appState.setRightPanelMode('hidden');
     }
   }
 
+  function handleCloseCompactOverlay(): void {
+    autoCollapsedForCompact = false;
+    blurIfInsideRightPanel();
+    appState.setRightPanelMode('hidden');
+  }
+
   function handleCloseInspector(): void {
-    appState.inspectExpense(null);
+    if (compactDesktop && rightPanelModeBeforeInspect === 'hidden') {
+      blurIfInsideRightPanel();
+      appState.setRightPanelMode('hidden');
+    } else {
+      appState.inspectExpense(null);
+    }
   }
 
   async function focusQuickAdd(): Promise<void> {
     if (!activeGroup || !quickAddRef) return;
     exitSidebarFocus();
     pendingFocusFirstExpense = false;
+    appState.setFocusedExpenseById(null);
+    selectionAnchorIndex = -1;
     await quickAddRef.focusTitle();
+  }
+
+  function canRunBackgroundSync(): boolean {
+    if (!appState.authChecked || !appState.user || !appState.activeGroupId) return false;
+    if (joinToken !== null) return false;
+    if (
+      appState.loadingGroup ||
+      creatingExpense ||
+      savingExpense ||
+      bulkBusy ||
+      submittingSettlement
+    ) {
+      return false;
+    }
+    if (
+      hasOpenModal() ||
+      hasOpenPopover() ||
+      hasOpenMobileDrawer() ||
+      expenseTableRef?.isEditingInline()
+    ) {
+      return false;
+    }
+    return true;
   }
 
   // Expense CRUD handlers
@@ -420,19 +508,40 @@
   }
 
   // Row focus, inspect, and selection
-  function handleExpenseRowClick(expense: Expense, index: number): void {
+  function handleExpenseRowClick(expense: Expense, _index?: number): void {
     exitSidebarFocus();
     pendingFocusFirstExpense = false;
-    appState.focusedExpenseIndex = index;
+    appState.lastCreatedExpenseId = null;
+    appState.setFocusedExpenseById(expense.id);
+    if (appState.rightPanelMode !== 'inspector') {
+      rightPanelModeBeforeInspect = appState.rightPanelMode;
+    }
     appState.inspectExpense(expense.id);
     if (isMobileViewport()) {
       mobileRightPanelOpen = true;
     }
   }
 
+  function handleSelectExpenseFromPalette(expenseId: string): void {
+    const idx = appState.expenses.findIndex((e) => e.id === expenseId);
+    if (idx < 0) return;
+    handleExpenseRowClick(appState.expenses[idx], idx);
+  }
+
+  function handleSettleUpFromPalette(): void {
+    if (!activeGroup) return;
+    autoCollapsedForCompact = false;
+    if (isMobileViewport()) {
+      openMobileBalances();
+    } else {
+      appState.setRightPanelMode('balances');
+    }
+  }
+
   function handleToggleSelectExpense(id: string, shiftKey: boolean): void {
     exitSidebarFocus();
     pendingFocusFirstExpense = false;
+    appState.lastCreatedExpenseId = null;
     const idx = appState.expenses.findIndex((e) => e.id === id);
     if (idx < 0) return;
 
@@ -441,7 +550,7 @@
       const end = Math.max(selectionAnchorIndex, idx);
       const rangeIds = appState.expenses.slice(start, end + 1).map((e) => e.id);
       appState.setSelectedExpenseIds([...appState.selectedExpenseIds, ...rangeIds]);
-      appState.focusedExpenseIndex = idx;
+      appState.setFocusedExpenseByIndex(idx);
       return;
     }
 
@@ -454,7 +563,7 @@
       appState.setSelectedExpenseIds([...appState.selectedExpenseIds, id]);
     }
     selectionAnchorIndex = idx;
-    appState.focusedExpenseIndex = idx;
+    appState.setFocusedExpenseByIndex(idx);
   }
 
   function handleToggleSelectAll(): void {
@@ -580,8 +689,6 @@
     try {
       await appState.createSettlement(payload);
       settleContext = null;
-    } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not record settlement'));
     } finally {
       submittingSettlement = false;
     }
@@ -824,13 +931,14 @@
         }
         if (!isMobileViewport() && activeGroup && appState.rightPanelMode === 'inspector') {
           e.preventDefault();
-          appState.inspectExpense(null);
+          handleCloseInspector();
           return;
         }
         if (!isMobileViewport() && activeGroup && appState.rightPanelMode === 'balances') {
           e.preventDefault();
           blurIfInsideRightPanel();
-          appState.rightPanelMode = 'hidden';
+          appState.setRightPanelMode('hidden');
+          autoCollapsedForCompact = false;
           return;
         }
         if (!isMobileViewport() && appState.groups.length > 0) {
@@ -852,9 +960,16 @@
         return;
       }
 
-      // ⌘A / Ctrl+A: select all visible expenses (expenses pane only)
+      const compactOverlayOpen = compactDesktop && !rightPanelCollapsed;
+
+      // ⌘A / Ctrl+A: select all visible expenses (expenses pane only, blocked behind compact overlay)
       if (mod && !e.altKey && lowerKey === 'a') {
-        if (focusPane === 'expenses' && activeGroup && appState.expenses.length > 0) {
+        if (
+          !compactOverlayOpen &&
+          focusPane === 'expenses' &&
+          activeGroup &&
+          appState.expenses.length > 0
+        ) {
           e.preventDefault();
           appState.setSelectedExpenseIds(appState.expenses.map((ex) => ex.id));
         }
@@ -933,6 +1048,7 @@
 
       // ArrowDown / ArrowUp (with optional Shift range multi-select) in expenses pane
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (compactOverlayOpen) return;
         const len = appState.expenses.length;
         if (!activeGroup || len === 0) return;
         e.preventDefault();
@@ -946,6 +1062,7 @@
         const currentIdx = appState.focusedExpenseIndex;
 
         if (e.shiftKey) {
+          appState.lastCreatedExpenseId = null;
           const anchor =
             selectionAnchorIndex >= 0
               ? selectionAnchorIndex
@@ -959,20 +1076,28 @@
             currentIdx < 0
               ? anchor
               : Math.max(0, Math.min(len - 1, currentIdx + delta));
-          appState.focusedExpenseIndex = nextIdx;
+          appState.setFocusedExpenseByIndex(nextIdx);
           const start = Math.min(anchor, nextIdx);
           const end = Math.max(anchor, nextIdx);
           appState.setSelectedExpenseIds(
             appState.expenses.slice(start, end + 1).map((ex) => ex.id),
           );
         } else {
-          const nextIdx =
-            currentIdx < 0
-              ? delta > 0
-                ? 0
-                : len - 1
-              : Math.max(0, Math.min(len - 1, currentIdx + delta));
-          appState.focusedExpenseIndex = nextIdx;
+          let nextIdx: number;
+          if (currentIdx < 0) {
+            if (delta > 0 && appState.lastCreatedExpenseId) {
+              const createdIdx = appState.expenses.findIndex(
+                (ex) => ex.id === appState.lastCreatedExpenseId,
+              );
+              nextIdx = createdIdx >= 0 ? createdIdx : 0;
+            } else {
+              nextIdx = delta > 0 ? 0 : len - 1;
+            }
+          } else {
+            nextIdx = Math.max(0, Math.min(len - 1, currentIdx + delta));
+          }
+          appState.lastCreatedExpenseId = null;
+          appState.setFocusedExpenseByIndex(nextIdx);
           selectionAnchorIndex = -1;
         }
         return;
@@ -983,6 +1108,7 @@
 
       // Space or x toggles checkbox selection on focused row
       if (e.key === ' ' || lowerKey === 'x') {
+        if (compactOverlayOpen) return;
         if (e.key === ' ' && isInteractiveControl(e.target)) return;
         const idx = appState.focusedExpenseIndex;
         if (activeGroup && idx >= 0 && idx < appState.expenses.length) {
@@ -994,6 +1120,7 @@
 
       // Enter inspects focused expense
       if (e.key === 'Enter') {
+        if (compactOverlayOpen) return;
         if (isInteractiveControl(e.target)) return;
         const idx = appState.focusedExpenseIndex;
         if (activeGroup && idx >= 0 && idx < appState.expenses.length) {
@@ -1006,6 +1133,14 @@
       // Backspace / Delete removes selected expenses or focused/inspected expense
       if (e.key === 'Backspace' || e.key === 'Delete') {
         if (!activeGroup) return;
+        if (compactOverlayOpen) {
+          if (appState.rightPanelMode !== 'inspector') return;
+          if (appState.inspectedExpense) {
+            e.preventDefault();
+            void handleDeleteExpense(appState.inspectedExpense);
+          }
+          return;
+        }
         if (appState.selectedExpenseIds.length > 0) {
           e.preventDefault();
           void handleBulkDelete();
@@ -1024,6 +1159,7 @@
 
       // c: focus Quick Add title input
       if (lowerKey === 'c') {
+        if (compactOverlayOpen) return;
         if (activeGroup) {
           e.preventDefault();
           void focusQuickAdd();
@@ -1066,6 +1202,7 @@
         lowerKey === 't' ||
         lowerKey === 'a'
       ) {
+        if (compactOverlayOpen) return;
         if (focusPane === 'expenses' && activeGroup && expenseTableRef) {
           const handled = expenseTableRef.triggerRowHotkey(lowerKey);
           if (handled) {
@@ -1077,6 +1214,7 @@
 
       // s: settle hovered or focused expense (strictly row-scoped in expenses pane)
       if (lowerKey === 's') {
+        if (compactOverlayOpen) return;
         if (focusPane === 'expenses' && activeGroup && expenseTableRef) {
           const target = expenseTableRef.getActiveTargetExpense();
           if (target) {
@@ -1141,9 +1279,13 @@
       onpointerdown={() => {
         if (focusPane === 'sidebar') exitSidebarFocus();
       }}
-      onfocusin={() => {
+      onfocusin={(e) => {
         pendingFocusFirstExpense = false;
         if (focusPane === 'sidebar') exitSidebarFocus();
+        if ((e.target as Element | null)?.closest?.('.qa-bar, .qa-sheet')) {
+          appState.setFocusedExpenseById(null);
+          selectionAnchorIndex = -1;
+        }
       }}
     >
       {#if appState.groups.length === 0}
@@ -1200,9 +1342,11 @@
         </section>
       {:else if activeGroup}
         <GroupHeader
+          bind:this={groupHeaderRef}
           onOpenInvite={() => (inviteOpen = true)}
           onOpenMobileMenu={() => (mobileSidebarOpen = true)}
           onOpenMobileBalances={openMobileBalances}
+          onToggleBalances={handleToggleBalances}
         />
 
         <QuickAddBar
@@ -1210,6 +1354,7 @@
           group={activeGroup}
           members={appState.members}
           {currentMemberId}
+          balances={appState.balances}
           submitting={creatingExpense}
           onCreateExpense={handleCreateExpense}
         />
@@ -1223,7 +1368,7 @@
             availableCurrencies={activeGroup.available_currencies}
             defaultCurrency={activeGroup.default_currency}
             focusedIndex={focusPane === 'expenses' ? appState.focusedExpenseIndex : -1}
-            hotkeysActive={focusPane === 'expenses' && !hasOpenModal() && !hasOpenMobileDrawer() && !isTypingFocused && !popoverOpen}
+            hotkeysActive={focusPane === 'expenses' && !hasOpenModal() && !hasOpenMobileDrawer() && !(compactDesktop && !rightPanelCollapsed) && !isTypingFocused && !popoverOpen}
             selectedIds={appState.selectedExpenseIds}
             inspectedExpenseId={appState.inspectedExpenseId}
             loading={appState.loadingGroup}
@@ -1266,12 +1411,21 @@
         ></div>
       {/if}
 
+      {#if compactDesktop && !rightPanelCollapsed}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="rp-compact-backdrop"
+          onclick={handleCloseCompactOverlay}
+        ></div>
+      {/if}
+
       <aside
         bind:this={rightPanelEl}
-        class="right-panel {rightPanelCollapsed ? 'collapsed' : ''} {isInspecting ? 'inspecting' : ''} {mobileRightPanelOpen ? 'mobile-open' : ''}"
+        class="right-panel {compactDesktop ? 'compact-overlay' : ''} {rightPanelCollapsed ? 'collapsed' : ''} {isInspecting ? 'inspecting' : ''} {mobileRightPanelOpen ? 'mobile-open' : ''}"
         aria-label={isInspecting ? 'Expense details' : 'Group balances'}
-        aria-hidden={rightPanelCollapsed && !mobileRightPanelOpen ? 'true' : undefined}
-        inert={rightPanelCollapsed && !mobileRightPanelOpen}
+        aria-hidden={rightPanelHidden ? 'true' : undefined}
+        inert={rightPanelHidden}
         onpointerdown={() => {
           if (focusPane === 'sidebar') exitSidebarFocus();
         }}
@@ -1306,8 +1460,9 @@
               balances={appState.balances}
               settlements={appState.settlements}
               loading={appState.loadingGroup}
-              hidden={mobileViewport ? !mobileRightPanelOpen : rightPanelCollapsed}
+              hidden={rightPanelHidden}
               onClose={handleCloseBalancesPanel}
+              onOpenGroupSettings={() => void groupHeaderRef?.openGroupDefaults?.()}
               onOpenSettleTransfer={handleOpenSettleTransfer}
               onVoidSettlement={handleVoidSettlement}
             />
@@ -1342,8 +1497,17 @@
       group={activeGroup}
       members={appState.members}
       {currentMemberId}
+      balances={appState.balances}
       submitting={submittingSettlement}
       onClose={() => (settleContext = null)}
+      onViewBalances={() => {
+        settleContext = null;
+        if (mobileViewport) {
+          openMobileBalances();
+        } else {
+          appState.setRightPanelMode('balances');
+        }
+      }}
       onSubmit={handleCreateSettlement}
     />
   {/if}
@@ -1352,10 +1516,15 @@
     open={commandPaletteOpen}
     groups={appState.groups}
     activeGroupId={appState.activeGroupId}
+    expenses={appState.expenses}
+    members={appState.members}
     balancesOpen={appState.rightPanelMode !== 'hidden'}
     simplifyDebts={effectiveSimplifyDebts}
     onClose={() => (commandPaletteOpen = false)}
     onSelectGroup={(gid) => void appState.selectGroup(gid)}
+    onSelectExpense={handleSelectExpenseFromPalette}
+    onOpenGroupSettings={() => void groupHeaderRef?.openGroupDefaults?.()}
+    onSettleUp={handleSettleUpFromPalette}
     onNewExpense={() => void focusQuickAdd()}
     onNewGroup={() => (createGroupOpen = true)}
     onCopyInviteLink={() => void handleCopyInviteLink()}
@@ -1371,7 +1540,7 @@
   />
 {/if}
 
-<ToastHost />
+<ToastHost bottomOffset={appState.selectedExpenseIds.length > 0} />
 
 <style>
   /* Calm minimal boot loading state */
@@ -1564,6 +1733,17 @@
     display: none;
   }
 
+  .rp-compact-backdrop {
+    position: fixed;
+    top: var(--header-height);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 59;
+    background: rgba(17, 24, 39, 0.14);
+    animation: rpFadeIn 130ms ease-out;
+  }
+
   .right-panel {
     width: var(--rp-balances-width);
     flex-shrink: 0;
@@ -1585,6 +1765,39 @@
   .right-panel.collapsed {
     width: 0;
     border-left-width: 0;
+  }
+
+  .right-panel.compact-overlay {
+    position: fixed;
+    right: 0;
+    top: var(--header-height);
+    bottom: 0;
+    height: auto;
+    z-index: 60;
+    box-shadow: var(--shadow-modal);
+    border-left: 1px solid var(--border-hairline);
+    transform: translateX(0);
+    transition:
+      transform 180ms var(--ease-out),
+      visibility 180ms var(--ease-out);
+  }
+
+  .right-panel.compact-overlay.collapsed {
+    width: var(--rp-balances-width);
+    border-left-width: 1px;
+    transform: translateX(100%);
+    box-shadow: none;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
+  @keyframes rpFadeIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
 
   .rp-sheet-handle {
@@ -1651,15 +1864,6 @@
       background: rgba(17, 24, 39, 0.34);
       backdrop-filter: blur(2px);
       animation: rpFadeIn 140ms ease-out;
-    }
-
-    @keyframes rpFadeIn {
-      from {
-        opacity: 0;
-      }
-      to {
-        opacity: 1;
-      }
     }
 
     .right-panel,

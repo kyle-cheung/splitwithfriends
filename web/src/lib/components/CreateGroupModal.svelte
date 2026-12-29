@@ -15,7 +15,7 @@
 
   let { open, onClose, onCreated }: Props = $props();
 
-  const QUICK_CURRENCIES = ['USD', 'CAD', 'VND', 'EUR', 'GBP', 'JPY'];
+  const QUICK_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'JPY', 'CHF', 'KRW', 'VND'];
   const SPLIT_MODES: Array<{ value: SplitType; label: string }> = [
     { value: 'equal', label: 'Equal' },
     { value: 'exact', label: 'Exact' },
@@ -49,12 +49,17 @@
       (code) => !QUICK_CURRENCIES.includes(code),
     );
     const codes = [...QUICK_CURRENCIES, ...Array.from(new Set(extras))];
-    return codes.map((code) => ({
-      code,
-      selected: availableCurrencies.includes(code),
-      pinned: code === defaultCurrency,
-      name: getCurrencyInfo(code).name,
-    }));
+    return codes.map((code) => {
+      const info = getCurrencyInfo(code);
+      const sym = info.symbol.trim();
+      return {
+        code,
+        symbol: sym && sym.toUpperCase() !== code.toUpperCase() ? sym : '',
+        selected: availableCurrencies.includes(code),
+        pinned: code === defaultCurrency,
+        name: info.name,
+      };
+    });
   });
 
   let remainingCurrencyOptions = $derived<PopoverSelectOption[]>(
@@ -425,7 +430,24 @@
                 <span class="field-label">Available currencies</span>
                 <span class="field-help">Currencies this group can settle in.</span>
               </div>
-              <span class="adv-row-meta mono-num">{availableCurrencies.length} selected</span>
+              <div class="adv-row-actions">
+                <span class="adv-row-meta mono-num">{availableCurrencies.length} selected</span>
+                {#if remainingCurrencyOptions.length > 0}
+                  <PopoverSelect
+                    options={remainingCurrencyOptions}
+                    value=""
+                    onSelect={addCurrencyFromSelect}
+                    placeholder="+ Add"
+                    searchable
+                    compact
+                    align="right"
+                    ariaLabel="Add another currency"
+                    disabled={submitting}
+                    minWidth={220}
+                    class="cg-add-currency-select"
+                  />
+                {/if}
+              </div>
             </div>
 
             <div class="cur-tags" role="group" aria-label="Available currencies">
@@ -441,25 +463,11 @@
                   <span class="mono-num">{tag.code}</span>
                   {#if tag.pinned}
                     <small class="pin-tag">default</small>
+                  {:else if tag.symbol}
+                    <span class="cur-sym" aria-hidden="true">{tag.symbol}</span>
                   {/if}
                 </button>
               {/each}
-
-              {#if remainingCurrencyOptions.length > 0}
-                <PopoverSelect
-                  options={remainingCurrencyOptions}
-                  value=""
-                  onSelect={addCurrencyFromSelect}
-                  placeholder="+ Add"
-                  searchable
-                  compact
-                  align="right"
-                  ariaLabel="Add another currency"
-                  disabled={submitting}
-                  minWidth={220}
-                  class="cg-add-currency-select"
-                />
-              {/if}
             </div>
           </div>
 
@@ -822,9 +830,10 @@
 
   .adv-row-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
   }
 
   .adv-row-copy {
@@ -834,6 +843,13 @@
     min-width: 0;
   }
 
+  .adv-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
   .adv-row-meta {
     font-size: 11px;
     color: var(--ink-muted);
@@ -841,32 +857,44 @@
     white-space: nowrap;
   }
 
-  /* Tidy single-row currency tags + inline + Add PopoverSelect */
+  /* Tidy 2-row 4-column currency grid */
   .cur-tags {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 5px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
   }
 
   .cur-tag {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    height: 26px;
-    min-width: 44px;
-    padding: 0 8px;
+    gap: 4px;
+    height: 28px;
+    min-width: 0;
+    padding: 0 7px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
     font-size: 11.5px;
     font-weight: 500;
     color: var(--ink-secondary);
+    white-space: nowrap;
     transition:
       background var(--dur-fast) ease,
       border-color var(--dur-fast) ease,
       color var(--dur-fast) ease;
+  }
+
+  .cur-sym {
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--ink-muted);
+    letter-spacing: -0.01em;
+  }
+
+  .cur-tag[aria-pressed='true'] .cur-sym {
+    color: var(--focus-ring);
+    opacity: 0.78;
   }
 
   .cur-tag:hover:not(:disabled) {
@@ -904,11 +932,10 @@
   }
 
   .cg-form :global(.cg-add-currency-select) {
-    margin-left: auto;
-    height: 26px;
+    height: 24px;
     padding: 0 6px 0 8px;
     background: transparent;
-    border-color: transparent;
+    border-color: var(--border-hairline);
     color: var(--ink-secondary);
   }
 
@@ -1043,23 +1070,22 @@
     }
 
     .cur-tags {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 6px;
     }
 
     .cur-tag {
       min-height: 44px;
       height: auto;
-      min-width: 56px;
-      padding: 0 12px;
+      min-width: 0;
+      padding: 0 8px;
     }
 
     .cg-form :global(.cg-add-currency-select) {
-      margin-left: 0;
-      min-height: 44px;
+      min-height: 36px;
       height: auto;
-      padding: 0 12px;
+      padding: 0 10px;
       border-color: var(--border-hairline);
     }
 

@@ -53,6 +53,7 @@
 
   let pendingNames = $state<string[]>([]);
   let placeholderName = $state('');
+  let chipBoxEl = $state<HTMLDivElement | null>(null);
   let placeholderInputEl = $state<HTMLInputElement | null>(null);
   let addingMember = $state(false);
 
@@ -62,7 +63,7 @@
 
   let backfillTooltipOpen = $state(false);
   let backfillTooltipPinned = $state(false);
-  let backfillTooltipAbove = $state(true);
+  let backfillTooltipAbove = $state(false);
   let backfillTooltipStyle = $state('');
   let backfillTriggerEl = $state<HTMLButtonElement | null>(null);
   let backfillTooltipEl = $state<HTMLDivElement | null>(null);
@@ -172,17 +173,25 @@
       backfillTooltipEl?.offsetHeight ??
       Math.min(290, 34 + estimatedRows * 26 + (remainingEligibleCount > 0 ? 24 : 0) + 12);
 
-    const spaceAbove = rect.top - margin - gap;
     const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
-    const placeAbove = spaceAbove >= estimatedHeight || spaceAbove >= spaceBelow;
+    const addPeopleTop = chipBoxEl ? chipBoxEl.getBoundingClientRect().top : rect.top;
+    const spaceAboveAddPeople = addPeopleTop - margin - gap;
+
+    // Anchor below the trigger so the Add people input above is never covered.
+    // Only flip above the Add people input itself if below has critically little space.
+    const placeAbove =
+      spaceBelow < Math.min(estimatedHeight, 120) && spaceAboveAddPeople > spaceBelow;
     backfillTooltipAbove = placeAbove;
 
-    const maxHeight = Math.max(110, Math.min(300, placeAbove ? spaceAbove : spaceBelow));
+    const maxHeight = Math.max(
+      110,
+      Math.min(300, placeAbove ? spaceAboveAddPeople : spaceBelow),
+    );
     let left = rect.left - 12;
     left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
 
     if (placeAbove) {
-      const bottom = window.innerHeight - rect.top + gap;
+      const bottom = window.innerHeight - addPeopleTop + gap;
       backfillTooltipStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;width:${Math.round(width)}px;max-height:${Math.round(maxHeight)}px;`;
     } else {
       const top = rect.bottom + gap;
@@ -332,6 +341,7 @@
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         cancelRotateConfirm();
       }
     };
@@ -364,6 +374,7 @@
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         closeBackfillTooltip();
       }
     };
@@ -646,6 +657,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
+        bind:this={chipBoxEl}
         class="soft chip-box {addingMember ? 'busy' : ''}"
         onclick={(e) => {
           if (!(e.target as HTMLElement | null)?.closest('button')) {

@@ -21,6 +21,46 @@
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const inlineAmountErrorId = `et-amt-err-${Math.random().toString(36).slice(2, 8)}`;
+
+  function getAmountValidationError(raw: string, currency: string): string | null {
+    let s = raw.trim();
+    if (!s) return null;
+
+    const info = getCurrencyInfo(currency);
+    const sym = info.symbol.trim();
+    if (sym && s.startsWith(sym)) {
+      s = s.slice(sym.length).trimStart();
+    } else if (info.symbol.includes('$') && s.startsWith('$')) {
+      s = s.slice(1).trimStart();
+    }
+
+    if (!s) return 'Enter a valid amount';
+    if (s.startsWith('-')) return 'Enter a positive amount';
+
+    const parsed = parseToMinor(raw, currency);
+    if (parsed !== null) {
+      if (parsed > MAX_AMOUNT_MINOR) return 'Amount is too large';
+      return null;
+    }
+
+    if (info.decimals === 0 && s.includes('.')) {
+      return `${info.code} has no decimals`;
+    }
+
+    if (info.decimals > 0) {
+      if (s === '.') return null;
+      const dotIdx = s.indexOf('.');
+      if (dotIdx !== -1 && s.indexOf('.', dotIdx + 1) === -1) {
+        const frac = s.slice(dotIdx + 1);
+        if (frac.length > info.decimals && /^\d+$/.test(frac)) {
+          return `Max ${info.decimals} decimal places`;
+        }
+      }
+    }
+
+    return 'Enter a valid amount';
+  }
 
   interface MemberAvatarTheme {
     bg: string;
@@ -229,6 +269,12 @@
   let editCurrencyValue = $state('USD');
   let editSaving = $state(false);
   let editCommitted = false;
+
+  let editAmountError = $derived(
+    editingCell?.field === 'amount'
+      ? getAmountValidationError(editAmountValue, editCurrencyValue)
+      : null,
+  );
 
   // Input / container refs for inline editors
   let titleInputEl = $state<HTMLInputElement | null>(null);
@@ -644,17 +690,27 @@
 
     editCommitted = true;
     editSaving = true;
+    let rejected = false;
     try {
       const res = await onInlineUpdate(expense.id, { title: nextTitle });
-      if (res === false && !options?.fromBlur) {
-        editCommitted = false;
-        await tick();
-        titleInputEl?.focus({ preventScroll: true });
-        return;
+      if (res === false) {
+        rejected = true;
+      } else {
+        editingCell = null;
       }
-      editingCell = null;
     } finally {
       editSaving = false;
+    }
+
+    if (
+      rejected &&
+      editingCell?.expenseId === expense.id &&
+      editingCell?.field === 'title'
+    ) {
+      editCommitted = false;
+      await tick();
+      titleInputEl?.focus({ preventScroll: true });
+      titleInputEl?.select();
     }
   }
 
@@ -696,17 +752,26 @@
 
     editCommitted = true;
     editSaving = true;
+    let rejected = false;
     try {
       const res = await onInlineUpdate(expense.id, { expense_date: nextDate });
-      if (res === false && !options?.fromBlur) {
-        editCommitted = false;
-        await tick();
-        dateInputEl?.focus({ preventScroll: true });
-        return;
+      if (res === false) {
+        rejected = true;
+      } else {
+        editingCell = null;
       }
-      editingCell = null;
     } finally {
       editSaving = false;
+    }
+
+    if (
+      rejected &&
+      editingCell?.expenseId === expense.id &&
+      editingCell?.field === 'date'
+    ) {
+      editCommitted = false;
+      await tick();
+      dateInputEl?.focus({ preventScroll: true });
     }
   }
 
@@ -830,18 +895,26 @@
       return;
     }
 
+    const validationMsg = getAmountValidationError(raw, targetCurrency);
     const parsedMinor = parseToMinor(raw, targetCurrency);
-    if (parsedMinor === null || parsedMinor <= 0 || parsedMinor > MAX_AMOUNT_MINOR) {
+    if (
+      validationMsg ||
+      parsedMinor === null ||
+      parsedMinor <= 0 ||
+      parsedMinor > MAX_AMOUNT_MINOR
+    ) {
       const info = getCurrencyInfo(targetCurrency);
-      toast.error(
-        info.decimals === 0
+      const errMsg =
+        validationMsg ??
+        (info.decimals === 0
           ? `Enter a valid whole-number ${info.code} amount`
-          : `Enter a valid ${info.code} amount`,
-      );
+          : `Enter a valid ${info.code} amount`);
       if (options?.fromBlur) {
         cancelEdit();
       } else {
+        toast.error(errMsg);
         amountInputEl?.focus({ preventScroll: true });
+        amountInputEl?.select();
       }
       return;
     }
@@ -898,17 +971,27 @@
 
     editCommitted = true;
     editSaving = true;
+    let rejected = false;
     try {
       const res = await onInlineUpdate(expense.id, patch);
-      if (res === false && !options?.fromBlur) {
-        editCommitted = false;
-        await tick();
-        amountInputEl?.focus({ preventScroll: true });
-        return;
+      if (res === false) {
+        rejected = true;
+      } else {
+        editingCell = null;
       }
-      editingCell = null;
     } finally {
       editSaving = false;
+    }
+
+    if (
+      rejected &&
+      editingCell?.expenseId === expense.id &&
+      editingCell?.field === 'amount'
+    ) {
+      editCommitted = false;
+      await tick();
+      amountInputEl?.focus({ preventScroll: true });
+      amountInputEl?.select();
     }
   }
 
@@ -1217,14 +1300,15 @@
                     type="text"
                     maxlength={200}
                     autocomplete="off"
-                    class="et-inline-input et-title-input"
+                    class="et-inline-input et-title-input {editSaving ? 'is-saving' : ''}"
                     aria-label="Edit expense title"
-                    disabled={editSaving}
+                    aria-busy={editSaving ? 'true' : undefined}
+                    readonly={editSaving}
                     onkeydown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         e.stopPropagation();
-                        void commitTitleEdit(row.expense);
+                        if (!editSaving) void commitTitleEdit(row.expense);
                       } else if (e.key === 'Escape') {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1258,14 +1342,15 @@
                     bind:this={dateInputEl}
                     bind:value={editDateValue}
                     type="date"
-                    class="et-inline-input et-date-input mono-num"
+                    class="et-inline-input et-date-input mono-num {editSaving ? 'is-saving' : ''}"
                     aria-label="Edit date for {row.expense.title}"
-                    disabled={editSaving}
+                    aria-busy={editSaving ? 'true' : undefined}
+                    readonly={editSaving}
                     onkeydown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         e.stopPropagation();
-                        void commitDateEdit(row.expense);
+                        if (!editSaving) void commitDateEdit(row.expense);
                       } else if (e.key === 'Escape') {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1410,7 +1495,7 @@
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
                   bind:this={amountEditorEl}
-                  class="et-inline-editor et-amount-editor"
+                  class="et-inline-editor et-amount-editor {editAmountError ? 'has-error' : ''} {editSaving ? 'is-saving' : ''}"
                   onmousedown={(e) => {
                     if (e.target !== amountInputEl) e.preventDefault();
                   }}
@@ -1458,16 +1543,19 @@
                     bind:this={amountInputEl}
                     bind:value={editAmountValue}
                     type="text"
-                    inputmode="decimal"
+                    inputmode={getCurrencyInfo(editCurrencyValue).decimals === 0 ? 'numeric' : 'decimal'}
                     autocomplete="off"
-                    class="et-amount-input mono-num"
+                    class="et-amount-input mono-num {editAmountError ? 'is-invalid' : ''}"
                     aria-label="Edit amount for {row.expense.title}"
-                    disabled={editSaving}
+                    aria-invalid={editAmountError ? 'true' : undefined}
+                    aria-describedby={editAmountError ? inlineAmountErrorId : undefined}
+                    aria-busy={editSaving ? 'true' : undefined}
+                    readonly={editSaving}
                     onkeydown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         e.stopPropagation();
-                        void commitAmountEdit(row.expense);
+                        if (!editSaving) void commitAmountEdit(row.expense);
                       } else if (e.key === 'Escape') {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1476,6 +1564,11 @@
                     }}
                   />
                 </div>
+                {#if editAmountError}
+                  <span id={inlineAmountErrorId} class="et-inline-err" role="alert">
+                    {editAmountError}
+                  </span>
+                {/if}
               {:else}
                 <button
                   type="button"
@@ -1500,10 +1593,10 @@
               {/if}
             </div>
 
-            <!-- Your Share + Inline Quick Settle (S) -->
+            <!-- Your Share + Inline Quick Settle (S) + Quiet Details Affordance -->
             <div class="et-col et-col-share" role="cell">
-              {#if row.share.kind === 'owed'}
-                <div class="et-share-cell">
+              <div class="et-share-cell">
+                {#if row.share.kind === 'owed'}
                   <span class="et-share-val text-pos mono-num">
                     +{formatMinor(row.share.minor, row.expense.settle_currency)}
                   </span>
@@ -1523,9 +1616,7 @@
                       S
                     </button>
                   {/if}
-                </div>
-              {:else if row.share.kind === 'owe'}
-                <div class="et-share-cell">
+                {:else if row.share.kind === 'owe'}
                   <span class="et-share-val text-neg mono-num">
                     -{formatMinor(row.share.minor, row.expense.settle_currency)}
                   </span>
@@ -1543,11 +1634,9 @@
                       S
                     </button>
                   {/if}
-                </div>
-              {:else if row.share.kind === 'settled'}
-                <span class="et-share-settled">Settled ✓</span>
-              {:else}
-                <div class="et-share-cell">
+                {:else if row.share.kind === 'settled'}
+                  <span class="et-share-settled">Settled ✓</span>
+                {:else}
                   <span class="et-share-none">—</span>
                   {#if row.quickSettleMemberId}
                     <button
@@ -1565,8 +1654,20 @@
                       S
                     </button>
                   {/if}
-                </div>
-              {/if}
+                {/if}
+                <button
+                  type="button"
+                  class="et-details-btn {row.isInspected ? 'active' : ''}"
+                  title="Open expense details"
+                  aria-label="Open details for {row.expense.title}"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onRowClick(row.expense, row.idx);
+                  }}
+                >
+                  <Icon name="chevron-right" size={12} strokeWidth={2} />
+                </button>
+              </div>
             </div>
           </div>
         {/each}
@@ -1837,7 +1938,7 @@
   /* Desktop Grid Table */
   .et-desktop {
     width: 100%;
-    min-width: 714px;
+    min-width: 734px;
     padding-bottom: 76px;
   }
 
@@ -1846,11 +1947,11 @@
     display: grid;
     grid-template-columns:
       28px
-      minmax(180px, 2.35fr)
+      minmax(180px, 2.3fr)
       minmax(58px, 68px)
-      minmax(154px, 174px)
+      minmax(160px, 180px)
       minmax(112px, 138px)
-      minmax(118px, 142px);
+      minmax(130px, 156px);
     align-items: center;
     padding: 0 14px 0 10px;
     gap: 8px;
@@ -2024,6 +2125,11 @@
     font-size: 12.5px;
     outline: none;
     box-shadow: 0 0 0 2.5px var(--focus-ring-soft);
+  }
+
+  .et-inline-input.is-saving,
+  .et-amount-editor.is-saving {
+    opacity: 0.72;
   }
 
   /* Title + Date column */
@@ -2254,8 +2360,8 @@
   }
 
   .et-mini-avatar {
-    width: 19px;
-    height: 19px;
+    width: 20px;
+    height: 20px;
     border-radius: 50%;
     display: inline-flex;
     align-items: center;
@@ -2268,7 +2374,7 @@
     color: var(--ma-ink, var(--ink-primary));
     border: 1px solid var(--ma-ring, var(--border-hairline));
     box-shadow: 0 0 0 1.5px var(--pill-bg);
-    margin-left: -3.5px;
+    margin-left: -2px;
     flex-shrink: 0;
     transition: box-shadow var(--dur-fast) ease;
   }
@@ -2285,7 +2391,7 @@
 
   .et-mini-avatar.overflow {
     width: auto;
-    min-width: 19px;
+    min-width: 20px;
     padding: 0 4px;
     border-radius: var(--radius-full);
     background: var(--bg-canvas);
@@ -2382,6 +2488,20 @@
     border-radius: var(--radius-xs);
     background: var(--bg-canvas);
     box-shadow: 0 0 0 2.5px var(--focus-ring-soft);
+  }
+
+  .et-amount-editor.has-error {
+    border-color: var(--neg-ink);
+    box-shadow: 0 0 0 2.5px rgba(225, 29, 72, 0.14);
+  }
+
+  .et-inline-err {
+    margin-top: 3px;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.25;
+    color: var(--neg-ink);
+    text-align: right;
   }
 
   .et-cur-wrap {
@@ -2483,6 +2603,10 @@
     font-weight: 500;
     color: var(--ink-primary);
     padding: 0 2px;
+  }
+
+  .et-amount-input.is-invalid {
+    color: var(--neg-ink);
   }
 
   /* Your Share + Quick Settle column */
@@ -2591,6 +2715,68 @@
 
   .et-settle-kbd-btn:active {
     transform: scale(0.94);
+  }
+
+  /* Whisper-quiet hover/focus Details chevron button (0px resting layout impact) */
+  .et-details-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    max-width: 0;
+    min-width: 0;
+    height: 18px;
+    padding: 0;
+    margin-left: 0;
+    border-radius: var(--radius-xs);
+    color: var(--ink-muted);
+    background: transparent;
+    overflow: hidden;
+    flex-shrink: 0;
+    opacity: 0;
+    transform: translateX(-2px);
+    pointer-events: none;
+    transition:
+      max-width 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      margin-left 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
+  }
+
+  .et-details-btn::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
+  }
+
+  .et-row:hover .et-details-btn,
+  .et-row.focused .et-details-btn,
+  .et-row.inspected .et-details-btn,
+  .et-details-btn:focus-visible {
+    max-width: 18px;
+    margin-left: 4px;
+    opacity: 1;
+    transform: translateX(0);
+    overflow: visible;
+    pointer-events: auto;
+  }
+
+  .et-details-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .et-details-btn.active {
+    color: var(--ink-primary);
+  }
+
+  .et-details-btn:focus-visible {
+    outline: none;
+    color: var(--ink-primary);
+    box-shadow: 0 0 0 2px var(--focus-ring);
   }
 
   /* Portaled Split Participant Hover Card */
@@ -2792,7 +2978,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .et-kbd,
-    .et-settle-kbd-btn {
+    .et-settle-kbd-btn,
+    .et-details-btn {
       transition: none;
     }
 
@@ -2910,14 +3097,23 @@
     }
 
     .et-m-settle-btn {
-      height: 22px;
-      padding: 0 8px;
-      border-radius: var(--radius-xs);
+      min-height: 34px;
+      padding: 0 12px;
+      border-radius: var(--radius-sm);
       border: 1px solid var(--border-hairline);
       background: var(--bg-canvas);
       color: var(--ink-primary);
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+    }
+
+    .et-m-settle-btn:active {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
     }
   }
 </style>
