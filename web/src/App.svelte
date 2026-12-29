@@ -61,10 +61,28 @@
   let savingExpense = $state(false);
   let bulkBusy = $state(false);
   let submittingSettlement = $state(false);
+  let copyingInvite = $state(false);
 
-  // Refs & keyboard range selection anchor
+  // Refs, two-pane keyboard focus & range selection anchor
+  const SIDEBAR_SWITCH_DEBOUNCE_MS = 80;
   let quickAddRef = $state<{ focusTitle: () => Promise<void> } | null>(null);
+  let sidebarRef = $state<{ focusGroup: (groupId?: string | null) => Promise<boolean> } | null>(null);
+  let expenseTableRef = $state<{
+    getActiveTargetExpense: () => Expense | null;
+    triggerRowHotkey: (key: 'e' | 'd' | 'p' | 't' | 'a') => boolean;
+    isEditingInline: () => boolean;
+  } | null>(null);
+  let rightPanelEl = $state<HTMLElement | null>(null);
+  let focusPane = $state<'expenses' | 'sidebar'>('expenses');
+  let sidebarPreviewGroupId = $state<string | null>(null);
+  let sidebarSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingFocusFirstExpense = $state(false);
   let selectionAnchorIndex = $state(-1);
+  let isTypingFocused = $state(false);
+  let popoverOpen = $state(false);
+  let mobileViewport = $state(
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
+  );
 
   let activeGroup = $derived(appState.activeGroup);
   let currentMemberId = $derived(appState.currentMember?.id ?? null);
@@ -85,16 +103,41 @@
       pathname = window.location.pathname;
     };
     const handleResize = () => {
-      if (window.innerWidth >= 768) {
+      const mobile = window.innerWidth < 768;
+      mobileViewport = mobile;
+      if (!mobile) {
         if (mobileSidebarOpen) mobileSidebarOpen = false;
         if (mobileRightPanelOpen) mobileRightPanelOpen = false;
+      } else if (focusPane === 'sidebar') {
+        exitSidebarFocus({ blurActive: true });
       }
     };
+    handleResize();
+    const syncTypingFocus = () => {
+      isTypingFocused = isTypingTarget(document.activeElement);
+    };
+    const handleFocusOut = () => {
+      queueMicrotask(syncTypingFocus);
+    };
+    const syncPopoverOpen = () => {
+      popoverOpen = hasOpenPopover();
+    };
+    const bodyObserver = new MutationObserver(syncPopoverOpen);
+    bodyObserver.observe(document.body, { childList: true });
+    syncTypingFocus();
+    syncPopoverOpen();
+
     window.addEventListener('popstate', handlePopstate);
     window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('focusin', syncTypingFocus, true);
+    window.addEventListener('focusout', handleFocusOut, true);
     return () => {
+      clearPendingSidebarSwitch();
+      bodyObserver.disconnect();
       window.removeEventListener('popstate', handlePopstate);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('focusin', syncTypingFocus, true);
+      window.removeEventListener('focusout', handleFocusOut, true);
     };
   });
 
@@ -123,8 +166,124 @@
     }
   });
 
+  // Complete deferred first-row focus if user pressed Enter/→ from sidebar while group was loading
+  $effect(() => {
+    if (pendingFocusFirstExpense && !appState.loadingGroup) {
+      pendingFocusFirstExpense = false;
+      if (
+        focusPane === 'expenses' &&
+        !isTypingTarget(document.activeElement) &&
+        appState.expenses.length > 0 &&
+        appState.focusedExpenseIndex < 0
+      ) {
+        appState.focusedExpenseIndex = 0;
+      }
+    }
+  });
+
   function isMobileViewport(): boolean {
     return typeof window !== 'undefined' && window.innerWidth < 768;
+  }
+
+  function clearPendingSidebarSwitch(): void {
+    if (sidebarSwitchTimer !== null) {
+      clearTimeout(sidebarSwitchTimer);
+      sidebarSwitchTimer = null;
+    }
+    sidebarPreviewGroupId = null;
+  }
+
+  function blurIfInsideRightPanel(): void {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && rightPanelEl?.contains(active)) {
+      active.blur();
+    }
+  }
+
+  function exitSidebarFocus(options?: { blurActive?: boolean }): void {
+    clearPendingSidebarSwitch();
+    focusPane = 'expenses';
+    if (options?.blurActive) {
+      const active = document.activeElement as HTMLElement | null;
+      if (active?.closest('.sidebar')) {
+        active.blur();
+      }
+    }
+  }
+
+  async function focusSidebarActiveGroup(groupId?: string | null): Promise<void> {
+    if (isMobileViewport() || appState.groups.length === 0 || !sidebarRef) return;
+    pendingFocusFirstExpense = false;
+    const targetId =
+      groupId ?? sidebarPreviewGroupId ?? appState.activeGroupId ?? appState.groups[0]?.id ?? null;
+    if (!targetId) return;
+    focusPane = 'sidebar';
+    const focused = await sidebarRef.focusGroup(targetId);
+    if (!focused) {
+      clearPendingSidebarSwitch();
+      focusPane = 'expenses';
+    }
+  }
+
+  function navigateSidebarGroups(delta: -1 | 1): void {
+    const groups = appState.groups;
+    if (groups.length === 0) return;
+
+    const activeEl = document.activeElement as HTMLElement | null;
+    const focusedGroupId =
+      sidebarPreviewGroupId ??
+      activeEl?.closest<HTMLElement>('.group-row')?.dataset.groupId ??
+      appState.activeGroupId;
+    const currentIdx = groups.findIndex((g) => g.id === focusedGroupId);
+    const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+    const nextIdx = Math.max(0, Math.min(groups.length - 1, baseIdx + delta));
+    const target = groups[nextIdx];
+    if (!target) return;
+
+    focusPane = 'sidebar';
+    pendingFocusFirstExpense = false;
+    sidebarPreviewGroupId = target.id;
+    void sidebarRef?.focusGroup(target.id);
+
+    if (sidebarSwitchTimer !== null) {
+      clearTimeout(sidebarSwitchTimer);
+      sidebarSwitchTimer = null;
+    }
+
+    if (target.id === appState.activeGroupId) {
+      sidebarPreviewGroupId = null;
+      return;
+    }
+
+    const targetId = target.id;
+    sidebarSwitchTimer = setTimeout(() => {
+      sidebarSwitchTimer = null;
+      if (sidebarPreviewGroupId === targetId) {
+        sidebarPreviewGroupId = null;
+        if (targetId !== appState.activeGroupId) {
+          void appState.selectGroup(targetId);
+        }
+      }
+    }, SIDEBAR_SWITCH_DEBOUNCE_MS);
+  }
+
+  function returnFocusToExpenses(targetGroupId?: string | null): void {
+    const resolvedGroupId = targetGroupId ?? sidebarPreviewGroupId;
+    exitSidebarFocus({ blurActive: true });
+    if (resolvedGroupId && resolvedGroupId !== appState.activeGroupId) {
+      pendingFocusFirstExpense = true;
+      void appState.selectGroup(resolvedGroupId);
+      return;
+    }
+    if (appState.expenses.length > 0) {
+      appState.focusedExpenseIndex = 0;
+      pendingFocusFirstExpense = false;
+    } else if (appState.loadingGroup) {
+      pendingFocusFirstExpense = true;
+    } else {
+      appState.focusedExpenseIndex = -1;
+      pendingFocusFirstExpense = false;
+    }
   }
 
   function navigateToRoot(): void {
@@ -173,6 +332,9 @@
       }
       return;
     }
+    if (appState.rightPanelMode !== 'hidden') {
+      blurIfInsideRightPanel();
+    }
     appState.toggleBalancesPanel();
   }
 
@@ -180,6 +342,7 @@
     if (isMobileViewport()) {
       mobileRightPanelOpen = false;
     } else {
+      blurIfInsideRightPanel();
       appState.rightPanelMode = 'hidden';
     }
   }
@@ -190,6 +353,8 @@
 
   async function focusQuickAdd(): Promise<void> {
     if (!activeGroup || !quickAddRef) return;
+    exitSidebarFocus();
+    pendingFocusFirstExpense = false;
     await quickAddRef.focusTitle();
   }
 
@@ -211,24 +376,28 @@
   async function handleInlineUpdateExpense(
     id: string,
     patch: UpdateExpensePayload,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await appState.updateExpense(id, patch);
+      return true;
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not update expense'));
+      return false;
     }
   }
 
   async function handleUpdateExpense(
     id: string,
     patch: UpdateExpensePayload,
-  ): Promise<void> {
-    if (savingExpense) return;
+  ): Promise<boolean> {
+    if (savingExpense) return false;
     savingExpense = true;
     try {
       await appState.updateExpense(id, patch);
+      return true;
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not save expense changes'));
+      return false;
     } finally {
       savingExpense = false;
     }
@@ -252,6 +421,8 @@
 
   // Row focus, inspect, and selection
   function handleExpenseRowClick(expense: Expense, index: number): void {
+    exitSidebarFocus();
+    pendingFocusFirstExpense = false;
     appState.focusedExpenseIndex = index;
     appState.inspectExpense(expense.id);
     if (isMobileViewport()) {
@@ -260,6 +431,8 @@
   }
 
   function handleToggleSelectExpense(id: string, shiftKey: boolean): void {
+    exitSidebarFocus();
+    pendingFocusFirstExpense = false;
     const idx = appState.expenses.findIndex((e) => e.id === id);
     if (idx < 0) return;
 
@@ -427,11 +600,19 @@
       toast.info('Create or select a group first');
       return;
     }
+    if (copyingInvite) return;
+    const groupId = activeGroup.id;
+    copyingInvite = true;
     try {
-      const res = await api.invites.get(activeGroup.id);
-      const url = `${window.location.origin}/join/${res.invite_token}`;
+      const res = await api.invites.get(groupId);
+      if (appState.activeGroupId !== groupId) return;
+      const url = res.invite_url
+        ? new URL(res.invite_url, window.location.origin).toString()
+        : `${window.location.origin}/join/${res.invite_token}`;
+      let copiedOk = false;
       try {
         await navigator.clipboard.writeText(url);
+        copiedOk = true;
       } catch {
         const el = document.createElement('textarea');
         el.value = url;
@@ -439,49 +620,66 @@
         el.style.opacity = '0';
         document.body.appendChild(el);
         el.select();
-        document.execCommand('copy');
+        copiedOk = document.execCommand('copy');
         document.body.removeChild(el);
       }
+      if (!copiedOk) {
+        toast.error('Could not copy invite link');
+        return;
+      }
       toast.success('Invite link copied');
-    } catch {
-      inviteOpen = true;
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not copy invite link'));
+    } finally {
+      copyingInvite = false;
     }
   }
 
-  function settleFocusedExpenseShortcut(): void {
+  function settleExpenseShortcut(target: Expense): void {
     if (!activeGroup) return;
-    const focused =
-      appState.focusedExpenseIndex >= 0
-        ? (appState.expenses[appState.focusedExpenseIndex] ?? null)
-        : appState.inspectedExpense;
-    if (!focused) return;
 
     // Prefer current user's own unsettled share; otherwise first unsettled debtor split
-    if (currentMemberId && focused.paid_by_member_id !== currentMemberId) {
-      const mySplit = focused.splits.find((s) => s.member_id === currentMemberId);
+    if (currentMemberId && target.paid_by_member_id !== currentMemberId) {
+      const mySplit = target.splits.find((s) => s.member_id === currentMemberId);
       if (mySplit && mySplit.share_minor - mySplit.settled_minor > 0) {
-        handleQuickSettleSplit(focused, currentMemberId);
+        handleQuickSettleSplit(target, currentMemberId);
         return;
       }
     }
-    const debtor = focused.splits.find(
+    const debtor = target.splits.find(
       (s) =>
-        s.member_id !== focused.paid_by_member_id &&
+        s.member_id !== target.paid_by_member_id &&
         s.share_minor - s.settled_minor > 0,
     );
     if (debtor) {
-      handleQuickSettleSplit(focused, debtor.member_id);
+      handleQuickSettleSplit(target, debtor.member_id);
     } else {
       toast.info('This expense is already settled');
     }
   }
 
   // Global keyboard ergonomics (Natural Arrow Keys — zero J/K)
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'checkbox',
+    'radio',
+    'button',
+    'submit',
+    'reset',
+    'range',
+    'file',
+    'image',
+    'color',
+  ]);
+
   function isTypingTarget(target: EventTarget | null): boolean {
     const el = target instanceof Element ? target : document.activeElement;
     if (!el) return false;
     const tag = el.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT') {
+      const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+      return !NON_TEXT_INPUT_TYPES.has(type);
+    }
     if (el instanceof HTMLElement && el.isContentEditable) return true;
     if (el.closest('[contenteditable="true"]')) return true;
     return false;
@@ -490,7 +688,11 @@
   function isInteractiveControl(target: EventTarget | null): boolean {
     const el = target instanceof Element ? target : document.activeElement;
     if (!el) return false;
-    return Boolean(el.closest('button, a[href], [role="button"], [role="switch"]'));
+    return Boolean(
+      el.closest(
+        'button, a[href], [role="button"], [role="switch"], input[type="checkbox"], input[type="radio"]',
+      ),
+    );
   }
 
   function hasOpenModal(): boolean {
@@ -511,7 +713,7 @@
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .gh-popover, .qa-sheet-backdrop',
+        '.ps-menu, .sp-popover, .gh-popover, .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
@@ -535,14 +737,38 @@
         }
         if (!hasOpenModal() && !hasOpenMobileDrawer()) {
           e.preventDefault();
+          exitSidebarFocus({ blurActive: true });
           commandPaletteOpen = true;
         }
         return;
       }
 
-      // Escape: close topmost overlay -> else clear selection -> else return inspector to balances
+      // ⌘I / Ctrl+I: copy active group's shareable invite link directly to clipboard
+      // (InviteModal owns ⌘I / Ctrl+I while open so its Copy button updates in place.)
+      if (mod && !e.shiftKey && !e.altKey && lowerKey === 'i') {
+        if (
+          activeGroup &&
+          !hasOpenModal() &&
+          !hasOpenPopover() &&
+          !hasOpenMobileDrawer() &&
+          !isTypingTarget(e.target) &&
+          !expenseTableRef?.isEditingInline()
+        ) {
+          e.preventDefault();
+          void handleCopyInviteLink();
+        }
+        return;
+      }
+
+      // Escape: close topmost overlay -> clear selection -> inspector -> Balances -> focus Groups sidebar
       if (e.key === 'Escape') {
-        if (hasOpenPopover()) return;
+        if (
+          e.defaultPrevented ||
+          hasOpenPopover() ||
+          expenseTableRef?.isEditingInline()
+        ) {
+          return;
+        }
         if (commandPaletteOpen) {
           e.preventDefault();
           commandPaletteOpen = false;
@@ -596,27 +822,39 @@
           selectionAnchorIndex = -1;
           return;
         }
-        if (appState.rightPanelMode === 'inspector') {
+        if (!isMobileViewport() && activeGroup && appState.rightPanelMode === 'inspector') {
           e.preventDefault();
           appState.inspectExpense(null);
+          return;
+        }
+        if (!isMobileViewport() && activeGroup && appState.rightPanelMode === 'balances') {
+          e.preventDefault();
+          blurIfInsideRightPanel();
+          appState.rightPanelMode = 'hidden';
+          return;
+        }
+        if (!isMobileViewport() && appState.groups.length > 0) {
+          e.preventDefault();
+          void focusSidebarActiveGroup();
           return;
         }
         return;
       }
 
-      // Strictly ignore workspace shortcuts when typing or inside any open modal/popover/mobile drawer
+      // Strictly ignore workspace shortcuts when typing or inside any open modal/popover/mobile drawer/inline edit
       if (
         isTypingTarget(e.target) ||
         hasOpenModal() ||
         hasOpenPopover() ||
-        hasOpenMobileDrawer()
+        hasOpenMobileDrawer() ||
+        expenseTableRef?.isEditingInline()
       ) {
         return;
       }
 
-      // ⌘A / Ctrl+A: select all visible expenses
+      // ⌘A / Ctrl+A: select all visible expenses (expenses pane only)
       if (mod && !e.altKey && lowerKey === 'a') {
-        if (activeGroup && appState.expenses.length > 0) {
+        if (focusPane === 'expenses' && activeGroup && appState.expenses.length > 0) {
           e.preventDefault();
           appState.setSelectedExpenseIds(appState.expenses.map((ex) => ex.id));
         }
@@ -629,6 +867,9 @@
       // ? toggles keyboard shortcuts reference modal
       if (e.key === '?') {
         e.preventDefault();
+        if (!shortcutsOpen) {
+          exitSidebarFocus({ blurActive: true });
+        }
         shortcutsOpen = !shortcutsOpen;
         return;
       }
@@ -636,15 +877,70 @@
       // / opens Command Palette
       if (e.key === '/' && !e.shiftKey) {
         e.preventDefault();
+        exitSidebarFocus({ blurActive: true });
         commandPaletteOpen = true;
         return;
       }
 
-      // ArrowDown / ArrowUp (with optional Shift range multi-select)
+      // Two-pane keyboard navigation: Groups sidebar mode
+      if (focusPane === 'sidebar') {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (!e.shiftKey) {
+            navigateSidebarGroups(e.key === 'ArrowDown' ? 1 : -1);
+          }
+          return;
+        }
+
+        if (e.key === 'ArrowRight' && !e.shiftKey) {
+          e.preventDefault();
+          const activeEl = document.activeElement as HTMLElement | null;
+          const focusedGroupId =
+            activeEl?.closest<HTMLElement>('.group-row')?.dataset.groupId ?? null;
+          returnFocusToExpenses(focusedGroupId);
+          return;
+        }
+
+        if (e.key === 'Enter' && !e.shiftKey) {
+          const activeEl = document.activeElement as HTMLElement | null;
+          const focusedGroupRow = activeEl?.closest<HTMLElement>('.group-row') ?? null;
+          if (focusedGroupRow || !isInteractiveControl(e.target)) {
+            e.preventDefault();
+            returnFocusToExpenses(focusedGroupRow?.dataset.groupId ?? null);
+          }
+          return;
+        }
+
+        // Prevent expense-table actions while navigating groups in the sidebar
+        if (
+          e.key === 'Backspace' ||
+          e.key === 'Delete' ||
+          e.key === ' ' ||
+          lowerKey === 'x' ||
+          lowerKey === 'e' ||
+          lowerKey === 'd' ||
+          lowerKey === 'p' ||
+          lowerKey === 't' ||
+          lowerKey === 'a' ||
+          lowerKey === 's'
+        ) {
+          if (e.key === ' ' && (document.activeElement as HTMLElement | null)?.closest('.group-row')) {
+            e.preventDefault();
+          }
+          return;
+        }
+      }
+
+      // ArrowDown / ArrowUp (with optional Shift range multi-select) in expenses pane
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         const len = appState.expenses.length;
         if (!activeGroup || len === 0) return;
         e.preventDefault();
+
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.closest('.sidebar, .et-row')) {
+          active.blur();
+        }
 
         const delta = e.key === 'ArrowDown' ? 1 : -1;
         const currentIdx = appState.focusedExpenseIndex;
@@ -747,6 +1043,7 @@
       // g: open Create Group modal
       if (lowerKey === 'g') {
         e.preventDefault();
+        exitSidebarFocus({ blurActive: true });
         createGroupOpen = true;
         return;
       }
@@ -755,16 +1052,37 @@
       if (lowerKey === 'i') {
         if (activeGroup) {
           e.preventDefault();
+          exitSidebarFocus({ blurActive: true });
           inviteOpen = true;
         }
         return;
       }
 
-      // s: settle focused expense
+      // Row-scoped inline edit hotkeys (E/D/P/T/A) — strictly hovered or focused row in expenses pane
+      if (
+        lowerKey === 'e' ||
+        lowerKey === 'd' ||
+        lowerKey === 'p' ||
+        lowerKey === 't' ||
+        lowerKey === 'a'
+      ) {
+        if (focusPane === 'expenses' && activeGroup && expenseTableRef) {
+          const handled = expenseTableRef.triggerRowHotkey(lowerKey);
+          if (handled) {
+            e.preventDefault();
+          }
+        }
+        return;
+      }
+
+      // s: settle hovered or focused expense (strictly row-scoped in expenses pane)
       if (lowerKey === 's') {
-        if (activeGroup) {
-          e.preventDefault();
-          settleFocusedExpenseShortcut();
+        if (focusPane === 'expenses' && activeGroup && expenseTableRef) {
+          const target = expenseTableRef.getActiveTargetExpense();
+          if (target) {
+            e.preventDefault();
+            settleExpenseShortcut(target);
+          }
         }
       }
     };
@@ -795,15 +1113,39 @@
   <div class="app-shell">
     <!-- Left Sidebar (236px desktop; slide-out overlay drawer on < 768px) -->
     <Sidebar
+      bind:this={sidebarRef}
       onOpenCreateGroup={() => (createGroupOpen = true)}
       onOpenCommandPalette={() => (commandPaletteOpen = true)}
       onOpenSettings={() => openSettings('profile')}
       mobileOpen={mobileSidebarOpen}
       onCloseMobile={() => (mobileSidebarOpen = false)}
+      keyboardFocused={focusPane === 'sidebar'}
+      previewGroupId={sidebarPreviewGroupId}
+      onKeyboardFocusChange={(focused) => {
+        if (focused && !isMobileViewport()) {
+          focusPane = 'sidebar';
+          pendingFocusFirstExpense = false;
+        } else if (!focused && focusPane === 'sidebar') {
+          exitSidebarFocus();
+        }
+      }}
+      onMouseSelectGroup={() => {
+        exitSidebarFocus();
+        pendingFocusFirstExpense = false;
+      }}
     />
 
     <!-- Center Workspace Canvas -->
-    <main class="canvas">
+    <main
+      class="canvas"
+      onpointerdown={() => {
+        if (focusPane === 'sidebar') exitSidebarFocus();
+      }}
+      onfocusin={() => {
+        pendingFocusFirstExpense = false;
+        if (focusPane === 'sidebar') exitSidebarFocus();
+      }}
+    >
       {#if appState.groups.length === 0}
         <header class="empty-mobile-bar">
           <button
@@ -874,10 +1216,14 @@
 
         <div class="sheet-stage">
           <ExpenseTable
+            bind:this={expenseTableRef}
             expenses={appState.expenses}
             members={appState.members}
             {currentMemberId}
-            focusedIndex={appState.focusedExpenseIndex}
+            availableCurrencies={activeGroup.available_currencies}
+            defaultCurrency={activeGroup.default_currency}
+            focusedIndex={focusPane === 'expenses' ? appState.focusedExpenseIndex : -1}
+            hotkeysActive={focusPane === 'expenses' && !hasOpenModal() && !hasOpenMobileDrawer() && !isTypingFocused && !popoverOpen}
             selectedIds={appState.selectedExpenseIds}
             inspectedExpenseId={appState.inspectedExpenseId}
             loading={appState.loadingGroup}
@@ -921,8 +1267,17 @@
       {/if}
 
       <aside
+        bind:this={rightPanelEl}
         class="right-panel {rightPanelCollapsed ? 'collapsed' : ''} {isInspecting ? 'inspecting' : ''} {mobileRightPanelOpen ? 'mobile-open' : ''}"
         aria-label={isInspecting ? 'Expense details' : 'Group balances'}
+        aria-hidden={rightPanelCollapsed && !mobileRightPanelOpen ? 'true' : undefined}
+        inert={rightPanelCollapsed && !mobileRightPanelOpen}
+        onpointerdown={() => {
+          if (focusPane === 'sidebar') exitSidebarFocus();
+        }}
+        onfocusin={() => {
+          if (focusPane === 'sidebar') exitSidebarFocus();
+        }}
       >
         <div class="rp-sheet-handle" aria-hidden="true">
           <span></span>
@@ -951,8 +1306,8 @@
               balances={appState.balances}
               settlements={appState.settlements}
               loading={appState.loadingGroup}
+              hidden={mobileViewport ? !mobileRightPanelOpen : rightPanelCollapsed}
               onClose={handleCloseBalancesPanel}
-              onToggleSimplifyDebts={handleToggleSimplifyDebts}
               onOpenSettleTransfer={handleOpenSettleTransfer}
               onVoidSettlement={handleVoidSettlement}
             />
@@ -970,6 +1325,7 @@
 
   <InviteModal
     open={inviteOpen}
+    expenses={appState.expenses}
     onClose={() => (inviteOpen = false)}
   />
 

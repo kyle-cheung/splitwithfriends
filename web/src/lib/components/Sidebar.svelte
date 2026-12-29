@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { formatMinor } from '../currency';
   import {
@@ -15,6 +16,10 @@
     onOpenSettings: () => void;
     mobileOpen?: boolean;
     onCloseMobile?: () => void;
+    keyboardFocused?: boolean;
+    previewGroupId?: string | null;
+    onKeyboardFocusChange?: (focused: boolean) => void;
+    onMouseSelectGroup?: () => void;
   }
 
   let {
@@ -23,10 +28,38 @@
     onOpenSettings,
     mobileOpen = false,
     onCloseMobile,
+    keyboardFocused = false,
+    previewGroupId = null,
+    onKeyboardFocusChange,
+    onMouseSelectGroup,
   }: Props = $props();
+
+  let effectiveActiveGroupId = $derived(previewGroupId ?? appState.activeGroupId);
 
   let hoveredGroupId = $state<string | null>(null);
   let signingOut = $state(false);
+  let groupListEl = $state<HTMLElement | null>(null);
+  let pointerDownInGroups = false;
+
+  function findGroupButton(targetId: string): HTMLButtonElement | null {
+    if (!groupListEl) return null;
+    const buttons = groupListEl.querySelectorAll<HTMLButtonElement>('button.group-row');
+    return Array.from(buttons).find((el) => el.dataset.groupId === targetId) ?? null;
+  }
+
+  export async function focusGroup(groupId?: string | null): Promise<boolean> {
+    const targetId = groupId ?? appState.activeGroupId ?? appState.groups[0]?.id ?? null;
+    if (!targetId) return false;
+    let btn = findGroupButton(targetId);
+    if (!btn) {
+      await tick();
+      btn = findGroupButton(targetId);
+    }
+    if (!btn) return false;
+    btn.focus({ preventScroll: true });
+    btn.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
 
   let hoveredGroup = $derived(
     hoveredGroupId ? (appState.groups.find((g) => g.id === hoveredGroupId) ?? null) : null,
@@ -63,9 +96,32 @@
     return parts.join(' · ');
   }
 
-  async function handleSelectGroup(groupId: string): Promise<void> {
+  async function handleSelectGroup(groupId: string, e?: MouseEvent): Promise<void> {
+    const isPointerClick = Boolean(e && e.detail > 0);
+    pointerDownInGroups = false;
+    if (isPointerClick) {
+      onMouseSelectGroup?.();
+      (e?.currentTarget as HTMLElement | null)?.blur?.();
+    }
     await appState.selectGroup(groupId);
     onCloseMobile?.();
+  }
+
+  function handleGroupFocus(e: FocusEvent, groupId: string): void {
+    hoveredGroupId = groupId;
+    if (mobileOpen) return;
+    const el = e.currentTarget as HTMLElement | null;
+    const isKeyboard = !pointerDownInGroups && (el?.matches(':focus-visible') ?? false);
+    if (isKeyboard) {
+      onKeyboardFocusChange?.(true);
+    }
+  }
+
+  function handleGroupListFocusOut(e: FocusEvent): void {
+    const next = e.relatedTarget as Node | null;
+    if (!next || !groupListEl?.contains(next)) {
+      onKeyboardFocusChange?.(false);
+    }
   }
 
   function handleOpenCreateGroup(): void {
@@ -112,7 +168,10 @@
   <div class="sb-mobile-backdrop" onclick={() => onCloseMobile?.()}></div>
 {/if}
 
-<aside class="sidebar {mobileOpen ? 'mobile-open' : ''}" aria-label="Groups navigation">
+<aside
+  class="sidebar {mobileOpen ? 'mobile-open' : ''} {keyboardFocused && !mobileOpen ? 'kb-focused' : ''}"
+  aria-label="Groups navigation"
+>
   <!-- Brand + Command Palette trigger -->
   <div class="sb-top">
     <div class="brand">
@@ -150,12 +209,22 @@
   <!-- Quiet Groups List -->
   <div class="sb-section-head">
     <span class="sb-section-label">Groups</span>
-    {#if appState.groups.length > 0}
+    {#if keyboardFocused && !mobileOpen}
+      <span class="sb-kb-hint" aria-hidden="true">
+        <kbd>↑↓</kbd>
+        <kbd>↵</kbd>
+      </span>
+    {:else if appState.groups.length > 0}
       <span class="sb-section-count mono-num">{appState.groups.length}</span>
     {/if}
   </div>
 
-  <nav class="group-list" aria-label="Groups">
+  <nav
+    bind:this={groupListEl}
+    class="group-list"
+    aria-label="Groups"
+    onfocusout={handleGroupListFocusOut}
+  >
     {#if appState.groups.length === 0}
       <div class="groups-empty">
         No groups yet. Create one to start splitting.
@@ -164,15 +233,26 @@
       {#each appState.groups as group (group.id)}
         <button
           type="button"
-          class="group-row {group.id === appState.activeGroupId ? 'active' : ''}"
+          class="group-row {group.id === effectiveActiveGroupId ? 'active' : ''}"
+          data-group-id={group.id}
           aria-current={group.id === appState.activeGroupId ? 'page' : undefined}
           title={formatGroupPreview(group)}
-          onclick={() => handleSelectGroup(group.id)}
+          onpointerdown={() => {
+            pointerDownInGroups = true;
+          }}
+          onpointerup={() => {
+            pointerDownInGroups = false;
+          }}
+          onpointercancel={() => {
+            pointerDownInGroups = false;
+          }}
+          onclick={(e) => handleSelectGroup(group.id, e)}
           onmouseenter={() => (hoveredGroupId = group.id)}
           onmouseleave={() => {
+            pointerDownInGroups = false;
             if (hoveredGroupId === group.id) hoveredGroupId = null;
           }}
-          onfocus={() => (hoveredGroupId = group.id)}
+          onfocus={(e) => handleGroupFocus(e, group.id)}
           onblur={() => {
             if (hoveredGroupId === group.id) hoveredGroupId = null;
           }}
@@ -250,6 +330,11 @@
     display: flex;
     flex-direction: column;
     user-select: none;
+    transition: border-color var(--dur-fast) ease;
+  }
+
+  .sidebar.kb-focused {
+    border-right-color: var(--border-strong);
   }
 
   .sb-top {
@@ -338,6 +423,7 @@
 
   .sb-section-head {
     padding: 12px 13px 6px;
+    min-height: 34px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -348,6 +434,11 @@
     font-weight: 500;
     color: var(--ink-muted);
     letter-spacing: 0.02em;
+    transition: color var(--dur-fast) ease;
+  }
+
+  .sidebar.kb-focused .sb-section-label {
+    color: var(--ink-primary);
   }
 
   .sb-section-count {
@@ -355,9 +446,23 @@
     color: var(--ink-muted);
   }
 
+  .sb-kb-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .sb-kb-hint kbd {
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3.5px;
+    font-size: 9.5px;
+    color: var(--ink-muted);
+  }
+
   .group-list {
     flex: 1;
-    padding: 0 8px;
+    padding: 3px 8px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -397,6 +502,21 @@
     background: var(--bg-canvas);
     color: var(--ink-primary);
     box-shadow: var(--shadow-xs), 0 0 0 1px rgba(17, 24, 39, 0.06);
+  }
+
+  .group-row:focus {
+    outline: none;
+  }
+
+  .group-row:focus-visible,
+  .sidebar.kb-focused .group-row:focus {
+    outline: none;
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    box-shadow:
+      0 0 0 1px var(--focus-ring),
+      0 0 0 3px var(--focus-ring-soft),
+      var(--shadow-xs);
   }
 
   .g-dot {

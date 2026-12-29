@@ -7,12 +7,14 @@ SplitWithFriends compiles a Svelte 5 SPA into `web/dist` and embeds it inside a 
 ```text
 cmd/server/main.go          # Process entrypoint: slog JSON logger, config, store, HTTP server, graceful shutdown
 internal/
-  config/                   # Env var loading (PORT, DB_PATH, APP_ENV, BASE_URL, SECURE_COOKIES)
+  config/                   # Env var loading (PORT, DB_PATH, APP_ENV, BASE_URL, SECURE_COOKIES, FX_DISABLED)
   domain/                   # Core structs, enums, 15-currency registry, exact int64 money parsing/formatting
   split/                    # Pure-logic Split Engine (equal/exact/percentage/backfill) & Ledger/Balances engine
+  fx/                       # Historical daily FX providers, singleflight cache service & exact big.Rat conversions
   auth/                     # Users, bcrypt (with constant-time dummy hash), sessions, scoped swf_ API tokens
   store/                    # SQLite connection, embedded SQL migrations, transactional persistence
-    migrations/001_init.sql # Initial 10-table schema + indexes
+    migrations/001_init.sql     # Initial 10-table schema + indexes
+    migrations/002_fx_rates.sql # Historical daily FX rate cache table + pair/date index
   api/                      # HTTP router, middleware, rate limiter, idempotency, handlers, OpenAPI 3.1, SPA server
 web/
   embed.go                  # //go:embed all:dist -> web.DistFS()
@@ -21,7 +23,7 @@ web/
 docs/                       # Living technical docs (keep in sync with code!)
 ```
 
-**Dependency direction (strictly acyclic):** `cmd/server` → `internal/api` → `{internal/auth, internal/store, internal/split, internal/domain, internal/config}`. `internal/domain` and `internal/split` have zero database or HTTP dependencies.
+**Dependency direction (strictly acyclic):** `cmd/server` → `internal/api` → `{internal/auth, internal/fx, internal/store, internal/split, internal/domain, internal/config}`. `internal/domain` and `internal/split` have zero database or HTTP dependencies. `internal/fx` depends only on `internal/domain` and `internal/store`.
 
 ## HTTP Request Pipeline
 
@@ -65,9 +67,9 @@ Managed in [`internal/store/db.go`](../internal/store/db.go):
 - **Embedded migrations:** `//go:embed migrations/*.sql` runs alphabetically inside per-file transactions, tracked in `schema_migrations(version, applied_at)`.
 - **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`).
 
-## Relational Schema (10 Core Tables)
+## Relational Schema (11 Core Tables)
 
-Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql):
+Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql) and [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql):
 
 ```text
 users (1) ──< sessions
@@ -95,8 +97,9 @@ users (1) ──< sessions
 | `expense_splits` | Per-member allocations (`share_minor`, optional `input_value_minor` for exact/bps, `settled_minor` constrained `0 <= settled_minor <= share_minor`, `settled_at`). |
 | `settlements` | Recorded repayments (`from_member_id`, `to_member_id`, `currency`, `amount_minor`, `mode`, `payment_method`, `note`, `voided_at`). |
 | `settlement_splits` | Join table attributing a settlement's `amount_minor` across specific `(expense_id, member_id)` rows so voiding rolls back exact `settled_minor` values. |
+| `fx_rates` | Local historical daily FX rate cache keyed by `(rate_date, base_currency, quote_currency)` storing exact decimal string `rate_decimal`, `source`, and `fetched_at` (`002_fx_rates.sql`). |
 
-**Indexes:** `idx_group_members_group_id`, `idx_group_members_user_id`, `idx_expenses_group_date`, `idx_expense_splits_member_id`, `idx_settlements_group_created`, `idx_sessions_user_id`.
+**Indexes:** `idx_group_members_group_id`, `idx_group_members_user_id`, `idx_expenses_group_date`, `idx_expense_splits_member_id`, `idx_settlements_group_created`, `idx_sessions_user_id`, `idx_fx_rates_pair_date`.
 
 ## Railway Deployment & Scaling to Postgres
 
@@ -105,7 +108,7 @@ users (1) ──< sessions
   - Persistent Railway volume mounted at `/data` (`DB_PATH=/data/split.db`, `PORT=8080`, `APP_ENV=production`).
   - Healthcheck: `GET /healthz` (`healthcheckTimeout = 30`, `restartPolicyType = "ON_FAILURE"`).
 - **Environment variables ([`internal/config/config.go`](../internal/config/config.go)):**
-  - `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for invite URLs), `SECURE_COOKIES` (defaults `true` in `production`).
+  - `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for invite URLs), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`).
 - **When to stay on SQLite vs. move to Postgres:**
   - SQLite WAL on a single Railway service + volume easily handles personal, friend-group, and small public deployments (thousands of groups, sub-millisecond reads, zero external DB ops).
   - Migrate `internal/store` to Postgres **only** if you need multi-replica horizontal scaling behind a load balancer, zero-downtime rolling deploys with concurrent writers across instances, or heavy concurrent write throughput (>~500 write tx/sec).

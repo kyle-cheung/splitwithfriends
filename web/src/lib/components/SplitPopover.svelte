@@ -30,12 +30,18 @@
     splitScope?: SplitScope;
     initialSplits?: ExpenseSplitInput[];
     resetKey?: string | number;
-    mode?: 'popover' | 'inline';
+    mode?: 'popover' | 'inline' | 'anchored';
+    anchorEl?: HTMLElement | null;
     align?: 'left' | 'right';
     compact?: boolean;
     disabled?: boolean;
+    saving?: boolean;
+    settledByMember?: Record<string, number>;
+    headerHint?: string;
     ariaLabel?: string;
-    onChange: (draft: SplitDraft) => void;
+    onChange?: (draft: SplitDraft) => void;
+    onConfirm?: (draft: SplitDraft) => void | Promise<void>;
+    onCancel?: () => void;
   }
 
   const TOTAL_BPS = 10000;
@@ -49,11 +55,17 @@
     initialSplits,
     resetKey,
     mode = 'popover',
+    anchorEl = null,
     align = 'right',
     compact = false,
     disabled = false,
+    saving = false,
+    settledByMember,
+    headerHint,
     ariaLabel = 'Edit expense split',
     onChange,
+    onConfirm,
+    onCancel,
   }: Props = $props();
 
   let open = $state(false);
@@ -353,7 +365,7 @@
       .join(',')}`;
     if (sig !== lastEmittedSig) {
       lastEmittedSig = sig;
-      onChange(d);
+      onChange?.(d);
     }
   });
 
@@ -468,8 +480,9 @@
   }
 
   function updatePosition(): void {
-    if (!triggerEl || !open) return;
-    const rect = triggerEl.getBoundingClientRect();
+    const referenceEl = mode === 'anchored' ? anchorEl : triggerEl;
+    if (!referenceEl || (mode === 'popover' && !open)) return;
+    const rect = referenceEl.getBoundingClientRect();
     const margin = 10;
     const gap = 5;
     const width = Math.min(340, window.innerWidth - margin * 2);
@@ -506,21 +519,43 @@
   }
 
   $effect(() => {
-    if (mode !== 'popover' || !open) return;
+    const isFloatingOpen = (mode === 'popover' && open) || mode === 'anchored';
+    const referenceEl = mode === 'anchored' ? anchorEl : triggerEl;
+    if (!isFloatingOpen) return;
+
+    if (mode === 'anchored') {
+      if (referenceEl) {
+        updatePosition();
+      }
+      void tick().then(() => {
+        updatePosition();
+        panelEl?.focus({ preventScroll: true });
+      });
+    }
 
     const handlePointerDown = (e: PointerEvent) => {
+      if (mode === 'anchored' && saving) return;
       const target = e.target as Node | null;
       if (!target) return;
-      if (triggerEl?.contains(target) || panelEl?.contains(target)) return;
-      open = false;
+      if (referenceEl?.contains(target) || panelEl?.contains(target)) return;
+      if (mode === 'anchored') {
+        onCancel?.();
+      } else {
+        open = false;
+      }
     };
 
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        open = false;
-        triggerEl?.focus({ preventScroll: true });
+        if (mode === 'anchored') {
+          if (saving) return;
+          onCancel?.();
+        } else {
+          open = false;
+          triggerEl?.focus({ preventScroll: true });
+        }
       }
     };
 
@@ -539,7 +574,9 @@
     };
   });
 
-  let currencySymbol = $derived(getCurrencyInfo(currency).symbol.trim());
+  let currencyInfo = $derived(getCurrencyInfo(currency));
+  let currencySymbol = $derived(currencyInfo.symbol.trim());
+  let exactPlaceholder = $derived(currencyInfo.decimals === 0 ? '0' : '0.00');
 
   let exactStatusClass = $derived(
     exactParsed.hasInvalidInput
@@ -565,12 +602,28 @@
     members.map((member) => ({
       member,
       checked: selectedSet.has(member.id),
+      settledMinor: settledByMember?.[member.id] ?? 0,
     })),
   );
+
+  function handleInputEnter(e: KeyboardEvent): void {
+    if (mode === 'anchored' && e.key === 'Enter' && currentDraft.isValid && !saving) {
+      e.preventDefault();
+      e.stopPropagation();
+      void onConfirm?.(currentDraft);
+    }
+  }
 </script>
 
 {#snippet editorBody()}
   <div class="sp-editor">
+    {#if headerHint}
+      <div class="sp-header-hint">
+        <Icon name="info" size={12} />
+        <span>{headerHint}</span>
+      </div>
+    {/if}
+
     <!-- Segmented Split Mode Tabs -->
     <div class="sp-tabs" role="tablist" aria-label="Split mode">
       <button
@@ -641,6 +694,14 @@
               <span class="sp-member-name" title={row.member.display_name}>
                 {row.member.display_name}
               </span>
+              {#if row.settledMinor > 0}
+                <span
+                  class="sp-settled-hint mono-num"
+                  title="Already settled {formatMinor(row.settledMinor, currency)} — share cannot drop below settled amount"
+                >
+                  settled {formatMinor(row.settledMinor, currency)}
+                </span>
+              {/if}
             </label>
 
             <div class="sp-member-value">
@@ -661,7 +722,7 @@
                     type="text"
                     inputmode="decimal"
                     class="sp-num-input mono-num"
-                    placeholder="0.00"
+                    placeholder={exactPlaceholder}
                     disabled={!row.checked}
                     aria-label="Exact share for {row.member.display_name}"
                     value={row.checked ? (exactInputs[row.member.id] ?? '') : ''}
@@ -671,6 +732,7 @@
                         [row.member.id]: e.currentTarget.value,
                       };
                     }}
+                    onkeydown={handleInputEnter}
                   />
                 </div>
               {:else}
@@ -695,6 +757,7 @@
                           [row.member.id]: e.currentTarget.value,
                         };
                       }}
+                      onkeydown={handleInputEnter}
                     />
                     <span class="sp-unit">%</span>
                   </div>
@@ -767,6 +830,36 @@
 {#if mode === 'inline'}
   <div class="sp-inline-card">
     {@render editorBody()}
+  </div>
+{:else if mode === 'anchored'}
+  <div
+    {@attach portal}
+    bind:this={panelEl}
+    class="sp-popover {placedAbove ? 'above' : 'below'}"
+    style={menuStyle}
+    role="dialog"
+    tabindex="-1"
+    aria-label={ariaLabel}
+  >
+    {@render editorBody()}
+    <div class="sp-popover-footer sp-anchored-footer">
+      <button
+        type="button"
+        class="btn btn-sm"
+        disabled={saving}
+        onclick={() => onCancel?.()}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-primary"
+        disabled={!currentDraft.isValid || saving}
+        onclick={() => void onConfirm?.(currentDraft)}
+      >
+        {saving ? 'Saving...' : 'Save split'}
+      </button>
+    </div>
   </div>
 {:else}
   <button
@@ -898,15 +991,39 @@
   :global(.sp-popover-footer) {
     display: flex;
     justify-content: flex-end;
+    gap: 6px;
     margin-top: 10px;
     padding-top: 8px;
     border-top: 1px solid var(--border-subtle);
+  }
+
+  :global(.sp-settled-hint) {
+    font-size: 10px;
+    color: var(--pos-ink);
+    background: var(--pos-bg);
+    padding: 1px 5px;
+    border-radius: var(--radius-full);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   :global(.sp-editor) {
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  :global(.sp-header-hint) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-selected);
+    border: 1px solid var(--border-selected);
+    color: var(--ink-primary);
+    font-size: 11.5px;
+    line-height: 1.35;
   }
 
   :global(.sp-tabs) {

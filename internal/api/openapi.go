@@ -620,7 +620,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/groups/{id}/balances": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"Balances"},
-					"summary":     "Compute per-currency member net balances, suggested transfers, and unsettled splits",
+					"summary":     "Compute per-currency member net balances, suggested transfers, unsettled splits, and unified default-currency FX summary",
 					"operationId": "getGroupBalances",
 					"security":    scopedSecurity(auth.ScopeReadBalances),
 					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
@@ -992,6 +992,105 @@ func buildOpenAPISpec() map[string]any {
 									"pairwise_transfers":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 									"direct_transfers":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 									"unsettled_splits":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+								},
+							},
+						},
+						"unified_summary": map[string]any{"$ref": "#/components/schemas/UnifiedSummary"},
+					},
+				},
+				"UnifiedSummary": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"default_currency": map[string]any{"type": "string", "description": "Group default currency into which active balances are converted"},
+						"members": map[string]any{
+							"type":  "array",
+							"items": map[string]any{"$ref": "#/components/schemas/UnifiedMemberSummary"},
+						},
+						"fx_status": map[string]any{"$ref": "#/components/schemas/FXStatus"},
+					},
+				},
+				"UnifiedMemberSummary": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"member_id":           map[string]any{"type": "string"},
+						"display_name":        map[string]any{"type": "string"},
+						"user_id":             map[string]any{"type": "string"},
+						"is_claimed":          map[string]any{"type": "boolean"},
+						"payment_method":      map[string]any{"type": "string"},
+						"payment_handle":      map[string]any{"type": "string"},
+						"net_minor":           map[string]any{"type": "integer", "format": "int64", "description": "Converted net balance in default_currency minor units (positive = owed, negative = owes, zero-sum across group)"},
+						"formatted":           map[string]any{"type": "string"},
+						"has_nonzero_balance": map[string]any{"type": "boolean", "description": "True if the member has a non-zero net balance in any currency, even if tiny foreign debt rounds to 0 in default_currency"},
+						"currency_nets": map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"currency":            map[string]any{"type": "string"},
+									"net_minor":           map[string]any{"type": "integer", "format": "int64"},
+									"formatted":           map[string]any{"type": "string"},
+									"converted_minor":     map[string]any{"type": "integer", "format": "int64"},
+									"converted_formatted": map[string]any{"type": "string"},
+									"rate_used":           map[string]any{"type": "string"},
+									"rate_date":           map[string]any{"type": "string"},
+									"is_estimated":        map[string]any{"type": "boolean"},
+								},
+							},
+						},
+						"owes": map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"to_member_id":        map[string]any{"type": "string"},
+									"to_display_name":     map[string]any{"type": "string"},
+									"to_payment_method":   map[string]any{"type": "string"},
+									"to_payment_handle":   map[string]any{"type": "string"},
+									"currency":            map[string]any{"type": "string"},
+									"amount_minor":        map[string]any{"type": "integer", "format": "int64"},
+									"formatted":           map[string]any{"type": "string"},
+									"converted_minor":     map[string]any{"type": "integer", "format": "int64"},
+									"converted_formatted": map[string]any{"type": "string"},
+									"mode":                map[string]any{"type": "string", "enum": []string{"simplified", "direct"}},
+								},
+							},
+						},
+						"owed_by": map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"from_member_id":      map[string]any{"type": "string"},
+									"from_display_name":   map[string]any{"type": "string"},
+									"currency":            map[string]any{"type": "string"},
+									"amount_minor":        map[string]any{"type": "integer", "format": "int64"},
+									"formatted":           map[string]any{"type": "string"},
+									"converted_minor":     map[string]any{"type": "integer", "format": "int64"},
+									"converted_formatted": map[string]any{"type": "string"},
+									"mode":                map[string]any{"type": "string", "enum": []string{"simplified", "direct"}},
+								},
+							},
+						},
+					},
+				},
+				"FXStatus": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"all_converted":      map[string]any{"type": "boolean"},
+						"has_stale_rates":    map[string]any{"type": "boolean"},
+						"missing_currencies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"rates_applied": map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"base_currency":  map[string]any{"type": "string"},
+									"quote_currency": map[string]any{"type": "string"},
+									"rate_date":      map[string]any{"type": "string"},
+									"effective_date": map[string]any{"type": "string"},
+									"rate":           map[string]any{"type": "string"},
+									"source":         map[string]any{"type": "string"},
+									"is_stale":       map[string]any{"type": "boolean"},
 								},
 							},
 						},

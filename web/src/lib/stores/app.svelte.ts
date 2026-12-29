@@ -746,11 +746,12 @@ export class AppStore {
   }
 
   toggleBalancesPanel(): void {
-    if (this.rightPanelMode === 'balances') {
-      this.rightPanelMode = 'hidden';
-    } else {
+    if (this.rightPanelMode === 'hidden') {
       this.inspectedExpenseId = null;
       this.rightPanelMode = 'balances';
+    } else {
+      this.inspectedExpenseId = null;
+      this.rightPanelMode = 'hidden';
     }
   }
 

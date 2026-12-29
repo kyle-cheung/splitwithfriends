@@ -346,3 +346,146 @@ func AllocatePairwiseSettlement(
 	}
 	return allocations
 }
+
+// ComputeUnallocatedPaidByCurrency computes, per currency and debtor member ID,
+// the sum of active settlement amounts not explicitly allocated to specific expense splits
+// (for example, cross-party simplified settlements).
+func ComputeUnallocatedPaidByCurrency(settlements []domain.Settlement) map[string]map[string]int64 {
+	out := make(map[string]map[string]int64)
+	for _, st := range settlements {
+		if st.VoidedAt != nil {
+			continue
+		}
+		var allocated int64
+		for _, alloc := range st.Splits {
+			allocated += alloc.AmountMinor
+		}
+		if st.AmountMinor <= allocated {
+			continue
+		}
+		cur := strings.ToUpper(strings.TrimSpace(st.Currency))
+		if out[cur] == nil {
+			out[cur] = make(map[string]int64)
+		}
+		out[cur][st.FromMemberID] += st.AmountMinor - allocated
+	}
+	return out
+}
+
+// IsSplitClearedByLedger reports whether a split owed by fromMemberID to toMemberID
+// in currency has already been cleared at the net ledger level (e.g., via simplified settlements).
+func IsSplitClearedByLedger(
+	currency, fromMemberID, toMemberID string,
+	balancesByCur map[string]CurrencyBalanceSummary,
+	unallocatedByCur map[string]map[string]int64,
+) bool {
+	summary, ok := balancesByCur[currency]
+	if !ok {
+		return false
+	}
+	netFrom := summary.NetByMember[fromMemberID]
+	netTo := summary.NetByMember[toMemberID]
+	if netFrom >= 0 && (netTo <= 0 || unallocatedByCur[currency][fromMemberID] > 0) {
+		return true
+	}
+	return false
+}
+
+// ComputeCurrencyDateWeights returns, for each currency that has at least one member with a
+// non-zero net balance, a map of YYYY-MM-DD date -> positive integer minor-unit weight used to
+// compute historical FX rates.
+//
+// Weight selection priority per currency:
+//  1. Unsettled active expense splits (remaining = share_minor - settled_minor) not cleared by ledger,
+//     grouped by expense.ExpenseDate (so settled historical expenses do not skew FX conversion).
+//  2. Fallback: all active expenses in that currency weighted by SettleAmountMinor (by ExpenseDate).
+//  3. Fallback: active settlements in that currency weighted by AmountMinor (by CreatedAt UTC date).
+//
+// Currencies where every member has net == 0 are omitted so fully settled currencies produce zero
+// FX lookups and zero ghost FX balances.
+func ComputeCurrencyDateWeights(
+	expenses []domain.Expense,
+	settlements []domain.Settlement,
+	balancesByCur map[string]CurrencyBalanceSummary,
+) map[string]map[string]int64 {
+	unallocatedByCur := ComputeUnallocatedPaidByCurrency(settlements)
+
+	activeCur := make(map[string]bool, len(balancesByCur))
+	for cur, summary := range balancesByCur {
+		for _, net := range summary.NetByMember {
+			if net != 0 {
+				activeCur[cur] = true
+				break
+			}
+		}
+	}
+	if len(activeCur) == 0 {
+		return map[string]map[string]int64{}
+	}
+
+	unsettledWeights := make(map[string]map[string]int64)
+	allExpenseWeights := make(map[string]map[string]int64)
+	settlementWeights := make(map[string]map[string]int64)
+
+	addWeight := func(m map[string]map[string]int64, cur, date string, amount int64) {
+		if amount <= 0 || date == "" {
+			return
+		}
+		if m[cur] == nil {
+			m[cur] = make(map[string]int64)
+		}
+		m[cur][date] = addInt64(m[cur][date], amount)
+	}
+
+	for _, exp := range expenses {
+		if exp.DeletedAt != nil {
+			continue
+		}
+		cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
+		if !activeCur[cur] {
+			continue
+		}
+		date := strings.TrimSpace(exp.ExpenseDate)
+		addWeight(allExpenseWeights, cur, date, exp.SettleAmountMinor)
+
+		for _, sp := range exp.Splits {
+			if sp.MemberID == exp.PaidByMemberID {
+				continue
+			}
+			remaining := subInt64(sp.ShareMinor, sp.SettledMinor)
+			if remaining <= 0 {
+				continue
+			}
+			if IsSplitClearedByLedger(cur, sp.MemberID, exp.PaidByMemberID, balancesByCur, unallocatedByCur) {
+				continue
+			}
+			addWeight(unsettledWeights, cur, date, remaining)
+		}
+	}
+
+	for _, st := range settlements {
+		if st.VoidedAt != nil {
+			continue
+		}
+		cur := strings.ToUpper(strings.TrimSpace(st.Currency))
+		if !activeCur[cur] {
+			continue
+		}
+		if !st.CreatedAt.IsZero() {
+			addWeight(settlementWeights, cur, st.CreatedAt.UTC().Format("2006-01-02"), st.AmountMinor)
+		}
+	}
+
+	out := make(map[string]map[string]int64, len(activeCur))
+	for cur := range activeCur {
+		switch {
+		case len(unsettledWeights[cur]) > 0:
+			out[cur] = unsettledWeights[cur]
+		case len(allExpenseWeights[cur]) > 0:
+			out[cur] = allExpenseWeights[cur]
+		case len(settlementWeights[cur]) > 0:
+			out[cur] = settlementWeights[cur]
+		}
+	}
+	return out
+}

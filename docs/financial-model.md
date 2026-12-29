@@ -55,6 +55,21 @@ Both transfer graphs are always computed and returned in `GET /api/v1/groups/{id
 - **`simplify_debts = false` (`DirectTransfers`):** Netted direct pairwise edges from `pairNet`, sorted by `amount_minor DESC, from_member_id ASC, to_member_id ASC`.
 - `Transfers` reflects whichever mode is active on the group.
 
+## Historical FX Cache & Unified Default-Currency Summary (`internal/fx/`, `internal/api/balances.go`)
+
+Canonical per-currency minor-unit ledgers (`currencies[]`) and settlements are **never** altered by FX conversion — all settlements execute strictly in each debt's original `settle_currency`. Alongside `currencies[]`, `GET /api/v1/groups/{id}/balances` (and `GET /api/v1/groups/{id}/digest`) returns an additive `unified_summary` converted into `group.default_currency`:
+
+- **Providers & Persistent SQLite Cache (`fx_rates` table, `002_fx_rates.sql`):**
+  - Primary provider: jsDelivr `@fawazahmed0/currency-api@{date}/v1/currencies/{base}.json` (covers all 15 supported currencies including `VND` and `TWD`), with automatic fallback to the Cloudflare Pages mirror (`{date}.currency-api.pages.dev`) and Frankfurter/ECB (`api.frankfurter.app`, historical data back to 1999 for 13 ECB currencies).
+  - Rates are fetched using `group.default_currency` as base so multiple foreign currencies on the same date share a single HTTP request, stored as exact decimal strings (`rate_decimal`) preserving >=12 significant digits (avoiding micro-unit precision loss on `VND`/`IDR`), and persisted in both `(base, quote)` and `(quote, base)` directions in SQLite.
+  - All outbound HTTP fetches run strictly outside SQLite transactions with singleflight deduplication, strict per-attempt (`1.5s`), per-fetch (`4s`), and batch (`4.5s`) timeouts, 1 MiB body caps, same-host HTTPS redirect enforcement, and graceful offline fallback to the nearest cached date in SQLite (`is_stale: true`) or `missing_currencies` without ever failing the balances endpoint.
+- **Zero Ghost FX Balances & Historical Weighting (`split.ComputeCurrencyDateWeights`):**
+  - Any currency where all members have `net == 0` (fully settled) is skipped completely (zero FX lookup, zero ghost converted balance).
+  - For each active foreign currency `C != default_currency`, unsettled expense splits (not cleared by ledger) are weighted by `remaining = share_minor - settled_minor` per `expense_date` (falling back to active expenses or settlements if needed) to compute an exact `*big.Rat` weighted historical rate $R_C = \frac{\sum w_j r_j}{\sum w_j}$.
+- **Exact Scaling & Zero-Sum Conservation (`internal/fx/math.go`):**
+  - Exact rational conversion handles 0-decimal vs 2-decimal pairs without float drift: $\text{minor}_{\text{to}} = \text{minor}_{\text{from}} \cdot R_C \cdot 10^{(d_{\text{to}} - d_{\text{from}})}$.
+  - Per-currency converted member balances are allocated using **Hamilton largest-remainder zero-sum rounding** (`ConvertMinorZeroSum`), guaranteeing $\sum_m \text{unified.net\_minor}[m] = 0$ across the group whenever all currencies convert, never flipping signs, and setting `has_nonzero_balance: true` if a member has any non-zero net in any currency (even when a tiny foreign debt rounds to `0` in `default_currency`).
+
 ## Settlements, FIFO Allocation & Void Rollback
 
 Implemented transactionally in [`internal/store/settlements.go`](../internal/store/settlements.go):

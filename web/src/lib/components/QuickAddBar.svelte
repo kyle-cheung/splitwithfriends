@@ -44,7 +44,9 @@
   });
 
   let desktopTitleEl = $state<HTMLInputElement | null>(null);
+  let desktopAmountEl = $state<HTMLInputElement | null>(null);
   let mobileTitleEl = $state<HTMLInputElement | null>(null);
+  let mobileAmountEl = $state<HTMLInputElement | null>(null);
   let fxInputEl = $state<HTMLInputElement | null>(null);
 
   let lastGroupId = '';
@@ -218,7 +220,54 @@
     }
   }
 
+  function handleTitleKeydown(
+    e: KeyboardEvent,
+    amountTarget: HTMLInputElement | null,
+  ): void {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (title.trim().length === 0) {
+      return;
+    }
+
+    if (paidMinor <= 0) {
+      amountTarget?.focus();
+      amountTarget?.select();
+      return;
+    }
+
+    if (canSubmit) {
+      void handleSubmit();
+    }
+  }
+
+  function handleAmountKeydown(
+    e: KeyboardEvent,
+    titleTarget: HTMLInputElement | null,
+  ): void {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (paidMinor <= 0) {
+      return;
+    }
+
+    if (title.trim().length === 0) {
+      titleTarget?.focus();
+      titleTarget?.select();
+      return;
+    }
+
+    if (canSubmit) {
+      void handleSubmit();
+    }
+  }
+
   function handleFormKeydown(e: KeyboardEvent): void {
+    if (e.isComposing) return;
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !(e.target instanceof HTMLButtonElement))) {
       if (canSubmit) {
         e.preventDefault();
@@ -238,7 +287,6 @@
     settleAmountInput = '';
   }
 
-  let paidSymbol = $derived(getCurrencyInfo(paidCurrency).symbol.trim());
   let defaultSymbol = $derived(getCurrencyInfo(group.default_currency).symbol.trim());
 </script>
 
@@ -265,6 +313,7 @@
         placeholder="Add an expense..."
         aria-label="Expense title"
         autocomplete="off"
+        onkeydown={(e) => handleTitleKeydown(e, desktopAmountEl)}
       />
       {#if !title}
         <kbd class="qa-key-hint" aria-hidden="true">C</kbd>
@@ -274,8 +323,21 @@
     <div class="qa-divider" aria-hidden="true"></div>
 
     <div class="qa-amount-wrap">
-      <span class="qa-currency-sym" aria-hidden="true">{paidSymbol}</span>
+      <PopoverSelect
+        options={currencyOptions}
+        value={paidCurrency}
+        onSelect={(val) => {
+          paidCurrency = val;
+        }}
+        compact
+        searchable={currencyOptions.length > 6}
+        ariaLabel={`Expense currency (${paidCurrency})`}
+        title={`${paidCurrency} — ${getCurrencyInfo(paidCurrency).name}`}
+        minWidth={168}
+        class="qa-currency-trigger"
+      />
       <input
+        bind:this={desktopAmountEl}
         bind:value={amountInput}
         type="text"
         inputmode="decimal"
@@ -283,20 +345,9 @@
         placeholder={getCurrencyInfo(paidCurrency).decimals === 0 ? '0' : '0.00'}
         aria-label="Expense amount"
         autocomplete="off"
+        onkeydown={(e) => handleAmountKeydown(e, desktopTitleEl)}
       />
     </div>
-
-    <PopoverSelect
-      options={currencyOptions}
-      value={paidCurrency}
-      onSelect={(val) => {
-        paidCurrency = val;
-      }}
-      compact
-      searchable={currencyOptions.length > 6}
-      ariaLabel="Expense currency"
-      minWidth={148}
-    />
 
     <div class="qa-paidby">
       <span class="qa-field-prefix">by</span>
@@ -414,12 +465,14 @@
       if (e.target === e.currentTarget) mobileSheetOpen = false;
     }}
   >
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form
       class="qa-sheet"
       onsubmit={(e) => {
         e.preventDefault();
         void handleSubmit();
       }}
+      onkeydown={handleFormKeydown}
     >
       <div class="qa-sheet-header">
         <span class="qa-sheet-title">New expense</span>
@@ -440,37 +493,41 @@
             bind:this={mobileTitleEl}
             bind:value={title}
             type="text"
+            enterkeyhint={paidMinor > 0 ? 'done' : 'next'}
             class="input"
             placeholder="Dinner, flights, groceries..."
             autocomplete="off"
+            onkeydown={(e) => handleTitleKeydown(e, mobileAmountEl)}
           />
         </label>
 
-        <div class="qa-sheet-row-2">
-          <label class="qa-sheet-field flex-1">
-            <span class="qa-sheet-label">Amount</span>
-            <div class="qa-sheet-amount-box">
-              <span class="qa-currency-sym">{paidSymbol}</span>
-              <input
-                bind:value={amountInput}
-                type="text"
-                inputmode="decimal"
-                class="qa-amount-input mono-num"
-                placeholder={getCurrencyInfo(paidCurrency).decimals === 0 ? '0' : '0.00'}
-              />
-            </div>
-          </label>
-
-          <div class="qa-sheet-field">
-            <span class="qa-sheet-label">Currency</span>
+        <div class="qa-sheet-field">
+          <label class="qa-sheet-label" for="qa-mobile-amount">Amount</label>
+          <div class="qa-sheet-amount-box">
             <PopoverSelect
               options={currencyOptions}
               value={paidCurrency}
               onSelect={(val) => {
                 paidCurrency = val;
               }}
-              ariaLabel="Expense currency"
-              minWidth={136}
+              compact
+              searchable={currencyOptions.length > 6}
+              ariaLabel={`Expense currency (${paidCurrency})`}
+              title={`${paidCurrency} — ${getCurrencyInfo(paidCurrency).name}`}
+              minWidth={168}
+              class="qa-currency-trigger qa-currency-trigger-mobile"
+            />
+            <input
+              bind:this={mobileAmountEl}
+              id="qa-mobile-amount"
+              bind:value={amountInput}
+              type="text"
+              inputmode="decimal"
+              enterkeyhint={title.trim() ? 'done' : 'next'}
+              class="qa-amount-input mono-num"
+              placeholder={getCurrencyInfo(paidCurrency).decimals === 0 ? '0' : '0.00'}
+              autocomplete="off"
+              onkeydown={(e) => handleAmountKeydown(e, mobileTitleEl)}
             />
           </div>
         </div>
@@ -580,8 +637,10 @@
   }
 
   .qa-main-row:focus-within {
-    border-color: var(--border-strong);
-    box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.04);
+    border-color: var(--focus-ring);
+    box-shadow:
+      0 0 0 3px var(--focus-ring-soft),
+      0 4px 16px -4px rgba(37, 99, 235, 0.14);
   }
 
   .qa-title-wrap {
@@ -627,10 +686,92 @@
   .qa-amount-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    width: 96px;
-    padding: 0 4px;
+    gap: 3px;
+    padding: 0 4px 0 0;
     flex-shrink: 0;
+  }
+
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger),
+  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger) {
+    height: 24px;
+    padding: 0 4px 0 5px;
+    gap: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    border-color: transparent;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)),
+  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)) {
+    background: var(--bg-hover);
+    border-color: var(--border-hairline);
+    color: var(--ink-primary);
+  }
+
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger.open),
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible),
+  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger.open),
+  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger:focus-visible) {
+    background: var(--bg-hover);
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--focus-ring-soft);
+    color: var(--ink-primary);
+  }
+
+  .qa-amount-wrap :global(.qa-currency-trigger .ps-label),
+  .qa-sheet-amount-box :global(.qa-currency-trigger .ps-label) {
+    display: none;
+  }
+
+  .qa-amount-wrap :global(.qa-currency-trigger .ps-trigger-content),
+  .qa-sheet-amount-box :global(.qa-currency-trigger .ps-trigger-content) {
+    gap: 0;
+  }
+
+  .qa-amount-wrap :global(.qa-currency-trigger .ps-trigger-badge),
+  .qa-sheet-amount-box :global(.qa-currency-trigger .ps-trigger-badge) {
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    color: inherit;
+    letter-spacing: -0.01em;
+  }
+
+  .qa-amount-wrap :global(.qa-currency-trigger .ps-chevron) {
+    width: 0;
+    margin-left: 0;
+    overflow: hidden;
+    justify-content: center;
+    opacity: 0;
+    transition:
+      width var(--dur-fast) ease,
+      margin-left var(--dur-fast) ease,
+      opacity var(--dur-fast) ease,
+      transform var(--dur-fast) ease,
+      color var(--dur-fast) ease;
+  }
+
+  .qa-amount-wrap :global(.qa-currency-trigger:hover:not(:disabled) .ps-chevron),
+  .qa-amount-wrap :global(.qa-currency-trigger:focus-visible .ps-chevron),
+  .qa-amount-wrap :global(.qa-currency-trigger.open .ps-chevron) {
+    width: 10px;
+    margin-left: 2px;
+    opacity: 0.85;
+    color: var(--ink-secondary);
+  }
+
+  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger-mobile) {
+    height: 26px;
+    padding: 0 5px 0 7px;
+    gap: 2px;
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+  }
+
+  .qa-sheet-amount-box :global(.qa-currency-trigger-mobile .ps-chevron) {
+    opacity: 0.7;
   }
 
   .qa-currency-sym {
@@ -645,10 +786,14 @@
     border: none;
     outline: none;
     background: transparent;
-    text-align: right;
+    text-align: left;
     font-size: 13px;
     font-weight: 500;
     color: var(--ink-primary);
+  }
+
+  .qa-amount-wrap .qa-amount-input {
+    width: 74px;
   }
 
   .qa-amount-input::placeholder {
@@ -878,29 +1023,18 @@
     gap: 4px;
   }
 
-  .qa-sheet-field.flex-1 {
-    flex: 1;
-    min-width: 0;
-  }
-
   .qa-sheet-label {
     font-size: 11.5px;
     font-weight: 500;
     color: var(--ink-secondary);
   }
 
-  .qa-sheet-row-2 {
-    display: flex;
-    gap: 10px;
-    align-items: flex-end;
-  }
-
   .qa-sheet-amount-box {
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 32px;
-    padding: 0 9px;
+    height: 36px;
+    padding: 0 10px 0 6px;
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-sm);
     background: var(--bg-canvas);
@@ -934,5 +1068,11 @@
     padding: 12px 16px;
     border-top: 1px solid var(--border-hairline);
     background: var(--bg-sidebar);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .qa-amount-wrap :global(.qa-currency-trigger .ps-chevron) {
+      transition: none;
+    }
   }
 </style>

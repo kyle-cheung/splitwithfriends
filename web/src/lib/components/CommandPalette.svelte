@@ -121,7 +121,7 @@
         section: 'Actions',
         label: 'Copy invite link',
         keywords: 'share invite link member join url',
-        shortcut: 'I',
+        shortcut: '⌘I',
         icon: 'link',
         onSelect: onCopyInviteLink,
       },

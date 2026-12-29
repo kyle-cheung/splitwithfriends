@@ -15,11 +15,13 @@
     options: PopoverSelectOption[];
     value: string;
     onSelect: (value: string, option: PopoverSelectOption) => void;
+    onOpenChange?: (open: boolean) => void;
     placeholder?: string;
     searchable?: boolean;
     align?: 'left' | 'right';
     compact?: boolean;
     disabled?: boolean;
+    title?: string;
     ariaLabel?: string;
     id?: string;
     minWidth?: number;
@@ -31,11 +33,13 @@
     options,
     value,
     onSelect,
+    onOpenChange,
     placeholder = 'Select...',
     searchable = false,
     align = 'left',
     compact = false,
     disabled = false,
+    title,
     ariaLabel,
     id,
     minWidth,
@@ -155,9 +159,10 @@
     }
   }
 
-  async function openMenu(): Promise<void> {
+  export async function openMenu(): Promise<void> {
     if (disabled || open) return;
     open = true;
+    onOpenChange?.(true);
     searchQuery = '';
 
     const activeIdx = options.findIndex((o) => o.value === value && !o.disabled);
@@ -174,9 +179,10 @@
     }
   }
 
-  function closeMenu(returnFocus = false): void {
+  export function closeMenu(returnFocus = false): void {
     if (!open) return;
     open = false;
+    onOpenChange?.(false);
     searchQuery = '';
     if (returnFocus) {
       triggerEl?.focus({ preventScroll: true });
@@ -327,6 +333,7 @@
   {id}
   class="ps-trigger {compact ? 'compact' : ''} {open ? 'open' : ''} {className}"
   {disabled}
+  {title}
   aria-haspopup="listbox"
   aria-expanded={open}
   aria-controls={open ? listboxId : undefined}

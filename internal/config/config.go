@@ -13,6 +13,7 @@ type Config struct {
 	AppEnv        string
 	BaseURL       string
 	SecureCookies bool
+	FXDisabled    bool
 }
 
 // Load reads application configuration from environment variables with sensible defaults.
@@ -24,6 +25,7 @@ func Load() Config {
 
 	secureDefault := appEnv == "production"
 	secureCookies := getEnvBool("SECURE_COOKIES", secureDefault)
+	fxDisabled := getEnvBool("FX_DISABLED", false)
 
 	return Config{
 		Port:          port,
@@ -31,6 +33,7 @@ func Load() Config {
 		AppEnv:        appEnv,
 		BaseURL:       baseURL,
 		SecureCookies: secureCookies,
+		FXDisabled:    fxDisabled,
 	}
 }
 

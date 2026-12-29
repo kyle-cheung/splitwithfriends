@@ -55,9 +55,17 @@
 
     tick().then(() => {
       if (!dialogEl) return;
-      const autoFocusTarget = dialogEl.querySelector<HTMLElement>(
-        '[data-autofocus], input:not([disabled]), textarea:not([disabled]), button:not([disabled])',
-      );
+      const bodyEl = dialogEl.querySelector<HTMLElement>('.modal-body');
+      const autoFocusTarget =
+        dialogEl.querySelector<HTMLElement>(
+          '[data-autofocus]:not([disabled]):not([tabindex="-1"])',
+        ) ??
+        bodyEl?.querySelector<HTMLElement>(
+          'input:not([disabled]):not([readonly]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([tabindex="-1"]), textarea:not([disabled]):not([readonly]):not([tabindex="-1"])',
+        ) ??
+        dialogEl.querySelector<HTMLElement>(
+          'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+        );
       if (autoFocusTarget) {
         autoFocusTarget.focus({ preventScroll: true });
       } else {
@@ -67,7 +75,10 @@
 
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && closeOnEscape) {
-        if (e.defaultPrevented || document.querySelector('.ps-menu, .sp-popover')) {
+        if (
+          e.defaultPrevented ||
+          document.querySelector('.ps-menu, .sp-popover, .im-backfill-tooltip')
+        ) {
           return;
         }
         e.preventDefault();

@@ -206,8 +206,11 @@
   function handleBalancesClick(): void {
     if (window.innerWidth < 768) {
       onOpenMobileBalances();
+    } else if (appState.rightPanelMode === 'balances') {
+      appState.rightPanelMode = 'hidden';
     } else {
-      appState.toggleBalancesPanel();
+      appState.inspectExpense(null);
+      appState.rightPanelMode = 'balances';
     }
   }
 
@@ -400,9 +403,12 @@
       </div>
 
       <div class="pop-field">
-        <div class="pop-label-row">
-          <span class="pop-label">Available currencies</span>
-          <span class="pop-hint mono-num">{draftAvailableCurrencies.length}</span>
+        <div class="pop-label-group">
+          <div class="pop-label-row">
+            <span class="pop-label">Available currencies</span>
+            <span class="pop-hint mono-num">{draftAvailableCurrencies.length}</span>
+          </div>
+          <p class="pop-help">Currencies this group can settle in.</p>
         </div>
         <div class="pop-chips">
           {#each draftAvailableCurrencies as code (code)}
@@ -782,6 +788,12 @@
     gap: 5px;
   }
 
+  :global(.gh-popover .pop-label-group) {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
   :global(.gh-popover .pop-label-row) {
     display: flex;
     align-items: center;
@@ -797,6 +809,12 @@
   :global(.gh-popover .pop-hint) {
     font-size: 11px;
     color: var(--ink-muted);
+  }
+
+  :global(.gh-popover .pop-help) {
+    font-size: 11px;
+    color: var(--ink-muted);
+    line-height: 1.35;
   }
 
   :global(.gh-popover .pop-select-full) {

@@ -113,28 +113,110 @@ export interface MemberBalance {
   formatted?: string;
 }
 
+export type UnifiedTransferMode = 'simplified' | 'direct';
+
 export interface SuggestedTransfer {
   from_member_id: string;
   from_name?: string;
   to_member_id: string;
   to_name?: string;
+  to_payment_method?: PaymentMethod;
+  to_payment_handle?: string;
   currency: string;
   amount_minor: number;
   formatted?: string;
+  mode?: UnifiedTransferMode;
 }
 
 export interface CurrencyBalances {
   currency: string;
   total_spend_minor: number;
+  total_spend_formatted?: string;
   member_balances: MemberBalance[];
+  transfers?: SuggestedTransfer[];
   simplified_transfers: SuggestedTransfer[];
   pairwise_transfers?: SuggestedTransfer[];
+  direct_transfers?: SuggestedTransfer[];
+}
+
+export interface UnifiedCurrencyNet {
+  currency: string;
+  net_minor: number;
+  formatted: string;
+  converted_minor?: number | null;
+  converted_formatted?: string;
+  rate_used?: string;
+  rate_date?: string;
+  is_estimated: boolean;
+}
+
+export interface UnifiedOwesItem {
+  to_member_id: string;
+  to_display_name: string;
+  to_payment_method?: PaymentMethod;
+  to_payment_handle?: string;
+  currency: string;
+  amount_minor: number;
+  formatted: string;
+  converted_minor?: number | null;
+  converted_formatted?: string;
+  mode: UnifiedTransferMode;
+}
+
+export interface UnifiedOwedByItem {
+  from_member_id: string;
+  from_display_name: string;
+  currency: string;
+  amount_minor: number;
+  formatted: string;
+  converted_minor?: number | null;
+  converted_formatted?: string;
+  mode: UnifiedTransferMode;
+}
+
+export interface UnifiedMemberSummary {
+  member_id: string;
+  display_name: string;
+  user_id?: string | null;
+  is_claimed: boolean;
+  payment_method?: PaymentMethod;
+  payment_handle?: string;
+  net_minor: number;
+  formatted: string;
+  has_nonzero_balance: boolean;
+  currency_nets: UnifiedCurrencyNet[];
+  owes: UnifiedOwesItem[];
+  owed_by: UnifiedOwedByItem[];
+}
+
+export interface FXRateApplied {
+  base_currency: string;
+  quote_currency: string;
+  rate_date: string;
+  effective_date: string;
+  rate: string;
+  source: string;
+  is_stale: boolean;
+}
+
+export interface FXStatus {
+  all_converted: boolean;
+  has_stale_rates: boolean;
+  missing_currencies: string[];
+  rates_applied: FXRateApplied[];
+}
+
+export interface UnifiedBalancesSummary {
+  default_currency: string;
+  members: UnifiedMemberSummary[];
+  fx_status: FXStatus;
 }
 
 export interface GroupBalancesResponse {
   group_id: string;
   simplify_debts: boolean;
   currencies: CurrencyBalances[];
+  unified_summary?: UnifiedBalancesSummary;
 }
 
 export interface BalanceSearchItem {
