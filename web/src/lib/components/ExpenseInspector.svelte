@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
@@ -8,6 +9,7 @@
     minorToInputString,
     parseToMinor,
   } from '../currency';
+  import { getPaymentMethodLabel } from '../stores/app.svelte';
   import type {
     Expense,
     ExpenseSplitInput,
@@ -17,6 +19,49 @@
     UpdateExpensePayload,
   } from '../types';
 
+  const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const mobileAmountErrorId = `ei-m-amt-err-${Math.random().toString(36).slice(2, 8)}`;
+
+  function getAmountValidationError(raw: string, currency: string): string | null {
+    let s = raw.trim();
+    if (!s) return null;
+
+    const info = getCurrencyInfo(currency);
+    const sym = info.symbol.trim();
+    if (sym && s.startsWith(sym)) {
+      s = s.slice(sym.length).trimStart();
+    } else if (info.symbol.includes('$') && s.startsWith('$')) {
+      s = s.slice(1).trimStart();
+    }
+
+    if (!s) return 'Enter a valid amount';
+    if (s.startsWith('-')) return 'Enter a positive amount';
+
+    const parsed = parseToMinor(raw, currency);
+    if (parsed !== null) {
+      if (parsed > MAX_AMOUNT_MINOR) return 'Amount is too large';
+      return null;
+    }
+
+    if (info.decimals === 0 && s.includes('.')) {
+      return `${info.code} has no decimals`;
+    }
+
+    if (info.decimals > 0) {
+      if (s === '.') return null;
+      const dotIdx = s.indexOf('.');
+      if (dotIdx !== -1 && s.indexOf('.', dotIdx + 1) === -1) {
+        const frac = s.slice(dotIdx + 1);
+        if (frac.length > info.decimals && /^\d+$/.test(frac)) {
+          return `Max ${info.decimals} decimal places`;
+        }
+      }
+    }
+
+    return 'Enter a valid amount';
+  }
+
   interface Props {
     expense: Expense;
     group: Group;
@@ -25,7 +70,10 @@
     settlements: Settlement[];
     saving?: boolean;
     onClose: () => void;
-    onUpdateExpense: (expenseId: string, patch: UpdateExpensePayload) => void | Promise<void>;
+    onUpdateExpense: (
+      expenseId: string,
+      patch: UpdateExpensePayload,
+    ) => boolean | void | Promise<boolean | void>;
     onDeleteExpense: (expense: Expense) => void | Promise<void>;
     onSettleSplit: (expense: Expense, memberId: string) => void;
     onVoidSettlement: (settlement: Settlement) => void | Promise<void>;
@@ -45,18 +93,17 @@
     onVoidSettlement,
   }: Props = $props();
 
-  let title = $state('');
-  let paidCurrency = $state('USD');
-  let paidAmountInput = $state('');
-  let manualFxEnabled = $state(false);
-  let settleCurrency = $state('USD');
-  let settleAmountInput = $state('');
-  let expenseDate = $state('');
-  let paidByMemberId = $state('');
-  let splitResetNonce = $state(0);
   let voidingSettlementId = $state<string | null>(null);
 
-  let splitDraft = $state<SplitDraft>({
+  // Mobile-only (< 768px) edit mode state
+  let mobileEditing = $state(false);
+  let editTitle = $state('');
+  let editDate = $state('');
+  let editCurrency = $state('USD');
+  let editAmountInput = $state('');
+  let editPaidByMemberId = $state('');
+  let splitResetNonce = $state(0);
+  let editSplitDraft = $state<SplitDraft>({
     split_type: 'equal',
     split_scope: 'all_group',
     splits: [],
@@ -64,32 +111,41 @@
     selectedMemberIds: [],
   });
 
-  let lastExpenseSig = '';
+  onMount(() => {
+    const handleResize = () => {
+      if (window.innerWidth >= 768 && mobileEditing) {
+        mobileEditing = false;
+      }
+    };
+    window.addEventListener('resize', handleResize, { passive: true });
+    return () => window.removeEventListener('resize', handleResize);
+  });
 
-  function hydrateFromExpense(exp: Expense): void {
-    title = exp.title;
-    paidCurrency = exp.paid_currency;
-    paidAmountInput = minorToInputString(exp.paid_amount_minor, exp.paid_currency);
-    const hasFx =
-      exp.paid_currency !== exp.settle_currency ||
-      exp.paid_amount_minor !== exp.settle_amount_minor;
-    manualFxEnabled = hasFx;
-    settleCurrency = exp.settle_currency;
-    settleAmountInput = hasFx
-      ? minorToInputString(exp.settle_amount_minor, exp.settle_currency)
-      : '';
-    expenseDate = exp.expense_date ? exp.expense_date.slice(0, 10) : '';
-    paidByMemberId = exp.paid_by_member_id;
+  let lastExpenseId = '';
+  $effect(() => {
+    if (expense.id !== lastExpenseId) {
+      lastExpenseId = expense.id;
+      mobileEditing = false;
+    }
+  });
+
+  function hydrateMobileForm(exp: Expense): void {
+    editTitle = exp.title;
+    editDate = exp.expense_date ? exp.expense_date.slice(0, 10) : '';
+    editCurrency = exp.settle_currency;
+    editAmountInput = minorToInputString(exp.settle_amount_minor, exp.settle_currency);
+    editPaidByMemberId = exp.paid_by_member_id;
     splitResetNonce += 1;
   }
 
-  $effect(() => {
-    const sig = `${expense.id}:${expense.updated_at}:${expense.paid_amount_minor}:${expense.settle_amount_minor}:${expense.paid_by_member_id}:${expense.split_type}:${expense.split_scope}:${expense.splits.map((s) => `${s.member_id}=${s.share_minor}/${s.settled_minor}`).join(',')}`;
-    if (sig !== lastExpenseSig) {
-      lastExpenseSig = sig;
-      hydrateFromExpense(expense);
+  function toggleMobileEdit(): void {
+    if (mobileEditing) {
+      mobileEditing = false;
+    } else {
+      hydrateMobileForm(expense);
+      mobileEditing = true;
     }
-  });
+  }
 
   let memberMap = $derived.by(() => {
     const map = new Map<string, GroupMember>();
@@ -102,10 +158,10 @@
       group.available_currencies && group.available_currencies.length > 0
         ? [...group.available_currencies]
         : [group.default_currency];
-    // Preserve historical currencies on this expense so editing never drops them
-    if (expense.paid_currency) raw.push(expense.paid_currency);
     if (expense.settle_currency) raw.push(expense.settle_currency);
-    const unique = Array.from(new Set(raw.map((c) => c.trim().toUpperCase()).filter(Boolean)));
+    const unique = Array.from(
+      new Set(raw.map((c) => c.trim().toUpperCase()).filter(Boolean)),
+    );
     return unique.length > 0 ? unique : ['USD'];
   });
 
@@ -129,6 +185,134 @@
     })),
   );
 
+  function memberDisplayName(memberId: string, fallback?: string): string {
+    const m = memberMap.get(memberId);
+    const base = m?.display_name ?? fallback ?? 'Member';
+    return memberId === currentMemberId ? `${base} (you)` : base;
+  }
+
+  function memberShortName(memberId: string, fallback?: string): string {
+    if (memberId === currentMemberId) return 'You';
+    return memberMap.get(memberId)?.display_name ?? fallback ?? 'Member';
+  }
+
+  function formatExpenseDate(dateStr: string): string {
+    if (!dateStr) return '—';
+    const parts = dateStr.slice(0, 10).split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return dateStr;
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    return d.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }
+
+  function formatTimestamp(iso: string): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+    return d.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    });
+  }
+
+  function formatBps(bps: number): string {
+    const val = bps / 100;
+    if (Number.isInteger(val)) return `${val}%`;
+    return `${val.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}%`;
+  }
+
+  let isAllGroupBackfill = $derived(
+    expense.split_type === 'equal' && expense.split_scope === 'all_group',
+  );
+
+  let splitBadgeText = $derived.by(() => {
+    const count = expense.splits?.length ?? 0;
+    if (expense.split_type === 'equal') return `Equal · ${count}`;
+    if (expense.split_type === 'exact') return `Exact · ${count}`;
+    return `% · ${count}`;
+  });
+
+  let hasFxDiff = $derived(expense.paid_currency !== expense.settle_currency);
+
+  let hasFxBreakdown = $derived(
+    hasFxDiff || expense.paid_amount_minor !== expense.settle_amount_minor,
+  );
+
+  let fxRateDisplay = $derived.by(() => {
+    if (!hasFxBreakdown || !hasFxDiff) {
+      return null;
+    }
+    let rate: number | null = null;
+    if (expense.fx_rate_micros && expense.fx_rate_micros > 0) {
+      rate = expense.fx_rate_micros / 1_000_000;
+    } else if (expense.paid_amount_minor > 0 && expense.settle_amount_minor > 0) {
+      const paidFactor = Math.pow(10, getCurrencyInfo(expense.paid_currency).decimals);
+      const settleFactor = Math.pow(10, getCurrencyInfo(expense.settle_currency).decimals);
+      const paidMajor = expense.paid_amount_minor / paidFactor;
+      const settleMajor = expense.settle_amount_minor / settleFactor;
+      if (paidMajor > 0) rate = settleMajor / paidMajor;
+    }
+    if (rate === null || !Number.isFinite(rate)) return null;
+    const formatted =
+      rate >= 100
+        ? rate.toFixed(2)
+        : rate >= 1
+          ? rate.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
+          : rate.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    return `1 ${expense.paid_currency} = ${formatted} ${expense.settle_currency}`;
+  });
+
+  let participantRows = $derived.by(() =>
+    (expense.splits ?? []).map((sp) => {
+      const isPayer = sp.member_id === expense.paid_by_member_id;
+      const remaining = Math.max(0, sp.share_minor - sp.settled_minor);
+      const isSettled = !isPayer && sp.share_minor > 0 && remaining === 0;
+      const pctLabel =
+        expense.split_type === 'percentage' && sp.input_value_minor != null
+          ? formatBps(sp.input_value_minor)
+          : null;
+      return {
+        sp,
+        isPayer,
+        remaining,
+        isSettled,
+        pctLabel,
+        displayName: memberDisplayName(sp.member_id, sp.member_name),
+      };
+    }),
+  );
+
+  let settlementSummary = $derived.by(() => {
+    const debtors = participantRows.filter((r) => !r.isPayer && r.sp.share_minor > 0);
+    if (debtors.length === 0) return null;
+    const settled = debtors.filter((r) => r.isSettled).length;
+    return { total: debtors.length, settled, allSettled: settled === debtors.length };
+  });
+
+  let linkedSettlements = $derived.by(() =>
+    settlements
+      .map((s) => {
+        const matching = (s.allocations ?? []).filter((a) => a.expense_id === expense.id);
+        if (matching.length === 0) return null;
+        const allocatedMinor = matching.reduce((acc, a) => acc + a.amount_minor, 0);
+        return {
+          settlement: s,
+          allocatedMinor,
+          isVoided: Boolean(s.voided_at),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null),
+  );
+
+  let hasActiveSettlements = $derived(
+    (expense.splits ?? []).some((s) => s.settled_minor > 0) ||
+      linkedSettlements.some((item) => !item.isVoided),
+  );
+
+  // Mobile edit form derived helpers
   let initialSplitsForEditor = $derived<ExpenseSplitInput[]>(
     (expense.splits ?? []).map((s) => ({
       member_id: s.member_id,
@@ -137,126 +321,85 @@
     })),
   );
 
-  let parsedPaidMinor = $derived(parseToMinor(paidAmountInput, paidCurrency) ?? 0);
-  let parsedSettleMinor = $derived(
-    manualFxEnabled
-      ? (parseToMinor(settleAmountInput, settleCurrency) ?? 0)
-      : parsedPaidMinor,
-  );
-  let effectiveSettleCurrency = $derived(
-    manualFxEnabled ? settleCurrency : paidCurrency,
-  );
-  let effectiveSettleMinor = $derived(
-    manualFxEnabled ? parsedSettleMinor : parsedPaidMinor,
-  );
-
-  function splitsSignature(
-    list: Array<{ member_id: string; share_minor?: number; input_value_minor?: number | null }>,
-  ): string {
-    return [...list]
-      .sort((a, b) => (a.member_id < b.member_id ? -1 : a.member_id > b.member_id ? 1 : 0))
-      .map((s) => `${s.member_id}:${s.share_minor ?? ''}:${s.input_value_minor ?? ''}`)
-      .join('|');
-  }
-
-  let isDirty = $derived.by(() => {
-    if (title.trim() !== expense.title) return true;
-    if (paidCurrency !== expense.paid_currency) return true;
-    if (parsedPaidMinor !== expense.paid_amount_minor) return true;
-    if (effectiveSettleCurrency !== expense.settle_currency) return true;
-    if (effectiveSettleMinor !== expense.settle_amount_minor) return true;
-    if (expenseDate !== (expense.expense_date?.slice(0, 10) ?? '')) return true;
-    if (paidByMemberId !== expense.paid_by_member_id) return true;
-    if (splitDraft.split_type !== expense.split_type) return true;
-    if (splitDraft.split_scope !== expense.split_scope) return true;
-    if (splitsSignature(splitDraft.splits) !== splitsSignature(expense.splits ?? [])) {
-      return true;
+  let settledByMember = $derived.by<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const s of expense.splits ?? []) {
+      if (s.settled_minor > 0) map[s.member_id] = s.settled_minor;
     }
-    return false;
+    return map;
   });
 
-  let canSave = $derived(
+  let editCurrencyInfo = $derived(getCurrencyInfo(editCurrency));
+  let parsedEditMinor = $derived(parseToMinor(editAmountInput, editCurrency) ?? 0);
+  let editAmountError = $derived(getAmountValidationError(editAmountInput, editCurrency));
+
+  let canSaveMobileEdit = $derived(
     !saving &&
-      isDirty &&
-      title.trim().length > 0 &&
-      parsedPaidMinor > 0 &&
-      effectiveSettleMinor > 0 &&
-      Boolean(paidByMemberId) &&
-      splitDraft.isValid &&
-      splitDraft.splits.length > 0,
+      editTitle.trim().length > 0 &&
+      DATE_RE.test(editDate.trim()) &&
+      !editAmountError &&
+      parsedEditMinor > 0 &&
+      parsedEditMinor <= MAX_AMOUNT_MINOR &&
+      Boolean(editPaidByMemberId) &&
+      editSplitDraft.isValid &&
+      editSplitDraft.splits.length > 0,
   );
 
-  function computeFxRateMicros(): number | null {
-    if (!manualFxEnabled || parsedPaidMinor <= 0 || effectiveSettleMinor <= 0) return null;
-    if (paidCurrency === effectiveSettleCurrency) return null;
+  function computeFxRateMicros(
+    paidMinor: number,
+    paidCurrency: string,
+    settleMinor: number,
+    settleCurrency: string,
+  ): number | null {
+    if (paidMinor <= 0 || settleMinor <= 0 || paidCurrency === settleCurrency) {
+      return null;
+    }
     const paidFactor = Math.pow(10, getCurrencyInfo(paidCurrency).decimals);
-    const settleFactor = Math.pow(10, getCurrencyInfo(effectiveSettleCurrency).decimals);
-    const paidMajor = parsedPaidMinor / paidFactor;
-    const settleMajor = effectiveSettleMinor / settleFactor;
+    const settleFactor = Math.pow(10, getCurrencyInfo(settleCurrency).decimals);
+    const paidMajor = paidMinor / paidFactor;
+    const settleMajor = settleMinor / settleFactor;
     if (paidMajor <= 0) return null;
-    return Math.round((settleMajor / paidMajor) * 1_000_000);
+    const micros = Math.round((settleMajor / paidMajor) * 1_000_000);
+    return micros > 0 ? micros : null;
   }
 
-  async function handleSave(): Promise<void> {
-    if (!canSave) return;
+  async function handleSaveMobileEdit(): Promise<void> {
+    if (!canSaveMobileEdit) return;
     const patch: UpdateExpensePayload = {
-      title: title.trim(),
-      paid_currency: paidCurrency,
-      paid_amount_minor: parsedPaidMinor,
-      settle_currency: effectiveSettleCurrency,
-      settle_amount_minor: effectiveSettleMinor,
-      fx_source:
-        manualFxEnabled && paidCurrency !== effectiveSettleCurrency ? 'manual' : null,
-      fx_rate_micros: computeFxRateMicros(),
-      paid_by_member_id: paidByMemberId,
-      split_type: splitDraft.split_type,
-      split_scope: splitDraft.split_scope,
-      expense_date: expenseDate || undefined,
-      splits: splitDraft.splits,
+      title: editTitle.trim(),
+      expense_date: editDate.trim(),
+      paid_by_member_id: editPaidByMemberId,
+      split_type: editSplitDraft.split_type,
+      split_scope: editSplitDraft.split_scope,
+      splits: editSplitDraft.splits,
     };
-    await onUpdateExpense(expense.id, patch);
-  }
 
-  function handleDiscard(): void {
-    hydrateFromExpense(expense);
-  }
-
-  function toggleManualFx(): void {
-    if (manualFxEnabled) {
-      manualFxEnabled = false;
-      settleCurrency = paidCurrency;
-      settleAmountInput = '';
-    } else {
-      manualFxEnabled = true;
-      settleCurrency =
-        paidCurrency !== group.default_currency
-          ? group.default_currency
-          : (currencyCodes.find((c) => c !== paidCurrency) ?? paidCurrency);
-      settleAmountInput = '';
-    }
-  }
-
-  function findMatchingSettlement(memberId: string): Settlement | null {
-    for (const s of settlements) {
-      if (s.voided_at) continue;
-      if (
-        s.allocations?.some(
-          (a) => a.expense_id === expense.id && a.member_id === memberId,
-        )
-      ) {
-        return s;
+    if (hasFxDiff) {
+      patch.settle_amount_minor = parsedEditMinor;
+      patch.fx_source = 'manual';
+      const fxMicros = computeFxRateMicros(
+        expense.paid_amount_minor,
+        expense.paid_currency,
+        parsedEditMinor,
+        expense.settle_currency,
+      );
+      if (fxMicros !== null) {
+        patch.fx_rate_micros = fxMicros;
       }
+    } else {
+      patch.paid_currency = editCurrency;
+      patch.settle_currency = editCurrency;
+      patch.paid_amount_minor = parsedEditMinor;
+      patch.settle_amount_minor = parsedEditMinor;
     }
-    return null;
+
+    const res = await onUpdateExpense(expense.id, patch);
+    if (res !== false) {
+      mobileEditing = false;
+    }
   }
 
-  function memberDisplayName(memberId: string, fallback?: string): string {
-    const m = memberMap.get(memberId);
-    const base = m?.display_name ?? fallback ?? 'Member';
-    return memberId === currentMemberId ? `${base} (you)` : base;
-  }
-
-  async function handleUndoSplitSettlement(s: Settlement): Promise<void> {
+  async function handleVoidSettlement(s: Settlement): Promise<void> {
     if (voidingSettlementId) return;
     voidingSettlementId = s.id;
     try {
@@ -265,26 +408,6 @@
       voidingSettlementId = null;
     }
   }
-
-  let paidSymbol = $derived(getCurrencyInfo(paidCurrency).symbol.trim());
-  let settleSymbol = $derived(getCurrencyInfo(settleCurrency).symbol.trim());
-
-  let participantRows = $derived.by(() =>
-    (expense.splits ?? []).map((sp) => {
-      const isPayer = sp.member_id === expense.paid_by_member_id;
-      const remaining = Math.max(0, sp.share_minor - sp.settled_minor);
-      const isSettled = !isPayer && sp.share_minor > 0 && remaining === 0;
-      const matchingSettlement = isSettled ? findMatchingSettlement(sp.member_id) : null;
-      return {
-        sp,
-        isPayer,
-        remaining,
-        isSettled,
-        matchingSettlement,
-        displayName: memberDisplayName(sp.member_id, sp.member_name),
-      };
-    }),
-  );
 </script>
 
 <div class="ei-root">
@@ -294,256 +417,406 @@
       <Icon name="chevron-left" size={14} strokeWidth={2} />
       <span>Balances</span>
     </button>
-    <kbd title="Press Esc to return to Balances">Esc</kbd>
+
+    <div class="ei-header-right">
+      <button
+        type="button"
+        class="ei-mobile-edit-btn {mobileEditing ? 'active' : ''}"
+        onclick={toggleMobileEdit}
+      >
+        {#if mobileEditing}
+          <span>Cancel</span>
+        {:else}
+          <Icon name="edit" size={12} />
+          <span>Edit</span>
+        {/if}
+      </button>
+      <kbd class="ei-desktop-only" title="Press Esc to return to Balances">Esc</kbd>
+    </div>
   </header>
 
   <!-- Scrollable Inspector Body -->
   <div class="ei-scroll">
-    <!-- Title -->
-    <div class="ei-field">
-      <label class="ei-label" for="ei-title">Title</label>
-      <input
-        id="ei-title"
-        bind:value={title}
-        type="text"
-        class="input ei-title-input"
-        placeholder="Expense title"
-        autocomplete="off"
-      />
-    </div>
-
-    <!-- Amount + Currency -->
-    <div class="ei-row-2">
-      <div class="ei-field flex-1">
-        <label class="ei-label" for="ei-amount">Amount</label>
-        <div class="ei-money-box">
-          <span class="ei-sym">{paidSymbol}</span>
+    {#if mobileEditing}
+      <!-- Mobile-Only Edit Form (< 768px) -->
+      <section class="ei-mobile-form" aria-label="Edit expense">
+        <div class="ei-field">
+          <label class="ei-label" for="ei-m-title">Title</label>
           <input
-            id="ei-amount"
-            bind:value={paidAmountInput}
+            id="ei-m-title"
+            bind:value={editTitle}
             type="text"
-            inputmode="decimal"
-            class="ei-money-input mono-num"
-            placeholder="0.00"
+            maxlength={200}
+            class="input ei-title-input"
+            placeholder="Expense title"
+            autocomplete="off"
           />
         </div>
-      </div>
 
-      <div class="ei-field">
-        <span class="ei-label">Currency</span>
-        <PopoverSelect
-          options={currencyOptions}
-          value={paidCurrency}
-          onSelect={(val) => {
-            paidCurrency = val;
-            if (!manualFxEnabled) settleCurrency = val;
-          }}
-          searchable={currencyOptions.length > 6}
-          ariaLabel="Paid currency"
-          minWidth={142}
-        />
-      </div>
-    </div>
-
-    <!-- Optional Manual FX Conversion -->
-    <div class="ei-fx-section">
-      {#if !manualFxEnabled}
-        {#if currencyCodes.length > 1 || paidCurrency !== group.default_currency}
-          <button type="button" class="ei-fx-toggle" onclick={toggleManualFx}>
-            <Icon name="arrow-left-right" size={12} />
-            <span>
-              {paidCurrency !== group.default_currency
-                ? `Settle in ${group.default_currency}?`
-                : 'Add manual FX conversion'}
-            </span>
-          </button>
-        {/if}
-      {:else}
-        <div class="ei-fx-card">
-          <div class="ei-fx-card-head">
-            <span class="ei-fx-card-title">
-              <Icon name="arrow-left-right" size={12} />
-              Manual FX settlement
-            </span>
-            <button type="button" class="ei-fx-remove" onclick={toggleManualFx}>
-              Reset
-            </button>
-          </div>
-          <div class="ei-row-2">
-            <div class="ei-field flex-1">
-              <label class="ei-label" for="ei-settle-amt">Settled amount</label>
-              <div class="ei-money-box">
-                <span class="ei-sym">{settleSymbol}</span>
-                <input
-                  id="ei-settle-amt"
-                  bind:value={settleAmountInput}
-                  type="text"
-                  inputmode="decimal"
-                  class="ei-money-input mono-num"
-                  placeholder="0.00"
-                />
-              </div>
-            </div>
-
-            <div class="ei-field">
-              <span class="ei-label">Settle in</span>
-              <PopoverSelect
-                options={currencyOptions}
-                value={settleCurrency}
-                onSelect={(val) => {
-                  settleCurrency = val;
-                }}
-                ariaLabel="Settle currency"
-                minWidth={136}
+        <div class="ei-row-2">
+          <div class="ei-field flex-1">
+            <label class="ei-label" for="ei-m-amount">
+              {hasFxDiff ? `Settled amount (${expense.settle_currency})` : 'Amount'}
+            </label>
+            <div class="ei-money-box {editAmountError ? 'has-error' : ''}">
+              <span class="ei-sym">{editCurrencyInfo.symbol.trim()}</span>
+              <input
+                id="ei-m-amount"
+                bind:value={editAmountInput}
+                type="text"
+                inputmode={editCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
+                class="ei-money-input mono-num {editAmountError ? 'is-invalid' : ''}"
+                placeholder={editCurrencyInfo.decimals === 0 ? '0' : '0.00'}
+                aria-invalid={editAmountError ? 'true' : undefined}
+                aria-describedby={editAmountError ? mobileAmountErrorId : undefined}
               />
             </div>
+            {#if editAmountError}
+              <p id={mobileAmountErrorId} class="ei-form-err" role="alert">
+                <Icon name="alert-circle" size={11} />
+                <span>{editAmountError}</span>
+              </p>
+            {/if}
+          </div>
+
+          {#if !hasFxDiff}
+            <div class="ei-field">
+              <span class="ei-label">Currency</span>
+              <span
+                title={hasActiveSettlements
+                  ? 'Cannot change currency — expense has active settlements'
+                  : undefined}
+              >
+                <PopoverSelect
+                  options={currencyOptions}
+                  value={editCurrency}
+                  disabled={hasActiveSettlements}
+                  searchable={currencyOptions.length > 6}
+                  ariaLabel="Expense currency"
+                  minWidth={136}
+                  onSelect={(val) => {
+                    editCurrency = val;
+                  }}
+                />
+              </span>
+            </div>
+          {/if}
+        </div>
+
+        {#if hasFxDiff}
+          <p class="ei-form-hint mono-num">
+            Originally paid {formatMinor(expense.paid_amount_minor, expense.paid_currency, { showCode: true })}.
+          </p>
+        {/if}
+
+        <div class="ei-row-2">
+          <div class="ei-field flex-1">
+            <label class="ei-label" for="ei-m-date">Date</label>
+            <input
+              id="ei-m-date"
+              bind:value={editDate}
+              type="date"
+              class="input ei-date-input"
+            />
+          </div>
+
+          <div class="ei-field flex-1">
+            <span class="ei-label">Paid by</span>
+            <span
+              title={hasActiveSettlements
+                ? 'Cannot change payer — expense has active settlements'
+                : undefined}
+            >
+              <PopoverSelect
+                options={memberOptions}
+                value={editPaidByMemberId}
+                disabled={hasActiveSettlements}
+                searchable={members.length > 6}
+                ariaLabel="Paid by member"
+                minWidth={154}
+                onSelect={(val) => {
+                  editPaidByMemberId = val;
+                }}
+              />
+            </span>
           </div>
         </div>
-      {/if}
-    </div>
 
-    <!-- Date + Paid By -->
-    <div class="ei-row-2">
-      <div class="ei-field flex-1">
-        <label class="ei-label" for="ei-date">Date</label>
-        <input
-          id="ei-date"
-          bind:value={expenseDate}
-          type="date"
-          class="input ei-date-input"
-        />
-      </div>
+        {#if hasActiveSettlements}
+          <p class="ei-form-hint">
+            Payer and currency are locked while settlements are active.
+          </p>
+        {/if}
 
-      <div class="ei-field flex-1">
-        <span class="ei-label">Paid by</span>
-        <PopoverSelect
-          options={memberOptions}
-          value={paidByMemberId}
-          onSelect={(val) => {
-            paidByMemberId = val;
-          }}
-          searchable={members.length > 6}
-          ariaLabel="Paid by member"
-          minWidth={154}
-        />
-      </div>
-    </div>
+        <div class="ei-field">
+          <span class="ei-label">Split</span>
+          <SplitPopover
+            {members}
+            totalMinor={parsedEditMinor}
+            currency={editCurrency}
+            splitType={expense.split_type}
+            splitScope={expense.split_scope}
+            initialSplits={initialSplitsForEditor}
+            resetKey={`${expense.id}-${splitResetNonce}`}
+            mode="inline"
+            {settledByMember}
+            onChange={(draft) => {
+              editSplitDraft = draft;
+            }}
+          />
+        </div>
 
-    <!-- Embedded Split Editor -->
-    <div class="ei-field">
-      <span class="ei-label">Split</span>
-      <SplitPopover
-        {members}
-        totalMinor={effectiveSettleMinor}
-        currency={effectiveSettleCurrency}
-        splitType={expense.split_type}
-        splitScope={expense.split_scope}
-        initialSplits={initialSplitsForEditor}
-        resetKey={`${expense.id}-${splitResetNonce}`}
-        mode="inline"
-        onChange={(draft) => {
-          splitDraft = draft;
-        }}
-      />
-    </div>
+        <div class="ei-mobile-save-bar">
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={saving}
+            onclick={() => (mobileEditing = false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-primary flex-1"
+            disabled={!canSaveMobileEdit}
+            onclick={() => void handleSaveMobileEdit()}
+          >
+            {saving ? 'Saving...' : 'Save changes'}
+          </button>
+        </div>
+      </section>
+    {:else}
+      <!-- Compact Read-Only Summary -->
+      <section class="ei-summary" aria-label="Expense summary">
+        <div class="ei-summary-top">
+          <h2 class="ei-title">{expense.title}</h2>
+          <div class="ei-hero-row">
+            <span class="ei-hero-amount mono-num">
+              {formatMinor(expense.settle_amount_minor, expense.settle_currency)}
+            </span>
+            <span class="ei-currency-tag mono-num">{expense.settle_currency}</span>
+          </div>
+        </div>
 
-    <!-- Save Changes Bar (Visible When Dirty) -->
-    {#if isDirty}
-      <div class="ei-save-bar">
-        <button
-          type="button"
-          class="btn btn-sm"
-          disabled={saving}
-          onclick={handleDiscard}
-        >
-          Discard
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm btn-primary flex-1"
-          disabled={!canSave}
-          onclick={() => void handleSave()}
-        >
-          {saving ? 'Saving...' : 'Save changes'}
-        </button>
-      </div>
-    {/if}
+        <dl class="ei-meta-grid">
+          <div class="ei-meta-item">
+            <dt class="ei-meta-label">Date</dt>
+            <dd class="ei-meta-value">{formatExpenseDate(expense.expense_date)}</dd>
+          </div>
+          <div class="ei-meta-item">
+            <dt class="ei-meta-label">Paid by</dt>
+            <dd class="ei-meta-value">{memberDisplayName(expense.paid_by_member_id)}</dd>
+          </div>
+          <div class="ei-meta-item">
+            <dt class="ei-meta-label">Split</dt>
+            <dd class="ei-meta-value ei-meta-split">
+              <span class="ei-split-badge">{splitBadgeText}</span>
+              {#if isAllGroupBackfill}
+                <span
+                  class="ei-backfill-dot"
+                  role="img"
+                  title="All-group equal split — includes future members with backfill enabled"
+                  aria-label="All-group equal split"
+                ></span>
+              {/if}
+            </dd>
+          </div>
+        </dl>
 
-    <!-- Per-Participant Settlement Status -->
-    <section class="ei-settlements-section">
-      <div class="ei-section-head">
-        <span class="ei-section-title">Participant settlements</span>
-        <span class="ei-section-sub mono-num">{expense.settle_currency}</span>
-      </div>
+        {#if isAllGroupBackfill}
+          <p class="ei-backfill-note">
+            <span class="ei-backfill-dot" aria-hidden="true"></span>
+            <span>All-group equal split — includes future members with backfill enabled.</span>
+          </p>
+        {/if}
 
-      <div class="ei-part-list">
-        {#each participantRows as row (row.sp.member_id)}
-          <div class="ei-part-row">
-            <div class="ei-part-left">
-              <span class="ei-part-name" title={row.displayName}>
-                {row.displayName}
+        <p class="ei-inline-tip">
+          Edit title, date, payer, split, or amount inline in the table (<kbd>E</kbd>
+          <kbd>D</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>A</kbd>).
+        </p>
+      </section>
+
+      <!-- FX Breakdown (only when paid currency differs from settle currency) -->
+      {#if hasFxBreakdown}
+        <section class="ei-section" aria-label="FX breakdown">
+          <div class="ei-section-head">
+            <span class="ei-section-title">FX breakdown</span>
+            {#if expense.fx_source}
+              <span class="ei-fx-source-pill">
+                {expense.fx_source === 'auto' ? 'Auto FX' : 'Manual FX'}
               </span>
-              <span class="ei-part-share mono-num">
-                {formatMinor(row.sp.share_minor, expense.settle_currency)}
-                {#if !row.isPayer && row.sp.settled_minor > 0 && row.remaining > 0}
-                  <span class="ei-part-partial">
-                    · {formatMinor(row.sp.settled_minor, expense.settle_currency)} paid
-                  </span>
-                {/if}
+            {/if}
+          </div>
+
+          <div class="ei-fx-card">
+            <div class="ei-fx-row">
+              <span class="ei-fx-label">Paid</span>
+              <span class="ei-fx-val mono-num">
+                {formatMinor(expense.paid_amount_minor, expense.paid_currency, { showCode: true })}
               </span>
             </div>
+            <div class="ei-fx-row">
+              <span class="ei-fx-label">Settled in</span>
+              <span class="ei-fx-val mono-num">
+                {formatMinor(expense.settle_amount_minor, expense.settle_currency, { showCode: true })}
+              </span>
+            </div>
+            {#if fxRateDisplay}
+              <div class="ei-fx-row ei-fx-rate-row">
+                <span class="ei-fx-label">Rate</span>
+                <span class="ei-fx-rate mono-num">{fxRateDisplay}</span>
+              </div>
+            {/if}
+          </div>
+        </section>
+      {/if}
 
-            <div class="ei-part-right">
-              {#if row.isPayer}
-                <span class="ei-badge payer">Payer</span>
-              {:else if row.isSettled}
-                <span class="ei-badge settled">Settled ✓</span>
-                {#if row.matchingSettlement}
+      <!-- Per-Member Split Breakdown & Settle Actions -->
+      <section class="ei-section" aria-label="Split breakdown">
+        <div class="ei-section-head">
+          <span class="ei-section-title">Split breakdown</span>
+          {#if settlementSummary}
+            <span
+              class="ei-section-sub mono-num {settlementSummary.allSettled ? 'text-pos' : ''}"
+            >
+              {#if settlementSummary.allSettled}
+                All settled
+              {:else}
+                {settlementSummary.settled}/{settlementSummary.total} settled
+              {/if}
+            </span>
+          {:else}
+            <span class="ei-section-sub mono-num">{expense.settle_currency}</span>
+          {/if}
+        </div>
+
+        <div class="ei-part-list">
+          {#each participantRows as row (row.sp.member_id)}
+            <div class="ei-part-row">
+              <div class="ei-part-left">
+                <span class="ei-part-name" title={row.displayName}>
+                  {row.displayName}
+                </span>
+                <span class="ei-part-share mono-num">
+                  {formatMinor(row.sp.share_minor, expense.settle_currency)}
+                  {#if row.pctLabel}
+                    <span class="ei-part-pct">({row.pctLabel})</span>
+                  {/if}
+                  {#if !row.isPayer && row.sp.settled_minor > 0 && row.remaining > 0}
+                    <span class="ei-part-partial">
+                      · {formatMinor(row.sp.settled_minor, expense.settle_currency)} paid, {formatMinor(row.remaining, expense.settle_currency)} left
+                    </span>
+                  {/if}
+                </span>
+              </div>
+
+              <div class="ei-part-right">
+                {#if row.isPayer}
+                  <span class="ei-badge payer">Paid by</span>
+                {:else if row.isSettled}
+                  <span class="ei-badge settled">Settled ✓</span>
+                {:else if row.remaining > 0}
                   <button
                     type="button"
-                    class="ei-undo-btn"
-                    disabled={voidingSettlementId === row.matchingSettlement.id}
-                    title="Undo this settlement"
-                    onclick={() => {
-                      if (row.matchingSettlement) {
-                        void handleUndoSplitSettlement(row.matchingSettlement);
-                      }
-                    }}
+                    class="ei-settle-btn"
+                    onclick={() => onSettleSplit(expense, row.sp.member_id)}
                   >
-                    {voidingSettlementId === row.matchingSettlement.id ? '...' : 'Undo'}
+                    Settle
                   </button>
+                {:else}
+                  <span class="ei-badge muted mono-num">
+                    {formatMinor(0, expense.settle_currency)}
+                  </span>
                 {/if}
-              {:else if row.remaining > 0}
-                <button
-                  type="button"
-                  class="ei-settle-share-btn"
-                  onclick={() => onSettleSplit(expense, row.sp.member_id)}
-                >
-                  Settle share
-                </button>
-              {:else}
-                <span class="ei-badge muted">$0</span>
-              {/if}
+              </div>
             </div>
+          {/each}
+        </div>
+      </section>
+
+      <!-- Linked Settlement History -->
+      {#if linkedSettlements.length > 0}
+        <section class="ei-section" aria-label="Linked settlements">
+          <div class="ei-section-head">
+            <span class="ei-section-title">Linked settlements</span>
+            <span class="ei-section-sub mono-num">{linkedSettlements.length}</span>
           </div>
-        {/each}
-      </div>
-    </section>
+
+          <div class="ei-history-list">
+            {#each linkedSettlements as item (item.settlement.id)}
+              <div class="ei-history-row {item.isVoided ? 'voided' : ''}">
+                <div class="ei-history-main">
+                  <div class="ei-history-parties">
+                    <span>{memberShortName(item.settlement.from_member_id)}</span>
+                    <Icon name="arrow-right" size={11} class="ei-arrow-ic" />
+                    <span>{memberShortName(item.settlement.to_member_id)}</span>
+                  </div>
+                  <div class="ei-history-meta">
+                    <span class="ei-history-amt mono-num">
+                      {formatMinor(item.allocatedMinor, item.settlement.currency)}
+                    </span>
+                    {#if item.settlement.payment_method}
+                      <span class="ei-meta-sep" aria-hidden="true">·</span>
+                      <span>{getPaymentMethodLabel(item.settlement.payment_method)}</span>
+                    {/if}
+                    <span class="ei-meta-sep" aria-hidden="true">·</span>
+                    <span>{formatTimestamp(item.settlement.created_at)}</span>
+                  </div>
+                  {#if item.settlement.note}
+                    <p class="ei-history-note">{item.settlement.note}</p>
+                  {/if}
+                </div>
+
+                <div class="ei-history-action">
+                  {#if item.isVoided}
+                    <span class="ei-badge muted">Voided</span>
+                  {:else}
+                    <button
+                      type="button"
+                      class="ei-void-btn"
+                      disabled={voidingSettlementId === item.settlement.id}
+                      title="Void this settlement"
+                      onclick={() => void handleVoidSettlement(item.settlement)}
+                    >
+                      {voidingSettlementId === item.settlement.id ? '...' : 'Void'}
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
+    {/if}
   </div>
 
-  <!-- Footer -->
-  <footer class="ei-footer">
-    <button
-      type="button"
-      class="ei-delete-btn"
-      disabled={saving}
-      onclick={() => void onDeleteExpense(expense)}
-    >
-      <Icon name="trash" size={13} />
-      <span>Delete expense</span>
-      <kbd>⌫</kbd>
-    </button>
-  </footer>
+  <!-- Footer Danger Action -->
+  {#if !mobileEditing}
+    <footer class="ei-footer">
+      {#if hasActiveSettlements}
+        <p id="ei-delete-guard" class="ei-delete-guard">
+          <Icon name="lock" size={11} />
+          <span>Void active settlements above before deleting this expense.</span>
+        </p>
+      {/if}
+      <button
+        type="button"
+        class="ei-delete-btn"
+        disabled={saving || hasActiveSettlements}
+        title={hasActiveSettlements
+          ? 'Cannot delete an expense with active settlements — void settlements first'
+          : 'Delete expense'}
+        aria-describedby={hasActiveSettlements ? 'ei-delete-guard' : undefined}
+        onclick={() => void onDeleteExpense(expense)}
+      >
+        <Icon name="trash" size={13} />
+        <span>Delete expense</span>
+        {#if !hasActiveSettlements}
+          <kbd class="ei-desktop-only">⌫</kbd>
+        {/if}
+      </button>
+    </footer>
+  {/if}
 </div>
 
 <style>
@@ -567,6 +840,12 @@
     flex-shrink: 0;
   }
 
+  .ei-header-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .ei-back-btn {
     display: inline-flex;
     align-items: center;
@@ -585,11 +864,38 @@
     color: var(--ink-primary);
   }
 
+  /* Mobile-only Edit button (hidden on desktop >= 768px) */
+  .ei-mobile-edit-btn {
+    display: none;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .ei-mobile-edit-btn.active {
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+  }
+
   .ei-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 14px;
+    padding: 16px 14px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* Mobile Edit Form */
+  .ei-mobile-form {
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -639,6 +945,29 @@
     box-shadow: 0 0 0 3px var(--focus-ring-soft);
   }
 
+  .ei-money-box.has-error {
+    border-color: var(--neg-ink);
+  }
+
+  .ei-money-box.has-error:focus-within {
+    border-color: var(--neg-ink);
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14);
+  }
+
+  .ei-money-input.is-invalid {
+    color: var(--neg-ink);
+  }
+
+  .ei-form-err {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--neg-ink);
+    line-height: 1.3;
+  }
+
   .ei-sym {
     font-size: 11.5px;
     color: var(--ink-muted);
@@ -663,87 +992,162 @@
     padding: 0 7px;
   }
 
-  /* Manual FX */
-  .ei-fx-section {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .ei-fx-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    align-self: flex-start;
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-    padding: 3px 7px;
-    border-radius: var(--radius-sm);
-    border: 1px dashed var(--border-strong);
-    background: var(--bg-canvas);
-  }
-
-  .ei-fx-toggle:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-
-  .ei-fx-card {
-    padding: 8px 10px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .ei-fx-card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .ei-fx-card-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-  }
-
-  .ei-fx-remove {
+  .ei-form-hint {
     font-size: 11px;
     color: var(--ink-muted);
+    line-height: 1.4;
   }
 
-  .ei-fx-remove:hover {
-    color: var(--ink-primary);
-    text-decoration: underline;
-  }
-
-  /* Dirty Save Bar */
-  .ei-save-bar {
+  .ei-mobile-save-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    box-shadow: var(--shadow-xs);
+    gap: 8px;
+    padding-top: 6px;
   }
 
-  .ei-save-bar .flex-1 {
+  .ei-mobile-save-bar .flex-1 {
     flex: 1;
   }
 
-  /* Per-Participant Settlement Section */
-  .ei-settlements-section {
-    margin-top: 4px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border-hairline);
+  /* Summary Card */
+  .ei-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+
+  .ei-summary-top {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .ei-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.35;
+    color: var(--ink-primary);
+    word-break: break-word;
+  }
+
+  .ei-hero-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .ei-hero-amount {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    color: var(--ink-primary);
+  }
+
+  .ei-currency-tag {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    background: var(--bg-subtle);
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+  }
+
+  .ei-meta-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .ei-meta-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 20px;
+  }
+
+  .ei-meta-label {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .ei-meta-value {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ei-meta-split {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ei-split-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: var(--radius-full);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .ei-backfill-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--pos-ink);
+    opacity: 0.82;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 2px var(--pos-bg);
+  }
+
+  .ei-backfill-note {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--pos-bg);
+    color: var(--pos-ink);
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .ei-inline-tip {
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--ink-muted);
+  }
+
+  .ei-inline-tip kbd {
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    font-size: 9.5px;
+    box-shadow: none;
+    vertical-align: 1px;
+  }
+
+  /* Sections */
+  .ei-section {
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -753,6 +1157,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
   }
 
   .ei-section-title {
@@ -762,10 +1167,59 @@
   }
 
   .ei-section-sub {
-    font-size: 10.5px;
+    font-size: 11px;
     color: var(--ink-muted);
   }
 
+  /* FX Breakdown */
+  .ei-fx-source-pill {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    background: var(--bg-subtle);
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+  }
+
+  .ei-fx-card {
+    padding: 9px 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .ei-fx-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .ei-fx-label {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+  }
+
+  .ei-fx-val {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  .ei-fx-rate-row {
+    padding-top: 5px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .ei-fx-rate {
+    font-size: 11px;
+    color: var(--ink-secondary);
+  }
+
+  /* Split Breakdown List */
   .ei-part-list {
     display: flex;
     flex-direction: column;
@@ -777,7 +1231,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 7px 9px;
+    padding: 8px 10px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
@@ -786,11 +1240,12 @@
   .ei-part-left {
     display: flex;
     flex-direction: column;
+    gap: 1px;
     min-width: 0;
   }
 
   .ei-part-name {
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 500;
     color: var(--ink-primary);
     overflow: hidden;
@@ -801,6 +1256,11 @@
   .ei-part-share {
     font-size: 11px;
     color: var(--ink-secondary);
+  }
+
+  .ei-part-pct {
+    color: var(--ink-muted);
+    margin-left: 2px;
   }
 
   .ei-part-partial {
@@ -817,7 +1277,7 @@
   .ei-badge {
     font-size: 10.5px;
     font-weight: 500;
-    padding: 2px 6px;
+    padding: 2px 7px;
     border-radius: var(--radius-full);
     white-space: nowrap;
   }
@@ -837,21 +1297,9 @@
     color: var(--ink-muted);
   }
 
-  .ei-undo-btn {
-    font-size: 11px;
-    color: var(--ink-muted);
-    padding: 2px 4px;
-    border-radius: var(--radius-xs);
-  }
-
-  .ei-undo-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-
-  .ei-settle-share-btn {
+  .ei-settle-btn {
     height: 24px;
-    padding: 0 8px;
+    padding: 0 9px;
     border-radius: var(--radius-xs);
     border: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
@@ -862,10 +1310,105 @@
     transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
   }
 
-  .ei-settle-share-btn:hover {
+  .ei-settle-btn:hover {
     background: var(--action-primary);
     border-color: var(--action-primary);
     color: var(--ink-inverse);
+  }
+
+  /* Linked Settlement History */
+  .ei-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .ei-history-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+
+  .ei-history-row.voided {
+    opacity: 0.6;
+  }
+
+  .ei-history-row.voided .ei-history-parties,
+  .ei-history-row.voided .ei-history-amt {
+    text-decoration: line-through;
+  }
+
+  .ei-history-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .ei-history-parties {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    flex-wrap: wrap;
+  }
+
+  .ei-history-main :global(.ei-arrow-ic) {
+    color: var(--ink-muted);
+  }
+
+  .ei-history-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--ink-muted);
+    flex-wrap: wrap;
+  }
+
+  .ei-history-amt {
+    color: var(--ink-secondary);
+    font-weight: 500;
+  }
+
+  .ei-meta-sep {
+    opacity: 0.6;
+  }
+
+  .ei-history-note {
+    font-size: 11px;
+    color: var(--ink-secondary);
+    margin-top: 2px;
+    word-break: break-word;
+  }
+
+  .ei-history-action {
+    flex-shrink: 0;
+  }
+
+  .ei-void-btn {
+    height: 22px;
+    padding: 0 7px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  }
+
+  .ei-void-btn:hover:not(:disabled) {
+    background: var(--neg-bg);
+    border-color: var(--neg-border);
+    color: var(--neg-ink);
   }
 
   /* Footer */
@@ -873,7 +1416,23 @@
     padding: 10px 14px;
     border-top: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
     flex-shrink: 0;
+  }
+
+  .ei-delete-guard {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--ink-muted);
+  }
+
+  .ei-delete-guard :global(.ic) {
+    margin-top: 2px;
   }
 
   .ei-delete-btn {
@@ -896,5 +1455,16 @@
   .ei-delete-btn:hover:not(:disabled) {
     background: var(--neg-bg);
     border-color: var(--neg-border);
+  }
+
+  @media (max-width: 767px) {
+    .ei-mobile-edit-btn {
+      display: inline-flex;
+    }
+
+    .ei-desktop-only,
+    .ei-inline-tip {
+      display: none;
+    }
   }
 </style>

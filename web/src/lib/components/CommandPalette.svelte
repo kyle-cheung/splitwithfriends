@@ -1,12 +1,14 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
-  import type { Group } from '../types';
+  import { formatMinor, minorToInputString } from '../currency';
+  import type { Expense, Group, GroupMember } from '../types';
 
   interface CommandItem {
     id: string;
-    section: 'Groups' | 'Actions';
+    section: 'Groups' | 'Expenses' | 'Actions';
     label: string;
+    sublabel?: string;
     keywords: string;
     shortcut?: string;
     meta?: string;
@@ -19,10 +21,15 @@
     open: boolean;
     groups: Group[];
     activeGroupId: string | null;
+    expenses?: Expense[];
+    members?: GroupMember[];
     balancesOpen?: boolean;
     simplifyDebts?: boolean;
     onClose: () => void;
     onSelectGroup: (groupId: string) => void;
+    onSelectExpense?: (expenseId: string) => void;
+    onOpenGroupSettings?: () => void;
+    onSettleUp?: () => void;
     onNewExpense: () => void;
     onNewGroup: () => void;
     onCopyInviteLink: () => void;
@@ -36,10 +43,15 @@
     open,
     groups,
     activeGroupId,
+    expenses = [],
+    members = [],
     balancesOpen = true,
     simplifyDebts = true,
     onClose,
     onSelectGroup,
+    onSelectExpense,
+    onOpenGroupSettings,
+    onSettleUp,
     onNewExpense,
     onNewGroup,
     onCopyInviteLink,
@@ -85,8 +97,25 @@
     return qi === s.length ? score : 0;
   }
 
-  let allItems = $derived.by<CommandItem[]>(() => {
-    const groupItems: CommandItem[] = groups.map((g) => ({
+  let memberNameById = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const m of members) {
+      map.set(m.id, m.display_name);
+    }
+    return map;
+  });
+
+  function resolvePayerName(expense: Expense): string {
+    const fromMembers = memberNameById.get(expense.paid_by_member_id);
+    if (fromMembers) return fromMembers;
+    const fromSplit = expense.splits.find(
+      (s) => s.member_id === expense.paid_by_member_id && s.member_name,
+    )?.member_name;
+    return fromSplit ?? '';
+  }
+
+  let groupItems = $derived<CommandItem[]>(
+    groups.map((g) => ({
       id: `group:${g.id}`,
       section: 'Groups',
       label: g.name,
@@ -95,9 +124,11 @@
       icon: 'users',
       active: g.id === activeGroupId,
       onSelect: () => onSelectGroup(g.id),
-    }));
+    })),
+  );
 
-    const actionItems: CommandItem[] = [
+  let actionItems = $derived.by<CommandItem[]>(() => {
+    const items: CommandItem[] = [
       {
         id: 'action:new-expense',
         section: 'Actions',
@@ -116,12 +147,45 @@
         icon: 'users',
         onSelect: onNewGroup,
       },
+    ];
+
+    if (activeGroupId) {
+      items.push({
+        id: 'action:settle-up',
+        section: 'Actions',
+        label: 'Settle up',
+        sublabel: 'Open Balances panel',
+        keywords: 'settle up pay balance transfer debt owed',
+        icon: 'wallet',
+        onSelect: () => {
+          if (onSettleUp) {
+            onSettleUp();
+          } else if (!balancesOpen) {
+            onToggleBalances();
+          }
+        },
+      });
+    }
+
+    if (activeGroupId && onOpenGroupSettings) {
+      items.push({
+        id: 'action:group-settings',
+        section: 'Actions',
+        label: 'Group settings',
+        sublabel: 'Open group defaults & currencies',
+        keywords: 'group settings defaults currencies rename split simplify debts',
+        icon: 'settings',
+        onSelect: () => onOpenGroupSettings(),
+      });
+    }
+
+    items.push(
       {
         id: 'action:copy-invite',
         section: 'Actions',
         label: 'Copy invite link',
         keywords: 'share invite link member join url',
-        shortcut: 'I',
+        shortcut: '⌘I',
         icon: 'link',
         onSelect: onCopyInviteLink,
       },
@@ -161,43 +225,120 @@
         icon: 'keyboard',
         onSelect: onOpenShortcuts,
       },
-    ];
+    );
 
-    return [...groupItems, ...actionItems];
+    return items;
   });
 
-  let filteredItems = $derived.by<CommandItem[]>(() => {
+  function scoreCommandItem(item: CommandItem, q: string): number {
+    return Math.max(
+      fuzzyScore(item.label, q) * 1.2,
+      item.sublabel ? fuzzyScore(item.sublabel, q) * 0.95 : 0,
+      fuzzyScore(item.keywords, q),
+    );
+  }
+
+  let matchingExpenses = $derived.by<CommandItem[]>(() => {
     const q = query.trim();
-    if (!q) return allItems;
-    return allItems
-      .map((item) => ({
-        item,
-        score: Math.max(
-          fuzzyScore(item.label, q) * 1.2,
-          fuzzyScore(item.keywords, q),
-        ),
-      }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
+    if (!q || expenses.length === 0 || !onSelectExpense) return [];
+
+    const scored: Array<{ item: CommandItem; score: number; date: string }> = [];
+    for (const exp of expenses) {
+      const payer = resolvePayerName(exp);
+      const settleFmt = formatMinor(exp.settle_amount_minor, exp.settle_currency);
+      const settlePlain = minorToInputString(exp.settle_amount_minor, exp.settle_currency);
+      const paidFmt =
+        exp.paid_currency !== exp.settle_currency
+          ? formatMinor(exp.paid_amount_minor, exp.paid_currency)
+          : '';
+      const paidPlain =
+        exp.paid_currency !== exp.settle_currency
+          ? minorToInputString(exp.paid_amount_minor, exp.paid_currency)
+          : '';
+      const amountSearch = `${settleFmt} ${settlePlain} ${exp.settle_currency} ${paidFmt} ${paidPlain} ${exp.paid_currency}`;
+
+      const score = Math.max(
+        fuzzyScore(exp.title, q) * 1.25,
+        payer ? fuzzyScore(payer, q) * 1.05 : 0,
+        fuzzyScore(amountSearch, q) * 0.95,
+        fuzzyScore(exp.expense_date, q) * 0.7,
+      );
+
+      if (score > 0) {
+        const subParts: string[] = [];
+        if (payer) subParts.push(`Paid by ${payer}`);
+        if (exp.expense_date) subParts.push(exp.expense_date);
+        scored.push({
+          score,
+          date: exp.expense_date,
+          item: {
+            id: `expense:${exp.id}`,
+            section: 'Expenses',
+            label: exp.title,
+            sublabel: subParts.join(' · '),
+            keywords: `${exp.title} ${payer} ${amountSearch}`,
+            meta: settleFmt,
+            icon: 'receipt',
+            onSelect: () => onSelectExpense(exp.id),
+          },
+        });
+      }
+    }
+
+    return scored
+      .sort((a, b) => b.score - a.score || b.date.localeCompare(a.date))
+      .slice(0, 6)
       .map((x) => x.item);
   });
 
-  // Group filtered items preserving flat indices for arrow navigation
+  // Build visually ordered sections and derive flatItems in exact display order for ↑/↓ nav
   let sections = $derived.by(() => {
-    const groupRows: Array<{ item: CommandItem; flatIndex: number }> = [];
-    const actionRows: Array<{ item: CommandItem; flatIndex: number }> = [];
-    filteredItems.forEach((item, idx) => {
-      if (item.section === 'Groups') {
-        groupRows.push({ item, flatIndex: idx });
-      } else {
-        actionRows.push({ item, flatIndex: idx });
-      }
-    });
+    const q = query.trim();
+
+    const matchedGroups = q
+      ? groupItems
+          .map((item) => ({ item, score: scoreCommandItem(item, q) }))
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .map((x) => x.item)
+      : groupItems;
+
+    const matchedActions = q
+      ? actionItems
+          .map((item) => ({ item, score: scoreCommandItem(item, q) }))
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .map((x) => x.item)
+      : actionItems;
+
     const out: Array<{ title: string; rows: Array<{ item: CommandItem; flatIndex: number }> }> = [];
-    if (groupRows.length > 0) out.push({ title: 'Groups', rows: groupRows });
-    if (actionRows.length > 0) out.push({ title: 'Actions', rows: actionRows });
+    let cursor = 0;
+
+    if (matchedGroups.length > 0) {
+      out.push({
+        title: 'Groups',
+        rows: matchedGroups.map((item) => ({ item, flatIndex: cursor++ })),
+      });
+    }
+    if (matchingExpenses.length > 0) {
+      out.push({
+        title: 'Expenses',
+        rows: matchingExpenses.map((item) => ({ item, flatIndex: cursor++ })),
+      });
+    }
+    if (matchedActions.length > 0) {
+      out.push({
+        title: 'Actions',
+        rows: matchedActions.map((item) => ({ item, flatIndex: cursor++ })),
+      });
+    }
+
     return out;
   });
+
+  let filteredItems = $derived<CommandItem[]>(
+    sections.flatMap((sec) => sec.rows.map((r) => r.item)),
+  );
 
   function scrollHighlightedIntoView(): void {
     tick().then(() => {
@@ -253,8 +394,15 @@
     });
   });
 
+  let lastQuery = '';
   $effect(() => {
+    const q = query;
     const len = filteredItems.length;
+    if (q !== lastQuery) {
+      lastQuery = q;
+      highlightedIndex = len > 0 ? 0 : -1;
+      return;
+    }
     if (highlightedIndex >= len) {
       highlightedIndex = len > 0 ? 0 : -1;
     }
@@ -288,8 +436,8 @@
           bind:value={query}
           type="text"
           class="cp-input"
-          placeholder="Jump to group or run a command..."
-          aria-label="Search groups and commands"
+          placeholder="Search groups, expenses, or commands..."
+          aria-label="Search groups, expenses, and commands"
           autocomplete="off"
           spellcheck="false"
         />
@@ -298,7 +446,7 @@
 
       <div bind:this={listEl} class="cp-list" role="listbox">
         {#if filteredItems.length === 0}
-          <div class="cp-empty">No matching groups or commands</div>
+          <div class="cp-empty">No matching groups, expenses, or commands</div>
         {:else}
           {#each sections as sec (sec.title)}
             <div class="cp-section-label">{sec.title}</div>
@@ -316,7 +464,12 @@
                   <span class="cp-row-icon">
                     <Icon name={row.item.icon} size={14} />
                   </span>
-                  <span class="cp-row-label">{row.item.label}</span>
+                  <span class="cp-row-copy">
+                    <span class="cp-row-label">{row.item.label}</span>
+                    {#if row.item.sublabel}
+                      <span class="cp-row-sublabel">{row.item.sublabel}</span>
+                    {/if}
+                  </span>
                   {#if row.item.active}
                     <span class="cp-active-pill">Current</span>
                   {/if}
@@ -476,9 +629,24 @@
     color: var(--ink-primary);
   }
 
+  :global(.cp-row-copy) {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+  }
+
   :global(.cp-row-label) {
     font-size: 13px;
     font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :global(.cp-row-sublabel) {
+    font-size: 11px;
+    color: var(--ink-muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

@@ -17,9 +17,10 @@
     onOpenInvite: () => void;
     onOpenMobileMenu: () => void;
     onOpenMobileBalances: () => void;
+    onToggleBalances?: () => void;
   }
 
-  let { onOpenInvite, onOpenMobileMenu, onOpenMobileBalances }: Props = $props();
+  let { onOpenInvite, onOpenMobileMenu, onOpenMobileBalances, onToggleBalances }: Props = $props();
 
   const SPLIT_MODES: Array<{ value: SplitType; label: string }> = [
     { value: 'equal', label: 'Equal' },
@@ -38,6 +39,7 @@
   let defaultsOpen = $state(false);
   let defaultsTriggerEl = $state<HTMLButtonElement | null>(null);
   let defaultsPopoverEl = $state<HTMLDivElement | null>(null);
+  let defaultsNameInputEl = $state<HTMLInputElement | null>(null);
   let defaultsStyle = $state('');
 
   let draftName = $state('');
@@ -77,22 +79,21 @@
   }
 
   function computePopoverStyle(trigger: HTMLElement | null, width: number, align: 'left' | 'right'): string {
-    if (!trigger) return '';
-    const rect = trigger.getBoundingClientRect();
     const margin = 12;
     const clampedWidth = Math.min(width, window.innerWidth - margin * 2);
+    if (!trigger) {
+      const left = Math.max(margin, Math.round((window.innerWidth - clampedWidth) / 2));
+      return `left:${left}px;top:62px;width:${Math.round(clampedWidth)}px;`;
+    }
+    const rect = trigger.getBoundingClientRect();
     let left = align === 'right' ? rect.right - clampedWidth : rect.left;
     left = Math.max(margin, Math.min(left, window.innerWidth - clampedWidth - margin));
-    const top = Math.min(rect.bottom + 6, window.innerHeight - 160);
+    const top = Math.max(margin, Math.min(rect.bottom + 6, window.innerHeight - 160));
     return `left:${Math.round(left)}px;top:${Math.round(top)}px;width:${Math.round(clampedWidth)}px;`;
   }
 
-  async function toggleDefaultsPopover(): Promise<void> {
+  export async function openGroupDefaults(): Promise<void> {
     if (!activeGroup) return;
-    if (defaultsOpen) {
-      defaultsOpen = false;
-      return;
-    }
     membersOpen = false;
     draftName = activeGroup.name;
     draftDefaultCurrency = activeGroup.default_currency;
@@ -107,6 +108,16 @@
     defaultsOpen = true;
     await tick();
     defaultsStyle = computePopoverStyle(defaultsTriggerEl, 340, 'left');
+    defaultsNameInputEl?.focus({ preventScroll: true });
+  }
+
+  async function toggleDefaultsPopover(): Promise<void> {
+    if (!activeGroup) return;
+    if (defaultsOpen) {
+      defaultsOpen = false;
+      return;
+    }
+    await openGroupDefaults();
   }
 
   async function toggleMembersPopover(): Promise<void> {
@@ -206,8 +217,12 @@
   function handleBalancesClick(): void {
     if (window.innerWidth < 768) {
       onOpenMobileBalances();
+    } else if (onToggleBalances) {
+      onToggleBalances();
+    } else if (appState.rightPanelMode === 'balances') {
+      appState.setRightPanelMode('hidden');
     } else {
-      appState.toggleBalancesPanel();
+      appState.setRightPanelMode('balances');
     }
   }
 
@@ -285,6 +300,7 @@
         class="defaults-pill {defaultsOpen ? 'open' : ''}"
         aria-haspopup="dialog"
         aria-expanded={defaultsOpen}
+        aria-label="Group defaults and currency ({activeGroup.default_currency})"
         onclick={toggleDefaultsPopover}
       >
         <span class="defaults-label">Default:</span>
@@ -325,7 +341,12 @@
       </button>
 
       <!-- Invite button -->
-      <button type="button" class="btn btn-sm gh-action-btn" onclick={onOpenInvite}>
+      <button
+        type="button"
+        class="btn btn-sm gh-action-btn"
+        aria-label="Invite members"
+        onclick={onOpenInvite}
+      >
         <Icon name="user-plus" size={13} />
         <span class="gh-btn-label">Invite</span>
         <kbd class="gh-kbd">I</kbd>
@@ -335,6 +356,7 @@
       <button
         type="button"
         class="btn btn-sm gh-balances-btn {balancesActive ? 'active' : ''}"
+        aria-label="Toggle balances"
         aria-pressed={balancesActive}
         onclick={handleBalancesClick}
       >
@@ -376,6 +398,7 @@
       <div class="pop-field">
         <label class="pop-label" for="gh-rename-input">Group name</label>
         <input
+          bind:this={defaultsNameInputEl}
           id="gh-rename-input"
           class="input"
           type="text"
@@ -400,9 +423,12 @@
       </div>
 
       <div class="pop-field">
-        <div class="pop-label-row">
-          <span class="pop-label">Available currencies</span>
-          <span class="pop-hint mono-num">{draftAvailableCurrencies.length}</span>
+        <div class="pop-label-group">
+          <div class="pop-label-row">
+            <span class="pop-label">Available currencies</span>
+            <span class="pop-hint mono-num">{draftAvailableCurrencies.length}</span>
+          </div>
+          <p class="pop-help">Currencies this group can settle in.</p>
         </div>
         <div class="pop-chips">
           {#each draftAvailableCurrencies as code (code)}
@@ -590,6 +616,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    flex: 1 1 auto;
     min-width: 0;
   }
 
@@ -602,6 +629,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex: 0 1 auto;
     min-width: 0;
   }
 
@@ -727,11 +755,12 @@
   :global(.gh-popover) {
     position: fixed;
     z-index: calc(var(--z-popover) - 5);
+    max-height: calc(100dvh - 76px);
     background: var(--bg-canvas);
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-popover);
-    overflow: hidden;
+    overflow-y: auto;
     animation: ghPopIn 120ms var(--ease-out);
   }
 
@@ -782,6 +811,12 @@
     gap: 5px;
   }
 
+  :global(.gh-popover .pop-label-group) {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
   :global(.gh-popover .pop-label-row) {
     display: flex;
     align-items: center;
@@ -797,6 +832,12 @@
   :global(.gh-popover .pop-hint) {
     font-size: 11px;
     color: var(--ink-muted);
+  }
+
+  :global(.gh-popover .pop-help) {
+    font-size: 11px;
+    color: var(--ink-muted);
+    line-height: 1.35;
   }
 
   :global(.gh-popover .pop-select-full) {
@@ -1063,8 +1104,8 @@
 
     .mobile-menu-btn {
       display: inline-flex;
-      width: 44px;
-      height: 44px;
+      width: 42px;
+      height: 42px;
     }
 
     .defaults-label,
@@ -1074,20 +1115,71 @@
     }
 
     .defaults-pill {
-      height: 36px;
+      height: 38px;
       padding: 0 8px;
+      gap: 3px;
     }
 
     .avatar-stack-btn {
-      height: 44px;
+      height: 42px;
       padding: 0 4px;
     }
 
     .gh-action-btn,
     .gh-balances-btn {
-      min-width: 44px;
-      height: 44px;
+      min-width: 42px;
+      height: 42px;
       padding: 0 10px;
+    }
+  }
+
+  @media (max-width: 639px) {
+    .group-header {
+      padding: 0 8px;
+      gap: 6px;
+    }
+
+    .gh-left {
+      gap: 6px;
+    }
+
+    .gh-title-wrap {
+      flex: 1 1 auto;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .gh-title {
+      font-size: 14px;
+    }
+
+    .avatar-stack-btn {
+      display: none;
+    }
+
+    .mobile-menu-btn {
+      width: 40px;
+      height: 40px;
+    }
+
+    .defaults-pill {
+      height: 38px;
+      padding: 0 6px;
+      gap: 2px;
+      font-size: 11.5px;
+    }
+
+    .gh-right {
+      gap: 4px;
+    }
+
+    .gh-action-btn,
+    .gh-balances-btn {
+      min-width: 40px;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      justify-content: center;
     }
   }
 </style>

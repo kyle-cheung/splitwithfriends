@@ -16,6 +16,7 @@ import (
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
+	"github.com/kyle-cheung/splitwithfriends/internal/fx"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
@@ -35,6 +36,18 @@ const (
 // OpenAPI discovery, optional embedded SPA assets, authentication, rate limiting,
 // panic recovery, structured access logging, and browser security headers.
 func NewRouter(st *store.Store, cfg config.Config, distFS fs.FS) http.Handler {
+	var fxSvc *fx.Service
+	if cfg.FXDisabled || strings.EqualFold(cfg.AppEnv, "test") {
+		fxSvc = fx.NewService(st, nil)
+	} else {
+		fxSvc = fx.NewDefaultService(st)
+	}
+	return NewRouterWithFX(st, cfg, distFS, fxSvc)
+}
+
+// NewRouterWithFX constructs the unified HTTP handler with an explicit FX service
+// (allowing tests to inject deterministic mock providers without hitting the live internet).
+func NewRouterWithFX(st *store.Store, cfg config.Config, distFS fs.FS, fxSvc *fx.Service) http.Handler {
 	authSvc := auth.NewService(st)
 	mux := http.NewServeMux()
 
@@ -59,7 +72,7 @@ func NewRouter(st *store.Store, cfg config.Config, distFS fs.FS) http.Handler {
 	NewGroupHandlers(st, cfg).RegisterRoutes(mux)
 	NewExpenseHandlers(st).RegisterRoutes(mux)
 	NewSettlementHandlers(st).RegisterRoutes(mux)
-	NewBalanceHandlers(st).RegisterRoutes(mux)
+	NewBalanceHandlersWithFX(st, fxSvc).RegisterRoutes(mux)
 	RegisterOpenAPIRoutes(mux)
 
 	if distFS != nil {

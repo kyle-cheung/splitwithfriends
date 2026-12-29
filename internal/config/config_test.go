@@ -8,6 +8,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("APP_ENV", "")
 	t.Setenv("BASE_URL", "")
 	t.Setenv("SECURE_COOKIES", "")
+	t.Setenv("FX_DISABLED", "")
 
 	cfg := Load()
 
@@ -25,6 +26,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.SecureCookies {
 		t.Errorf("expected SecureCookies false in development, got true")
+	}
+	if cfg.FXDisabled {
+		t.Errorf("expected FXDisabled false by default, got true")
 	}
 	if cfg.Addr() != "0.0.0.0:8080" {
 		t.Errorf("expected Addr 0.0.0.0:8080, got %q", cfg.Addr())
@@ -57,8 +61,32 @@ func TestLoadProductionDefaultsAndOverrides(t *testing.T) {
 	}
 
 	t.Setenv("SECURE_COOKIES", "false")
+	t.Setenv("FX_DISABLED", "true")
 	cfg = Load()
 	if cfg.SecureCookies {
 		t.Errorf("expected SecureCookies override false to take effect")
+	}
+	if !cfg.FXDisabled {
+		t.Errorf("expected FXDisabled override true to take effect")
+	}
+}
+
+func TestLoadBaseURLDefaultsToPort(t *testing.T) {
+	t.Setenv("PORT", "18202")
+	t.Setenv("BASE_URL", "")
+
+	cfg := Load()
+
+	if cfg.Port != "18202" {
+		t.Errorf("expected Port 18202, got %q", cfg.Port)
+	}
+	if cfg.BaseURL != "http://localhost:18202" {
+		t.Errorf("expected BaseURL http://localhost:18202, got %q", cfg.BaseURL)
+	}
+
+	t.Setenv("BASE_URL", "https://custom.example.com/")
+	cfg = Load()
+	if cfg.BaseURL != "https://custom.example.com" {
+		t.Errorf("expected explicit BASE_URL override https://custom.example.com, got %q", cfg.BaseURL)
 	}
 }

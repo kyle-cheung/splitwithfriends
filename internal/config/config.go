@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ type Config struct {
 	AppEnv        string
 	BaseURL       string
 	SecureCookies bool
+	FXDisabled    bool
 }
 
 // Load reads application configuration from environment variables with sensible defaults.
@@ -20,10 +22,11 @@ func Load() Config {
 	port := getEnv("PORT", "8080")
 	dbPath := getEnv("DB_PATH", "./data/split.db")
 	appEnv := strings.ToLower(getEnv("APP_ENV", "development"))
-	baseURL := strings.TrimRight(getEnv("BASE_URL", "http://localhost:8080"), "/")
+	baseURL := strings.TrimRight(getEnv("BASE_URL", fmt.Sprintf("http://localhost:%s", port)), "/")
 
 	secureDefault := appEnv == "production"
 	secureCookies := getEnvBool("SECURE_COOKIES", secureDefault)
+	fxDisabled := getEnvBool("FX_DISABLED", false)
 
 	return Config{
 		Port:          port,
@@ -31,6 +34,7 @@ func Load() Config {
 		AppEnv:        appEnv,
 		BaseURL:       baseURL,
 		SecureCookies: secureCookies,
+		FXDisabled:    fxDisabled,
 	}
 }
 

@@ -46,6 +46,9 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 7. **Payment Deep-Link & Handle Sanitization (`SettleModal.svelte`):**
    - `sanitizePaymentHandle` strips leading `@`/`$` and rejects URL schemes, whitespace, slashes, query/fragment/control chars (and restricts Cash App `$Cashtag` to `[A-Za-z0-9_-]+`).
    - Venmo (`venmo://paycharge?...`) and Cash App (`https://cash.app/$tag/...`) deep links **only include the numeric amount when `currency === "USD"`**; non-USD settlements omit the amount and show a conversion reminder.
+8. **Outbound Historical FX Fetch Hardening (`internal/fx/`):**
+   - **Zero SSRF:** Currency codes are strictly allowlisted against `domain.LookupCurrency` (15 ISO codes) and dates are validated against strict `YYYY-MM-DD` (`>= 1999-01-01`, future dates clamped to UTC today) before building hardcoded HTTPS provider URLs.
+   - **Bounded resources & no SQLite lock contention:** Outbound requests enforce `1.5s` per-attempt / `4s` per-fetch / `4.5s` overall batch timeouts, max 2 same-host redirects with HTTPS→HTTP downgrade rejection, `1 MiB` response body cap (`io.LimitReader`), bounded exponent parsing in `big.Rat`, singleflight deduplication + bounded failure cooldown, and execute strictly outside SQLite transactions. `FX_DISABLED=true` (and `APP_ENV=test`) disables outbound HTTP completely.
 
 ## `/api/v1` Endpoint Map
 
@@ -104,7 +107,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 ### Balances, Cross-Group Search, Digest & Meta (`internal/api/balances.go`, `openapi.go`)
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
-| `GET /api/v1/groups/{id}/balances` | `read:balances` | Per-currency `member_balances`, active `transfers`, `simplified_transfers`, `direct_transfers`/`pairwise_transfers`, `unsettled_splits` |
+| `GET /api/v1/groups/{id}/balances` | `read:balances` | Per-currency `member_balances`, active `transfers`, `simplified_transfers`, `direct_transfers`/`pairwise_transfers`, `unsettled_splits`, plus `unified_summary` (default-currency historical FX converted per-member nets, `owes`/`owed_by`, and `fx_status`) |
 | `GET /api/v1/balances/search` | `read:balances` | Cross-group search (`member`, `group_id`, `group`, `currency`, `status=unsettled\|settled\|all`) |
 | `GET /api/v1/groups/{id}/digest` | `read:balances` | Compact agent summary: balances, oldest unsettled expenses (w/ `age_days`), recent expenses/settlements, unclaimed seats |
 | `GET /api/v1/openapi.json` | Public | Cached OpenAPI 3.1.0 specification |

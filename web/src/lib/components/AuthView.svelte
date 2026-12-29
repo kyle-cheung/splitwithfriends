@@ -69,6 +69,17 @@
       errorMessage = 'Please enter a password.';
       return;
     }
+    if (mode === 'register' && password.length < 6) {
+      errorMessage = 'Password must be at least 6 characters.';
+      return;
+    }
+
+    const trimmedHandle = paymentHandle.trim();
+    const effectivePaymentMethod: PaymentMethod =
+      mode === 'register' && paymentMethod && trimmedHandle ? paymentMethod : '';
+    if (mode === 'register' && paymentMethod && !trimmedHandle) {
+      paymentMethod = '';
+    }
 
     submitting = true;
     try {
@@ -82,9 +93,11 @@
           name: trimmedName,
           email: trimmedEmail,
           password,
-          ...(paymentMethod ? { payment_method: paymentMethod } : {}),
-          ...(paymentMethod && paymentHandle.trim()
-            ? { payment_handle: paymentHandle.trim() }
+          ...(effectivePaymentMethod
+            ? {
+                payment_method: effectivePaymentMethod,
+                payment_handle: trimmedHandle,
+              }
             : {}),
         });
       }
@@ -187,7 +200,8 @@
           class="input auth-input"
           type="password"
           bind:value={password}
-          placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter password'}
+          placeholder={mode === 'register' ? 'At least 6 characters' : 'Enter password'}
+          minlength={mode === 'register' ? 6 : undefined}
           autocomplete={mode === 'register' ? 'new-password' : 'current-password'}
           required
           disabled={submitting}
@@ -222,8 +236,14 @@
                 type="text"
                 bind:value={paymentHandle}
                 placeholder={getPaymentHandlePlaceholder(paymentMethod)}
+                aria-describedby={!paymentHandle.trim() ? 'auth-payment-handle-hint' : undefined}
                 disabled={submitting}
               />
+              {#if !paymentHandle.trim()}
+                <span id="auth-payment-handle-hint" class="field-hint">
+                  Leave blank to skip for now — you can add it later in Settings.
+                </span>
+              {/if}
             </div>
           {/if}
         </div>
@@ -399,6 +419,12 @@
 
   .handle-field {
     margin-top: 2px;
+  }
+
+  .field-hint {
+    font-size: 11px;
+    color: var(--ink-muted);
+    line-height: 1.35;
   }
 
   .auth-form :global(.auth-select-full) {
