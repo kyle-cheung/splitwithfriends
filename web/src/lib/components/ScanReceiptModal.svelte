@@ -28,9 +28,20 @@
     ReceiptDiscrepancy,
   } from '../types';
 
+  export interface ScanReceiptOpenOptions {
+    initialTab?: 'scan' | 'manual';
+    title?: string;
+    currency?: string;
+    paidByMemberId?: string;
+    fromQuickAdd?: boolean;
+  }
+
   interface Props {
     open: boolean;
     initialTab?: 'scan' | 'manual';
+    initialTitle?: string;
+    initialCurrency?: string;
+    initialPaidByMemberId?: string;
     groups: Group[];
     activeGroup: Group | null;
     activeMembers: GroupMember[];
@@ -51,6 +62,9 @@
   let {
     open,
     initialTab = 'scan',
+    initialTitle = '',
+    initialCurrency,
+    initialPaidByMemberId,
     groups,
     activeGroup,
     activeMembers,
@@ -99,6 +113,14 @@
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let cameraInputEl = $state<HTMLInputElement | null>(null);
+  let videoEl = $state<HTMLVideoElement | null>(null);
+
+  let cameraActive = $state(false);
+  let cameraStarting = $state(false);
+  let cameraReady = $state(false);
+  let cameraError = $state<string | null>(null);
+  let activeMediaStream: MediaStream | null = null;
+  let cameraRequestSeq = 0;
 
   let nextItemKey = 1;
   let memberFetchSeq = 0;
@@ -140,7 +162,156 @@
     previewUrl = null;
   }
 
+  function stopCamera(): void {
+    cameraRequestSeq++;
+    if (activeMediaStream) {
+      for (const track of activeMediaStream.getTracks()) {
+        track.stop();
+      }
+      activeMediaStream = null;
+    }
+    if (videoEl) {
+      videoEl.srcObject = null;
+    }
+    cameraActive = false;
+    cameraStarting = false;
+    cameraReady = false;
+  }
+
+  function isMobileCameraDevice(): boolean {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+    return (
+      window.matchMedia('(pointer: coarse)').matches &&
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    );
+  }
+
+  async function handleTakePhotoClick(): Promise<void> {
+    cameraError = null;
+    scanError = null;
+    if (isMobileCameraDevice()) {
+      cameraInputEl?.click();
+      return;
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      cameraError = 'Camera unavailable or permission denied — choose a photo instead';
+      return;
+    }
+
+    stopCamera();
+    const seq = ++cameraRequestSeq;
+    cameraStarting = true;
+
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: 'environment',
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'OverconstrainedError') {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      if (!open || seq !== cameraRequestSeq || tab !== 'scan') {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
+
+      activeMediaStream = stream;
+      cameraReady = false;
+      cameraActive = true;
+    } catch {
+      if (seq === cameraRequestSeq) {
+        cameraError = 'Camera unavailable or permission denied — choose a photo instead';
+      }
+    } finally {
+      if (seq === cameraRequestSeq) {
+        cameraStarting = false;
+      }
+    }
+  }
+
+  async function snapCameraPhoto(): Promise<void> {
+    if (!videoEl || !cameraActive) return;
+    const width = videoEl.videoWidth;
+    const height = videoEl.videoHeight;
+    if (!width || !height) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(videoEl, 0, 0, width, height);
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob(resolve, 'image/jpeg', 0.92);
+    });
+
+    stopCamera();
+
+    if (!blob) {
+      cameraError = 'Camera unavailable or permission denied — choose a photo instead';
+      return;
+    }
+
+    const file = new File([blob], `receipt-${Date.now()}.jpg`, {
+      type: 'image/jpeg',
+    });
+    void processImageFile(file);
+  }
+
+  function resolveInitialCurrency(): string {
+    const requested = initialCurrency?.trim().toUpperCase();
+    if (activeGroup) {
+      const allowed =
+        activeGroup.available_currencies && activeGroup.available_currencies.length > 0
+          ? activeGroup.available_currencies
+          : [activeGroup.default_currency];
+      if (requested && allowed.includes(requested)) {
+        return requested;
+      }
+      return activeGroup.default_currency || allowed[0] || 'USD';
+    }
+    if (requested && CURRENCY_LIST.some((c) => c.code === requested)) {
+      return requested;
+    }
+    return 'USD';
+  }
+
+  function resolveInitialPaidByMemberId(): string {
+    if (!activeGroup) return '';
+    if (
+      initialPaidByMemberId &&
+      activeMembers.some((m) => m.id === initialPaidByMemberId)
+    ) {
+      return initialPaidByMemberId;
+    }
+    const me = activeMembers.find((m) => m.user_id === currentUserId);
+    return me?.id ?? activeMembers[0]?.id ?? '';
+  }
+
   function resetModalState(): void {
+    stopCamera();
     revokePreview();
     tab = initialTab;
     scanComplete = false;
@@ -149,6 +320,7 @@
     scanError = null;
     scanUnavailable = false;
     scanProvider = null;
+    cameraError = null;
     receiptId = null;
     previewExpanded = false;
     lightboxOpen = false;
@@ -159,11 +331,12 @@
     destinationGroupId = activeGroup ? activeGroup.id : NEW_GROUP_VALUE;
     const today = todayISO();
     expenseDate = today;
-    title = '';
-    newGroupName = defaultGroupNameFor('', today);
+    title = initialTitle?.trim() ?? '';
+    newGroupName = defaultGroupNameFor(title, today);
     newGroupNameTouched = false;
     friendNamesInput = '';
-    currency = activeGroup?.default_currency || 'USD';
+    currency = resolveInitialCurrency();
+    paidByMemberId = resolveInitialPaidByMemberId();
     taxInput = '';
     tipInput = '';
     feeInput = '';
@@ -181,8 +354,26 @@
       resetModalState();
     } else if (!open && wasOpen) {
       wasOpen = false;
+      stopCamera();
       revokePreview();
     }
+  });
+
+  // Bind live camera MediaStream to video element whenever viewfinder mounts
+  $effect(() => {
+    if (cameraActive && videoEl && activeMediaStream) {
+      if (videoEl.srcObject !== activeMediaStream) {
+        videoEl.srcObject = activeMediaStream;
+      }
+      void videoEl.play().catch(() => {});
+    }
+  });
+
+  // Guarantee camera tracks stop cleanly if modal unmounts
+  $effect(() => {
+    return () => {
+      stopCamera();
+    };
   });
 
   // Keep target group members & allowed currency synchronized when destination group changes
@@ -375,6 +566,8 @@
 
   async function processImageFile(rawFile: File): Promise<void> {
     if (!rawFile) return;
+    stopCamera();
+    cameraError = null;
     scanError = null;
     scanUnavailable = false;
     submitError = null;
@@ -410,7 +603,9 @@
           }
         }
 
-        title = (ext.merchant || ext.description || '').trim() || 'Receipt';
+        if (!title.trim()) {
+          title = (ext.merchant || ext.description || '').trim() || 'Receipt';
+        }
         if (ext.expense_date && /^\d{4}-\d{2}-\d{2}$/.test(ext.expense_date)) {
           expenseDate = ext.expense_date;
         }
@@ -597,6 +792,8 @@
         class="srm-tab {tab === 'manual' ? 'active' : ''}"
         disabled={scanning}
         onclick={() => {
+          stopCamera();
+          cameraError = null;
           tab = 'manual';
         }}
       >
@@ -625,7 +822,7 @@
     <!-- STEP 1: Scan Dropzone (when on scan tab and not yet scanned) -->
     {#if tab === 'scan' && !scanComplete}
       <div
-        class="srm-dropzone {dragActive ? 'drag-active' : ''} {scanning ? 'busy' : ''}"
+        class="srm-dropzone {dragActive ? 'drag-active' : ''} {scanning ? 'busy' : ''} {cameraActive ? 'camera-open' : ''}"
         role="region"
         aria-label="Upload receipt photo"
         ondragover={(e) => {
@@ -645,6 +842,42 @@
               Compressing photo and reading items, tax, and tip.
             </p>
           </div>
+        {:else if cameraActive}
+          <div class="srm-camera-viewfinder">
+            <div class="srm-video-frame">
+              <video
+                bind:this={videoEl}
+                class="srm-video"
+                autoplay
+                playsinline
+                muted
+                onloadedmetadata={() => {
+                  cameraReady = true;
+                }}
+                oncanplay={() => {
+                  cameraReady = true;
+                }}
+              ></video>
+            </div>
+            <div class="srm-camera-controls">
+              <button
+                type="button"
+                class="btn"
+                onclick={stopCamera}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={!cameraReady}
+                onclick={() => void snapCameraPhoto()}
+              >
+                <Icon name="camera" size={13} />
+                <span>Snap photo</span>
+              </button>
+            </div>
+          </div>
         {:else}
           <span class="srm-upload-icon">
             <Icon name="upload" size={19} />
@@ -657,7 +890,10 @@
             <button
               type="button"
               class="btn btn-primary"
-              onclick={() => fileInputEl?.click()}
+              onclick={() => {
+                cameraError = null;
+                fileInputEl?.click();
+              }}
             >
               <Icon name="image" size={13} />
               <span>Choose photo</span>
@@ -665,12 +901,19 @@
             <button
               type="button"
               class="btn srm-camera-btn"
-              onclick={() => cameraInputEl?.click()}
+              disabled={cameraStarting}
+              onclick={() => void handleTakePhotoClick()}
             >
               <Icon name="camera" size={13} />
-              <span>Take photo</span>
+              <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
             </button>
           </div>
+          {#if cameraError}
+            <p class="srm-camera-error" role="alert">
+              <Icon name="alert-circle" size={13} />
+              <span>{cameraError}</span>
+            </p>
+          {/if}
         {/if}
       </div>
 
@@ -866,10 +1109,10 @@
         {/if}
       </div>
 
-      <!-- Merchant / Title & Date -->
+      <!-- Expense Title & Date -->
       <div class="srm-grid-title">
         <div class="srm-field flex-1">
-          <label class="srm-label" for="srm-title">Merchant / title</label>
+          <label class="srm-label" for="srm-title">Expense title</label>
           <input
             id="srm-title"
             type="text"
@@ -1161,6 +1404,63 @@
   .srm-dropzone.drag-active {
     border-color: var(--focus-ring);
     background: var(--bg-selected);
+  }
+
+  .srm-dropzone.camera-open {
+    padding: 14px;
+    border-style: solid;
+    border-color: var(--border-hairline);
+    background: var(--bg-sidebar);
+  }
+
+  .srm-camera-viewfinder {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .srm-video-frame {
+    width: 100%;
+    max-height: 320px;
+    aspect-ratio: 16 / 10;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: #111827;
+    border: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .srm-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .srm-camera-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .srm-camera-error {
+    margin-top: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    color: var(--warn-ink);
+    font-size: 12px;
+    line-height: 1.35;
+    text-align: left;
   }
 
   .srm-upload-icon,

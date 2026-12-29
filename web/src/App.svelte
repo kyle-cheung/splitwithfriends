@@ -14,7 +14,9 @@
   import InviteModal from './lib/components/InviteModal.svelte';
   import JoinView from './lib/components/JoinView.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
-  import ScanReceiptModal from './lib/components/ScanReceiptModal.svelte';
+  import ScanReceiptModal, {
+    type ScanReceiptOpenOptions,
+  } from './lib/components/ScanReceiptModal.svelte';
   import SettleModal, { type SettleContext } from './lib/components/SettleModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
@@ -61,6 +63,10 @@
   let createGroupOpen = $state(false);
   let scanReceiptOpen = $state(false);
   let scanReceiptInitialTab = $state<'scan' | 'manual'>('scan');
+  let scanReceiptInitialTitle = $state('');
+  let scanReceiptInitialCurrency = $state<string | undefined>(undefined);
+  let scanReceiptInitialPaidByMemberId = $state<string | undefined>(undefined);
+  let scanReceiptFromQuickAdd = $state(false);
   let inviteOpen = $state(false);
   let settingsOpen = $state(false);
   let settingsInitialTab = $state<'profile' | 'tokens'>('profile');
@@ -81,7 +87,10 @@
   // Refs, two-pane keyboard focus & range selection anchor
   const SIDEBAR_SWITCH_DEBOUNCE_MS = 80;
   let groupHeaderRef = $state<{ openGroupDefaults: () => Promise<void> } | null>(null);
-  let quickAddRef = $state<{ focusTitle: () => Promise<void> } | null>(null);
+  let quickAddRef = $state<{
+    focusTitle: () => Promise<void>;
+    clearDraft: () => void;
+  } | null>(null);
   let sidebarRef = $state<{ focusGroup: (groupId?: string | null) => Promise<boolean> } | null>(null);
   let expenseTableRef = $state<{
     getActiveTargetExpense: () => Expense | null;
@@ -406,14 +415,26 @@
     settingsOpen = true;
   }
 
-  function openScanReceipt(tab: 'scan' | 'manual' = 'scan'): void {
-    scanReceiptInitialTab = tab;
+  function openScanReceipt(
+    input?: 'scan' | 'manual' | ScanReceiptOpenOptions,
+  ): void {
+    const opts: ScanReceiptOpenOptions =
+      typeof input === 'string' ? { initialTab: input } : (input ?? {});
+    scanReceiptInitialTab = opts.initialTab ?? 'scan';
+    scanReceiptInitialTitle = opts.title?.trim() ?? '';
+    scanReceiptInitialCurrency = opts.currency?.trim() || undefined;
+    scanReceiptInitialPaidByMemberId = opts.paidByMemberId?.trim() || undefined;
+    scanReceiptFromQuickAdd = Boolean(opts.fromQuickAdd);
     scanReceiptOpen = true;
   }
 
   async function handleReceiptExpenseCreated(
     result: CreateReceiptFirstResponse,
   ): Promise<void> {
+    if (scanReceiptFromQuickAdd) {
+      quickAddRef?.clearDraft();
+      scanReceiptFromQuickAdd = false;
+    }
     await appState.handleReceiptExpenseCreated(result);
     if (isMobileViewport()) {
       mobileRightPanelOpen = true;
@@ -1572,6 +1593,9 @@
   <ScanReceiptModal
     open={scanReceiptOpen}
     initialTab={scanReceiptInitialTab}
+    initialTitle={scanReceiptInitialTitle}
+    initialCurrency={scanReceiptInitialCurrency}
+    initialPaidByMemberId={scanReceiptInitialPaidByMemberId}
     groups={appState.groups}
     {activeGroup}
     activeMembers={appState.members}

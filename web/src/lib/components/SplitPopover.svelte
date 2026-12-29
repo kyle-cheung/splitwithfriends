@@ -42,6 +42,7 @@
     onChange?: (draft: SplitDraft) => void;
     onConfirm?: (draft: SplitDraft) => void | Promise<void>;
     onCancel?: () => void;
+    onSelectItemized?: () => void;
   }
 
   const TOTAL_BPS = 10000;
@@ -68,6 +69,7 @@
     onChange,
     onConfirm,
     onCancel,
+    onSelectItemized,
   }: Props = $props();
 
   let open = $state(false);
@@ -564,22 +566,39 @@
     }
   }
 
-  function handleTabKeydown(e: KeyboardEvent, current: DefaultSplitType): void {
+  type SplitTabKey = DefaultSplitType | 'itemized';
+
+  function handleSelectItemized(): void {
+    if (!onSelectItemized) return;
+    open = false;
+    onSelectItemized();
+  }
+
+  function handleTabKeydown(e: KeyboardEvent, current: SplitTabKey): void {
     if (e.isComposing) return;
-    let next: DefaultSplitType | null = null;
-    const idx = SPLIT_MODES.indexOf(current);
+    const modes: readonly SplitTabKey[] = onSelectItemized
+      ? ['equal', 'exact', 'percentage', 'itemized']
+      : SPLIT_MODES;
+    let next: SplitTabKey | null = null;
+    const idx = modes.indexOf(current);
     if (e.key === 'ArrowRight') {
-      next = SPLIT_MODES[(idx + 1) % SPLIT_MODES.length];
+      next = modes[(idx + 1) % modes.length];
     } else if (e.key === 'ArrowLeft') {
-      next = SPLIT_MODES[(idx - 1 + SPLIT_MODES.length) % SPLIT_MODES.length];
+      next = modes[(idx - 1 + modes.length) % modes.length];
     } else if (e.key === 'Home') {
-      next = SPLIT_MODES[0];
+      next = modes[0];
     } else if (e.key === 'End') {
-      next = SPLIT_MODES[SPLIT_MODES.length - 1];
+      next = modes[modes.length - 1];
     }
     if (!next) return;
     e.preventDefault();
     e.stopPropagation();
+    if (next === 'itemized') {
+      tabsEl
+        ?.querySelector<HTMLButtonElement>('[data-split-tab="itemized"]')
+        ?.focus({ preventScroll: true });
+      return;
+    }
     switchType(next);
     void tick().then(() => {
       tabsEl
@@ -738,10 +757,16 @@
     {/if}
 
     <!-- Segmented Split Mode Tabs -->
-    <div bind:this={tabsEl} class="sp-tabs" role="tablist" aria-label="Split mode">
+    <div
+      bind:this={tabsEl}
+      class="sp-tabs {onSelectItemized ? 'has-itemized' : ''}"
+      role="tablist"
+      aria-label="Split mode"
+    >
       <button
         type="button"
         role="tab"
+        data-split-tab="equal"
         aria-selected={activeType === 'equal'}
         tabindex={activeType === 'equal' ? 0 : -1}
         class="sp-tab {activeType === 'equal' ? 'active' : ''}"
@@ -753,6 +778,7 @@
       <button
         type="button"
         role="tab"
+        data-split-tab="exact"
         aria-selected={activeType === 'exact'}
         tabindex={activeType === 'exact' ? 0 : -1}
         class="sp-tab {activeType === 'exact' ? 'active' : ''}"
@@ -764,6 +790,7 @@
       <button
         type="button"
         role="tab"
+        data-split-tab="percentage"
         aria-selected={activeType === 'percentage'}
         tabindex={activeType === 'percentage' ? 0 : -1}
         class="sp-tab {activeType === 'percentage' ? 'active' : ''}"
@@ -772,6 +799,20 @@
       >
         %
       </button>
+      {#if onSelectItemized}
+        <button
+          type="button"
+          role="tab"
+          data-split-tab="itemized"
+          aria-selected="false"
+          tabindex={-1}
+          class="sp-tab sp-tab-itemized"
+          onclick={handleSelectItemized}
+          onkeydown={(e) => handleTabKeydown(e, 'itemized')}
+        >
+          Itemized
+        </button>
+      {/if}
     </div>
 
     <!-- Selection Header + All-Group Badge -->
@@ -1157,13 +1198,24 @@
     gap: 2px;
   }
 
+  :global(.sp-tabs.has-itemized) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
   :global(.sp-tab) {
     height: 25px;
+    padding: 0 6px;
     border-radius: 5px;
     font-size: 12px;
     font-weight: 500;
+    white-space: nowrap;
     color: var(--ink-secondary);
     transition: background var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+  }
+
+  :global(.sp-tabs.has-itemized .sp-tab) {
+    padding: 0 4px;
+    font-size: 11.5px;
   }
 
   :global(.sp-tab:hover) {
