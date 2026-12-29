@@ -11,13 +11,16 @@
   import {
     areAllMembersOnAllUnits,
     formatReceiptQuantity,
-    getItemClaimedMemberIds,
     getMemberUnitCount,
     getSingleExcludedMember,
     getUnitAmounts,
     getUnitClaimants,
   } from '../itemized';
-  import { getInitials } from '../stores/app.svelte';
+  import {
+    buildMemberBadgeMap,
+    FALLBACK_MEMBER_BADGE,
+    type MemberBadge,
+  } from '../memberBadges';
   import type {
     ExpenseItem,
     ExpenseItemInput,
@@ -32,45 +35,6 @@
   const MAX_ITEM_QTY = 99;
   const ARC_RADIUS = 14;
   const ARC_CIRCUMFERENCE = 2 * Math.PI * ARC_RADIUS;
-
-  interface MemberAvatarTheme {
-    bg: string;
-    ink: string;
-    ring: string;
-    dot: string;
-  }
-
-  const MEMBER_AVATAR_PALETTE: MemberAvatarTheme[] = [
-    { bg: '#eff6ff', ink: '#1d4ed8', ring: '#bfdbfe', dot: '#2563eb' },
-    { bg: '#ecfdf5', ink: '#047857', ring: '#a7f3d0', dot: '#059669' },
-    { bg: '#f5f3ff', ink: '#6d28d9', ring: '#ddd6fe', dot: '#7c3aed' },
-    { bg: '#fffbeb', ink: '#b45309', ring: '#fde68a', dot: '#d97706' },
-    { bg: '#ecfeff', ink: '#0e7490', ring: '#a5f3fc', dot: '#0891b2' },
-    { bg: '#fdf2f8', ink: '#be185d', ring: '#fbcfe8', dot: '#db2777' },
-    { bg: '#eef2ff', ink: '#4338ca', ring: '#c7d2fe', dot: '#4f46e5' },
-    { bg: '#f0fdfa', ink: '#0f766e', ring: '#99f6e4', dot: '#0d9488' },
-  ];
-
-  const FALLBACK_AVATAR_THEME: MemberAvatarTheme = {
-    bg: '#f3f4f6',
-    ink: '#4b5563',
-    ring: '#d1d5db',
-    dot: '#9ca3af',
-  };
-
-  function getMemberAvatarTheme(memberId: string | undefined | null): MemberAvatarTheme {
-    if (!memberId) return FALLBACK_AVATAR_THEME;
-    let hash = 0;
-    for (let i = 0; i < memberId.length; i++) {
-      hash = (hash * 31 + memberId.charCodeAt(i)) | 0;
-    }
-    return MEMBER_AVATAR_PALETTE[Math.abs(hash) % MEMBER_AVATAR_PALETTE.length];
-  }
-
-  function avatarThemeStyle(memberId: string | undefined | null): string {
-    const t = getMemberAvatarTheme(memberId);
-    return `--av-bg:${t.bg};--av-ink:${t.ink};--av-ring:${t.ring};--av-dot:${t.dot};`;
-  }
 
   function firstName(name: string): string {
     const trimmed = name.trim();
@@ -142,6 +106,7 @@
     scope: ScopeViewModel;
     brushState: 'on' | 'part' | 'off';
     selfState: 'on' | 'part' | 'off';
+    selfSubtext: string;
   }
 
   interface ItemRowViewModel {
@@ -154,6 +119,7 @@
     isEditing: boolean;
     formattedAmount: string;
     subtext: string;
+    selfSubtext: string;
     scope: ScopeViewModel;
     brushState: 'on' | 'part' | 'off';
     selfState: 'on' | 'part' | 'off';
@@ -190,6 +156,7 @@
     canAssignOthers: boolean;
     canSelfClaim?: boolean;
     variant?: 'inspector' | 'sheet';
+    hideHeader?: boolean;
     onToggleClaim: (
       itemId: string,
       memberId: string,
@@ -224,6 +191,7 @@
     canAssignOthers,
     canSelfClaim = false,
     variant = 'inspector',
+    hideHeader = false,
     onToggleClaim,
     onSetClaims,
     onAddItem,
@@ -258,7 +226,13 @@
   let members = $derived(detail.members ?? []);
   let allMemberIds = $derived(members.map((m) => m.id));
   let memberById = $derived(new Map(members.map((m) => [m.id, m])));
+  let badgeMap = $derived(buildMemberBadgeMap(members));
   let payer = $derived(memberById.get(detail.expense.paid_by_member_id) ?? null);
+
+  function getMemberBadge(memberId: string | undefined | null): MemberBadge {
+    if (!memberId) return FALLBACK_MEMBER_BADGE;
+    return badgeMap.get(memberId) ?? FALLBACK_MEMBER_BADGE;
+  }
 
   let breakdownByMember = $derived.by(() => {
     const map = new Map<string, ItemizedMemberBreakdown>();
@@ -330,10 +304,29 @@
   let taxInputEl = $state<HTMLInputElement | null>(null);
 
   let receiptLightboxOpen = $state(false);
+  let peopleOpen = $state(false);
+  let isNarrowViewport = $state(
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false,
+  );
+
+  export function openReceipt(): void {
+    if (detail.has_receipt && detail.receipt_id) {
+      receiptLightboxOpen = true;
+    }
+  }
 
   let pendingCount = $state(0);
   let errorNotice = $state<{ message: string; code?: string } | null>(null);
   let lastExpenseId = $state('');
+
+  $effect(() => {
+    const handleViewportResize = () => {
+      isNarrowViewport = window.innerWidth < 640;
+    };
+    handleViewportResize();
+    window.addEventListener('resize', handleViewportResize, { passive: true });
+    return () => window.removeEventListener('resize', handleViewportResize);
+  });
 
   // Reset transient UI when switching to a different expense
   $effect(() => {
@@ -348,6 +341,7 @@
       addingItem = false;
       editingItemId = null;
       extrasOpen = false;
+      peopleOpen = false;
       expandedItemIds = {};
       errorNotice = null;
       receiptLightboxOpen = false;
@@ -431,7 +425,7 @@
   let brushDotColor = $derived.by(() => {
     if (!brush) return 'var(--focus-ring)';
     if (brush.type === 'all') return 'var(--focus-ring)';
-    return getMemberAvatarTheme(brush.memberId).dot;
+    return getMemberBadge(brush.memberId).dot;
   });
 
   let brushedMember = $derived(
@@ -444,7 +438,13 @@
 
   // Picker positioning
   function updatePickerPosition(): void {
-    if (!picker || !picker.anchorEl.isConnected) return;
+    if (!picker) return;
+    if (isNarrowViewport) {
+      pickerStyle = '';
+      pickerPlacedAbove = false;
+      return;
+    }
+    if (!picker.anchorEl.isConnected) return;
     const rect = picker.anchorEl.getBoundingClientRect();
     const margin = 8;
     const gap = 6;
@@ -710,10 +710,11 @@
         scopeQty > 1
           ? `${member.display_name} · ${count} of ${scopeQty}${count === scopeQty ? ' (tap to clear all)' : ' (tap to add to all)'}`
           : `${member.display_name}${count > 0 ? ' · tap to remove' : ' · tap to add'}`;
+      const badge = getMemberBadge(member.id);
       return {
         member,
-        initials: getInitials(member.display_name),
-        style: avatarThemeStyle(member.id),
+        initials: badge.initials,
+        style: badge.style,
         state,
         count,
         scopeQty,
@@ -728,19 +729,24 @@
     const shownClaimedEntries = claimedEntries.slice(0, maxShown);
     const extraClaimedCount = Math.max(0, claimedEntries.length - shownClaimedEntries.length);
 
+    const singleExcludedBadge = singleExcludedMember
+      ? getMemberBadge(singleExcludedMember.id)
+      : null;
+
     return {
       scopeQty,
       label,
       allOn,
       pickerOpen,
-      singleExcluded: singleExcludedMember
-        ? {
-            member: singleExcludedMember,
-            initials: getInitials(singleExcludedMember.display_name),
-            firstName: firstName(singleExcludedMember.display_name),
-            style: avatarThemeStyle(singleExcludedMember.id),
-          }
-        : null,
+      singleExcluded:
+        singleExcludedMember && singleExcludedBadge
+          ? {
+              member: singleExcludedMember,
+              initials: singleExcludedBadge.initials,
+              firstName: firstName(singleExcludedMember.display_name),
+              style: singleExcludedBadge.style,
+            }
+          : null,
       allMemberEntries,
       shownClaimedEntries,
       extraClaimedCount,
@@ -784,11 +790,40 @@
         ? `${qty} × ${formatMinor(unitAmts[0], paidCurrency)}`
         : `≈ ${formatMinor(unitAmts[0], paidCurrency)} ea`;
     }
-    const claimants = getItemClaimedMemberIds(item);
-    if (claimants.length > 1) {
-      return `split ${claimants.length} ways`;
-    }
     return '';
+  }
+
+  function formatNameList(list: GroupMember[]): string {
+    if (list.length === 0) return '';
+    if (list.length === 1) return firstName(list[0].display_name);
+    if (list.length === 2) {
+      return `${firstName(list[0].display_name)}, ${firstName(list[1].display_name)}`;
+    }
+    return `${firstName(list[0].display_name)}, ${firstName(list[1].display_name)} +${list.length - 2}`;
+  }
+
+  function selfItemSubtext(item: ExpenseItem, unitIndex: number | null): string {
+    const qty = normalizeQty(item);
+    const { countByMember } = getScopeCounts(item, unitIndex);
+    const myCount = currentMemberId ? (countByMember.get(currentMemberId) ?? 0) : 0;
+
+    if (unitIndex === null && qty > 1) {
+      const base = itemSubtext(item);
+      if (myCount > 0) {
+        return `${base} · you’re on ${myCount} of ${qty}`;
+      }
+      return base;
+    }
+
+    const claimedMembers = members.filter((m) => (countByMember.get(m.id) ?? 0) > 0);
+    if (myCount > 0) {
+      const others = claimedMembers.filter((m) => m.id !== currentMemberId);
+      if (others.length === 0) return 'Just you';
+      return `with ${formatNameList(others)}`;
+    }
+
+    if (claimedMembers.length === 0) return '';
+    return formatNameList(claimedMembers);
   }
 
   // Precomputed view models (runes-idiomatic, zero {@const} in markup)
@@ -807,6 +842,7 @@
               scope: buildScopeViewModel(item, unitIndex, true),
               brushState: computeBrushState(item, unitIndex),
               selfState: computeSelfState(item, unitIndex),
+              selfSubtext: selfItemSubtext(item, unitIndex),
             };
           })
         : [];
@@ -821,6 +857,7 @@
         isEditing: editingItemId === item.id,
         formattedAmount: formatMinor(item.amount_minor, paidCurrency),
         subtext: itemSubtext(item),
+        selfSubtext: selfItemSubtext(item, null),
         scope: buildScopeViewModel(item, null, false),
         brushState: computeBrushState(item, null),
         selfState: computeSelfState(item, null),
@@ -869,10 +906,11 @@
         settleAction = 'settle';
       }
 
+      const badge = getMemberBadge(member.id);
       return {
         member,
-        initials: getInitials(member.display_name),
-        style: avatarThemeStyle(member.id),
+        initials: badge.initials,
+        style: badge.style,
         isPayer,
         isYou,
         isBrushing: brush?.type === 'member' && brush.memberId === member.id,
@@ -899,10 +937,11 @@
       const count = countByMember.get(member.id) ?? 0;
       const state: 'on' | 'part' | 'off' =
         count === 0 ? 'off' : count === scopeQty ? 'on' : 'part';
+      const badge = getMemberBadge(member.id);
       return {
         member,
-        initials: getInitials(member.display_name),
-        style: avatarThemeStyle(member.id),
+        initials: badge.initials,
+        style: badge.style,
         state,
         count,
         scopeQty,
@@ -1283,164 +1322,92 @@
   class={[
     'ei-sheet',
     variant === 'sheet' && 'ei-sheet-variant',
+    !canAssignOthers && 'ei-mode-self',
     pendingCount > 0 && 'ei-busy',
   ]}
   style="--brush-dot:{brushDotColor};"
 >
   <!-- Header -->
-  <div class="ei-head">
-    <div class="ei-title-row">
-      <h2 class="ei-title" title={detail.expense.title}>{detail.expense.title}</h2>
-      {#if canAssignOthers && onCopyLink}
-        <button
-          type="button"
-          class={['ei-btn', copiedLink && 'ei-btn-copied']}
-          onclick={handleCopyLinkClick}
-          aria-label="Copy share link"
-        >
-          <Icon name={copiedLink ? 'check' : 'link'} size={13} />
-          <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
-        </button>
-      {/if}
-      {#if showOverflowMenu}
-        <button
-          bind:this={menuTriggerEl}
-          type="button"
-          class={['ei-btn', 'ei-btn-icon', menuOpen && 'ei-btn-active']}
-          onclick={() => {
-            if (menuOpen) closeMenu();
-            else menuOpen = true;
-          }}
-          aria-label="More actions"
-          aria-expanded={menuOpen}
-          aria-haspopup="menu"
-        >
-          <Icon name="more-horizontal" size={14} />
-        </button>
-      {/if}
-    </div>
-
-    <div class="ei-total mono-num">
-      {formatMinor(detail.summary.total_minor, paidCurrency)}
-      {#if isForeignFx}
-        <span class="ei-total-fx">
-          ≈ {formatMinor(detail.summary.settle_total_minor, settleCurrency)}
-        </span>
-      {/if}
-    </div>
-
-    <div class="ei-meta">
-      <span>{formatExpenseDate(detail.expense.expense_date)}</span>
-      <span class="ei-dot-sep" aria-hidden="true">·</span>
-      <span class="ei-paid-by">
-        Paid by
-        {#if payer}
-          <span
-            class="ei-av ei-av-on ei-av-xs"
-            style={avatarThemeStyle(payer.id)}
-            aria-hidden="true"
-          >
-            {getInitials(payer.display_name)}
-          </span>
-          <span class="ei-payer-name">{payer.display_name}</span>
-        {:else}
-          <span class="ei-payer-name">Unknown</span>
-        {/if}
-      </span>
-      {#if detail.has_receipt && detail.receipt_id}
-        <span class="ei-dot-sep" aria-hidden="true">·</span>
-        <button
-          type="button"
-          class="ei-receipt-link"
-          onclick={() => (receiptLightboxOpen = true)}
-        >
-          <Icon name="image" size={12} />
-          <span>Receipt</span>
-        </button>
-      {/if}
-    </div>
-
-    {#if menuOpen && showOverflowMenu}
-      <div bind:this={menuEl} class="ei-menu" role="menu">
-        {#if onResetLink}
+  {#if !hideHeader}
+    <div class="ei-head">
+      <div class="ei-title-row">
+        <h2 class="ei-title" title={detail.expense.title}>{detail.expense.title}</h2>
+        {#if canAssignOthers && onCopyLink}
           <button
             type="button"
-            class="ei-menu-item"
-            role="menuitem"
-            disabled={resettingLink}
-            onclick={handleResetLinkClick}
+            class={['ei-btn', copiedLink && 'ei-btn-copied']}
+            onclick={handleCopyLinkClick}
+            aria-label="Copy share link"
           >
-            <Icon name="refresh" size={14} />
-            <span>
-              Reset share link
-              <small>The old link stops working</small>
-            </span>
+            <Icon name={copiedLink ? 'check' : 'link'} size={13} />
+            <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
           </button>
         {/if}
-
-        {#if onAddPerson}
-          {#if onResetLink}
-            <div class="ei-menu-sep"></div>
-          {/if}
-          {#if addingPerson}
-            <form class="ei-menu-form" onsubmit={handleAddPersonSubmit}>
-              <input
-                bind:this={newPersonInputEl}
-                type="text"
-                class="ei-inp"
-                placeholder="Name, e.g. Mia Chen"
-                maxlength="60"
-                bind:value={newPersonName}
-                readonly={submittingPerson}
-                aria-label="Person display name"
-              />
-              <button
-                type="submit"
-                class="ei-btn ei-btn-primary"
-                disabled={submittingPerson || !newPersonName.trim()}
-              >
-                Add
-              </button>
-            </form>
-          {:else}
-            <button
-              type="button"
-              class="ei-menu-item"
-              role="menuitem"
-              onclick={openAddPerson}
-            >
-              <Icon name="user-plus" size={14} />
-              <span>
-                Add person
-                <small>Appears as a new circle on every item</small>
-              </span>
-            </button>
-          {/if}
-        {/if}
-
-        {#if onDeleteExpense}
-          {#if onResetLink || onAddPerson}
-            <div class="ei-menu-sep"></div>
-          {/if}
+        {#if showOverflowMenu}
           <button
+            bind:this={menuTriggerEl}
             type="button"
-            class="ei-menu-item ei-menu-danger"
-            role="menuitem"
-            disabled={deletingExpense}
-            onclick={handleDeleteExpenseClick}
+            class={['ei-btn', 'ei-btn-icon', menuOpen && 'ei-btn-active']}
+            onclick={() => {
+              if (menuOpen) closeMenu();
+              else menuOpen = true;
+            }}
+            aria-label="More actions"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
           >
-            <Icon name="trash" size={14} />
-            <span>
-              {confirmDeleteExpense ? 'Confirm delete expense?' : 'Delete expense'}
-              {#if confirmDeleteExpense}
-                <small>Click again to permanently remove</small>
-              {/if}
-            </span>
+            <Icon name="more-horizontal" size={14} />
           </button>
         {/if}
       </div>
-    {/if}
-  </div>
+
+      <div class="ei-total mono-num">
+        {formatMinor(detail.summary.total_minor, paidCurrency)}
+        {#if isForeignFx}
+          <span class="ei-total-fx">
+            ≈ {formatMinor(detail.summary.settle_total_minor, settleCurrency)}
+          </span>
+        {/if}
+      </div>
+
+      <div class="ei-meta">
+        <span>{formatExpenseDate(detail.expense.expense_date)}</span>
+        <span class="ei-dot-sep" aria-hidden="true">·</span>
+        <span class="ei-paid-by">
+          Paid by
+          {#if payer}
+            <span
+              class="ei-av ei-av-on ei-av-xs"
+              style={getMemberBadge(payer.id).style}
+              aria-hidden="true"
+            >
+              {getMemberBadge(payer.id).initials}
+            </span>
+            <span class="ei-payer-name">{payer.display_name}</span>
+          {:else}
+            <span class="ei-payer-name">Unknown</span>
+          {/if}
+        </span>
+        {#if detail.has_receipt && detail.receipt_id}
+          <span class="ei-dot-sep" aria-hidden="true">·</span>
+          <button
+            type="button"
+            class="ei-receipt-link"
+            onclick={() => (receiptLightboxOpen = true)}
+          >
+            <Icon name="image" size={12} />
+            <span>Receipt</span>
+          </button>
+        {/if}
+      </div>
+
+      {#if menuOpen && showOverflowMenu && !isNarrowViewport}
+        <div bind:this={menuEl} class="ei-menu" role="menu">
+          {@render overflowMenuItems()}
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   <!-- Inline Error Notice -->
   {#if errorNotice}
@@ -1472,10 +1439,10 @@
       {:else if brushedMember}
         <span
           class="ei-av ei-av-on ei-av-sm"
-          style={avatarThemeStyle(brushedMember.id)}
+          style={getMemberBadge(brushedMember.id).style}
           aria-hidden="true"
         >
-          {getInitials(brushedMember.display_name)}
+          {getMemberBadge(brushedMember.id).initials}
         </span>
         <span class="ei-brush-who">
           Assigning <strong>{brushedMember.display_name}</strong>
@@ -1541,17 +1508,118 @@
             </button>
           </div>
         </form>
+      {:else if !canAssignOthers}
+        <!-- Clean Self-Claim Row (Thumb-Zone Right Check Circle) -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class={[
+            'ei-item',
+            'ei-item-selfclaim',
+            row.selfState === 'on' && 'ei-item-self-on',
+            row.selfState === 'part' && 'ei-item-self-part',
+          ]}
+          role="button"
+          tabindex="0"
+          aria-pressed={row.selfState === 'on'}
+          onclick={() => handleItemRowClick(row.item)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleItemRowClick(row.item);
+            }
+          }}
+        >
+          <div class="ei-sc-row">
+            <div class="ei-sc-main">
+              <div class="ei-sc-title-line">
+                <span class="ei-sc-name">{row.item.description}</span>
+                {#if row.isMulti}
+                  <button
+                    type="button"
+                    class={['ei-qty', 'ei-qty-sc', row.isExpanded && 'ei-qty-open']}
+                    aria-expanded={row.isExpanded}
+                    aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      toggleExpandUnits(row.item.id);
+                    }}
+                  >
+                    <span>{row.qtyLabel}</span>
+                    <Icon name="chevron-down" size={12} class="ei-qty-chev" />
+                  </button>
+                {/if}
+              </div>
+              {#if row.selfSubtext}
+                <div
+                  class={[
+                    'ei-sc-sub',
+                    row.selfState !== 'off' && 'ei-sc-sub-active',
+                  ]}
+                >
+                  {row.selfSubtext}
+                </div>
+              {/if}
+            </div>
+
+            <div class="ei-sc-right">
+              <span class="ei-sc-amt mono-num">{row.formattedAmount}</span>
+              {@render selfCheckCircle(row.selfState)}
+            </div>
+          </div>
+
+          {#if row.isExpanded}
+            <div class="ei-units ei-units-self">
+              {#each row.units as unit (unit.unitIndex)}
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                <div
+                  class={[
+                    'ei-unit',
+                    'ei-unit-selfclaim',
+                    unit.selfState === 'on' && 'ei-unit-self-on',
+                  ]}
+                  role="button"
+                  tabindex="0"
+                  aria-pressed={unit.selfState === 'on'}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    handleUnitRowClick(row.item, unit.unitIndex);
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleUnitRowClick(row.item, unit.unitIndex);
+                    }
+                  }}
+                >
+                  <span class="ei-unit-n mono-num">#{unit.unitIndex}</span>
+                  <span
+                    class={[
+                      'ei-unit-sc-sub',
+                      unit.selfState === 'on' && 'ei-sc-sub-active',
+                    ]}
+                  >
+                    {unit.selfSubtext}
+                  </span>
+                  <div class="ei-sc-right">
+                    <span class="ei-unit-amt mono-num">{unit.formattedAmount}</span>
+                    {@render selfCheckCircle(unit.selfState)}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
       {:else}
+        <!-- Organizer Item Row (Price Flush Right) -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div
           class={[
             'ei-item',
             row.isUnclaimed && !brush && 'ei-item-unc',
-            !canAssignOthers && 'ei-item-selfclaim',
-            !canAssignOthers && row.selfState === 'on' && 'ei-item-self-on',
-            canAssignOthers && Boolean(brush) && 'ei-item-brushable',
-            canAssignOthers && row.brushState === 'on' && 'ei-item-brush-on',
-            canAssignOthers && row.brushState === 'part' && 'ei-item-brush-part',
+            Boolean(brush) && 'ei-item-brushable',
+            row.brushState === 'on' && 'ei-item-brush-on',
+            row.brushState === 'part' && 'ei-item-brush-part',
           ]}
           role={isInteractiveItemRow ? 'button' : undefined}
           tabindex={isInteractiveItemRow ? 0 : undefined}
@@ -1569,23 +1637,6 @@
           }}
         >
           <div class="ei-item-top">
-            {#if !canAssignOthers}
-              <span
-                class={[
-                  'ei-self-check',
-                  row.selfState === 'on' && 'ei-self-check-on',
-                  row.selfState === 'part' && 'ei-self-check-part',
-                ]}
-                aria-hidden="true"
-              >
-                {#if row.selfState === 'on'}
-                  <Icon name="check" size={11} strokeWidth={2.5} />
-                {:else if row.selfState === 'part'}
-                  <span class="ei-self-dot"></span>
-                {/if}
-              </span>
-            {/if}
-
             {#if row.isMulti}
               <button
                 type="button"
@@ -1606,54 +1657,56 @@
               {row.item.description}
             </span>
 
-            {#if canAssignOthers && row.brushState === 'on'}
+            {#if row.brushState === 'on'}
               <span class="ei-brush-check" aria-hidden="true">
                 <Icon name="check" size={12} strokeWidth={2.4} />
               </span>
             {/if}
 
             <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
-
-            {#if canAssignOthers && onUpdateItem}
-              <button
-                type="button"
-                class="ei-item-act"
-                aria-label="Edit {row.item.description}"
-                title="Edit item"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  startEditItem(row.item);
-                }}
-              >
-                <Icon name="edit" size={11} />
-              </button>
-            {/if}
-
-            {#if canAssignOthers && onDeleteItem && detail.items.length > 1}
-              <button
-                type="button"
-                class="ei-item-x"
-                aria-label="Remove {row.item.description}"
-                title="Remove item"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  handleDeleteItemClick(row.item);
-                }}
-              >
-                <Icon name="x" size={12} />
-              </button>
-            {/if}
           </div>
 
-          <!-- Claimants strip -->
+          <!-- Claimants strip + quiet right-aligned subtext & edit/delete actions -->
           <div class="ei-item-avs">
-            {#if canAssignOthers}
-              {@render organizerStrip(row.item, null, row.scope, false)}
-            {:else}
-              {@render selfClaimStrip(row.scope, false)}
-            {/if}
-            {#if row.subtext}
-              <span class="ei-item-sub mono-num">{row.subtext}</span>
+            {@render organizerStrip(row.item, null, row.scope, false)}
+            {#if row.subtext || (!brush && (onUpdateItem || (onDeleteItem && detail.items.length > 1)))}
+              <div class="ei-item-avs-right">
+                {#if row.subtext}
+                  <span class="ei-item-sub mono-num">{row.subtext}</span>
+                {/if}
+                {#if !brush && (onUpdateItem || (onDeleteItem && detail.items.length > 1))}
+                  <div class="ei-item-actions">
+                    {#if onUpdateItem}
+                      <button
+                        type="button"
+                        class="ei-item-act"
+                        aria-label="Edit {row.item.description}"
+                        title="Edit item"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          startEditItem(row.item);
+                        }}
+                      >
+                        <Icon name="edit" size={12} />
+                      </button>
+                    {/if}
+                    {#if onDeleteItem && detail.items.length > 1}
+                      <button
+                        type="button"
+                        class="ei-item-x"
+                        aria-label="Remove {row.item.description}"
+                        title="Remove item"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteItemClick(row.item);
+                        }}
+                      >
+                        <Icon name="x" size={12} />
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
             {/if}
           </div>
 
@@ -1665,9 +1718,8 @@
                 <div
                   class={[
                     'ei-unit',
-                    !canAssignOthers && 'ei-unit-selfclaim',
-                    canAssignOthers && Boolean(brush) && 'ei-unit-brushable',
-                    canAssignOthers && unit.brushState === 'on' && 'ei-unit-brush-on',
+                    Boolean(brush) && 'ei-unit-brushable',
+                    unit.brushState === 'on' && 'ei-unit-brush-on',
                   ]}
                   role={isInteractiveItemRow ? 'button' : undefined}
                   tabindex={isInteractiveItemRow ? 0 : undefined}
@@ -1685,27 +1737,9 @@
                     }
                   }}
                 >
-                  {#if !canAssignOthers}
-                    <span
-                      class={[
-                        'ei-self-check',
-                        'ei-self-check-sm',
-                        unit.selfState === 'on' && 'ei-self-check-on',
-                      ]}
-                      aria-hidden="true"
-                    >
-                      {#if unit.selfState === 'on'}
-                        <Icon name="check" size={10} strokeWidth={2.5} />
-                      {/if}
-                    </span>
-                  {/if}
                   <span class="ei-unit-n mono-num">#{unit.unitIndex}</span>
                   <div class="ei-unit-avs">
-                    {#if canAssignOthers}
-                      {@render organizerStrip(row.item, unit.unitIndex, unit.scope, true)}
-                    {:else}
-                      {@render selfClaimStrip(unit.scope, true)}
-                    {/if}
+                    {@render organizerStrip(row.item, unit.unitIndex, unit.scope, true)}
                   </div>
                   <span class="ei-unit-amt mono-num">{unit.formattedAmount}</span>
                 </div>
@@ -1782,6 +1816,9 @@
       onclick={toggleExtras}
     >
       <span class="ei-extras-lbl">{extrasTitle}</span>
+      {#if canAssignOthers}
+        <Icon name="chevron-right" size={14} class="ei-extras-chev" />
+      {/if}
       {#if extrasDetailLabel}
         <span class="ei-extras-detail">{extrasDetailLabel}</span>
       {/if}
@@ -1789,7 +1826,11 @@
       <span class="ei-extras-val mono-num">
         {formatMinor(detail.summary.extras_net_minor, paidCurrency, { signed: true })}
       </span>
-      <Icon name="chevron-right" size={14} class="ei-extras-chev" />
+      {#if !canAssignOthers}
+        <span class="ei-right-slot" aria-hidden="true">
+          <Icon name="chevron-right" size={14} class="ei-extras-chev" />
+        </span>
+      {/if}
     </button>
 
     {#if extrasOpen}
@@ -1940,11 +1981,11 @@
     {/if}
   </div>
 
-  <!-- Merged People List -->
-  <div class="ei-people">
-    <div class="ei-people-head">
-      <span class="ei-sec-label">People</span>
-      {#if canAssignOthers}
+  <!-- Merged People List (always expanded in organizer mode; collapsed toggle in self-claim mode) -->
+  {#if canAssignOthers}
+    <div class="ei-people">
+      <div class="ei-people-head">
+        <span class="ei-sec-label">People</span>
         <span class="ei-spacer"></span>
         <span class="ei-ph-hint">Tap to assign</span>
         <button
@@ -1955,77 +1996,224 @@
         >
           Everyone
         </button>
-      {/if}
-    </div>
+      </div>
 
-    {#each personRows as row (row.member.id)}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div
-        class={[
-          'ei-person',
-          canAssignOthers && 'ei-person-brushable',
-          row.isBrushing && 'ei-person-brushing',
-        ]}
-        role={canAssignOthers ? 'button' : undefined}
-        tabindex={canAssignOthers ? 0 : undefined}
-        title={canAssignOthers
-          ? row.isBrushing
+      {#each personRows as row (row.member.id)}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class={[
+            'ei-person',
+            'ei-person-brushable',
+            row.isBrushing && 'ei-person-brushing',
+          ]}
+          role="button"
+          tabindex="0"
+          title={row.isBrushing
             ? 'Stop assigning'
-            : `Tap, then tap items to assign ${firstName(row.member.display_name)}`
-          : undefined}
-        onclick={() => {
-          if (canAssignOthers) toggleBrushMember(row.member.id);
-        }}
-        onkeydown={(e) => {
-          if (canAssignOthers && (e.key === 'Enter' || e.key === ' ')) {
-            e.preventDefault();
-            toggleBrushMember(row.member.id);
-          }
-        }}
-      >
-        <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
-          {row.initials}
-        </span>
+            : `Tap, then tap items to assign ${firstName(row.member.display_name)}`}
+          onclick={() => toggleBrushMember(row.member.id)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              toggleBrushMember(row.member.id);
+            }
+          }}
+        >
+          <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
+            {row.initials}
+          </span>
 
-        <div class="ei-who">
-          <div class="ei-nm">
-            <span class="ei-nm-text">{row.member.display_name}</span>
-            {#if row.isYou}
-              <span class="ei-you">(you)</span>
+          <div class="ei-who">
+            <div class="ei-nm">
+              <span class="ei-nm-text">{row.member.display_name}</span>
+              {#if row.isYou}
+                <span class="ei-you">(you)</span>
+              {/if}
+            </div>
+            <div class="ei-sub">{row.subtext}</div>
+          </div>
+
+          <div class={['ei-amt', 'mono-num', row.isZero && 'ei-amt-zero']}>
+            {row.formattedShare}
+          </div>
+
+          <div class="ei-act">
+            {#if row.settleAction === 'payer'}
+              <span class="ei-payer-tag">Paid by</span>
+            {:else if row.settleAction === 'paid'}
+              <span class="ei-paid-pill">
+                <Icon name="check" size={11} strokeWidth={2.4} />
+                <span>Paid</span>
+              </span>
+            {:else if row.settleAction === 'settle' && onSettleMember}
+              <button
+                type="button"
+                class="ei-btn-settle"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onSettleMember(row.member.id, row.remainingSettleMinor);
+                }}
+              >
+                Settle
+              </button>
             {/if}
           </div>
-          <div class="ei-sub">{row.subtext}</div>
         </div>
+      {/each}
+    </div>
+  {:else}
+    <div class={['ei-people-collapsible', peopleOpen && 'ei-people-open']}>
+      <button
+        type="button"
+        class="ei-people-toggle"
+        aria-expanded={peopleOpen}
+        onclick={() => (peopleOpen = !peopleOpen)}
+      >
+        <span class="ei-people-toggle-lbl">Who’s in</span>
+        <span class="ei-people-toggle-count">
+          · {members.length} {members.length === 1 ? 'person' : 'people'}
+        </span>
+        <span class="ei-spacer"></span>
+        <span class="ei-right-slot" aria-hidden="true">
+          <Icon name="chevron-right" size={14} class="ei-people-chev" />
+        </span>
+      </button>
 
-        <div class={['ei-amt', 'mono-num', row.isZero && 'ei-amt-zero']}>
-          {row.formattedShare}
-        </div>
+      {#if peopleOpen}
+        <div class="ei-people-list-self">
+          {#each personRows as row (row.member.id)}
+            <div class="ei-person ei-person-self">
+              <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
+                {row.initials}
+              </span>
 
-        <div class="ei-act">
-          {#if row.settleAction === 'payer'}
-            <span class="ei-payer-tag">Paid by</span>
-          {:else if row.settleAction === 'paid'}
-            <span class="ei-paid-pill">
-              <Icon name="check" size={11} strokeWidth={2.4} />
-              <span>Paid</span>
-            </span>
-          {:else if row.settleAction === 'settle' && onSettleMember}
-            <button
-              type="button"
-              class="ei-btn-settle"
-              onclick={(e) => {
-                e.stopPropagation();
-                onSettleMember(row.member.id, row.remainingSettleMinor);
-              }}
-            >
-              Settle
-            </button>
-          {/if}
+              <div class="ei-who">
+                <div class="ei-nm">
+                  <span class="ei-nm-text">{row.member.display_name}</span>
+                  {#if row.isYou}
+                    <span class="ei-you">(you)</span>
+                  {/if}
+                  {#if row.settleAction === 'payer'}
+                    <span class="ei-payer-tag-inline">Paid</span>
+                  {:else if row.settleAction === 'paid'}
+                    <span class="ei-paid-pill-inline">
+                      <Icon name="check" size={10} strokeWidth={2.5} />
+                      <span>Settled</span>
+                    </span>
+                  {/if}
+                </div>
+                <div class="ei-sub">{row.subtext}</div>
+              </div>
+
+              <div class={['ei-amt', 'mono-num', row.isZero && 'ei-amt-zero']}>
+                {row.formattedShare}
+              </div>
+            </div>
+          {/each}
         </div>
-      </div>
-    {/each}
-  </div>
+      {/if}
+    </div>
+  {/if}
 </div>
+
+{#snippet overflowMenuItems()}
+  {#if onResetLink}
+    <button
+      type="button"
+      class="ei-menu-item"
+      role="menuitem"
+      disabled={resettingLink}
+      onclick={handleResetLinkClick}
+    >
+      <Icon name="refresh" size={14} />
+      <span>
+        Reset share link
+        <small>The old link stops working</small>
+      </span>
+    </button>
+  {/if}
+
+  {#if onAddPerson}
+    {#if onResetLink}
+      <div class="ei-menu-sep"></div>
+    {/if}
+    {#if addingPerson}
+      <form class="ei-menu-form" onsubmit={handleAddPersonSubmit}>
+        <input
+          bind:this={newPersonInputEl}
+          type="text"
+          class="ei-inp"
+          placeholder="Name, e.g. Mia Chen"
+          maxlength="60"
+          bind:value={newPersonName}
+          readonly={submittingPerson}
+          aria-label="Person display name"
+        />
+        <button
+          type="submit"
+          class="ei-btn ei-btn-primary"
+          disabled={submittingPerson || !newPersonName.trim()}
+        >
+          Add
+        </button>
+      </form>
+    {:else}
+      <button
+        type="button"
+        class="ei-menu-item"
+        role="menuitem"
+        onclick={openAddPerson}
+      >
+        <Icon name="user-plus" size={14} />
+        <span>
+          Add person
+          <small>Appears as a new circle on every item</small>
+        </span>
+      </button>
+    {/if}
+  {/if}
+
+  {#if onDeleteExpense}
+    {#if onResetLink || onAddPerson}
+      <div class="ei-menu-sep"></div>
+    {/if}
+    <button
+      type="button"
+      class="ei-menu-item ei-menu-danger"
+      role="menuitem"
+      disabled={deletingExpense}
+      onclick={handleDeleteExpenseClick}
+    >
+      <Icon name="trash" size={14} />
+      <span>
+        {confirmDeleteExpense ? 'Confirm delete expense?' : 'Delete expense'}
+        {#if confirmDeleteExpense}
+          <small>Click again to permanently remove</small>
+        {/if}
+      </span>
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet selfCheckCircle(state: 'on' | 'part' | 'off')}
+  <span
+    class={[
+      'ei-sc-check',
+      state === 'on' && 'ei-sc-check-on',
+      state === 'part' && 'ei-sc-check-part',
+    ]}
+    aria-hidden="true"
+  >
+    {#if state === 'on'}
+      <Icon name="check" size={13} strokeWidth={2.6} />
+    {:else if state === 'part'}
+      <svg class="ei-sc-half" viewBox="0 0 24 24" width="24" height="24">
+        <circle cx="12" cy="12" r="10.25" fill="var(--bg-selected)" stroke="var(--focus-ring)" stroke-width="1.5" />
+        <path d="M12 1.75 A10.25 10.25 0 0 0 12 22.25 Z" fill="var(--focus-ring)" />
+      </svg>
+    {/if}
+  </span>
+{/snippet}
 
 <!-- Snippets for Smart Density Claimant Strips -->
 {#snippet organizerStrip(
@@ -2229,74 +2417,46 @@
   </button>
 {/snippet}
 
-{#snippet selfClaimStrip(scope: ScopeViewModel, compact: boolean)}
-  <div class="ei-strip ei-strip-readonly">
-    {#if scope.allOn && members.length >= 4}
-      <span class={['ei-pill', 'ei-pill-on', compact && 'ei-pill-sm']}>
-        <Icon name="check" size={11} strokeWidth={2.4} />
-        <span>All {members.length}</span>
-      </span>
-    {:else if scope.singleExcluded && members.length >= 6}
-      <span class={['ei-pill', 'ei-pill-except', compact && 'ei-pill-sm']}>
-        <span>All except</span>
-        <span class="ei-av ei-av-off ei-ex-av" style={scope.singleExcluded.style}>
-          {scope.singleExcluded.initials}
-        </span>
-        <span class="ei-ex-name">{scope.singleExcluded.firstName}</span>
-      </span>
-    {:else if scope.claimedCount > 0}
-      {#each scope.shownClaimedEntries as entry (entry.member.id)}
-        <span
-          class={[
-            'ei-av',
-            entry.state === 'on' && 'ei-av-on',
-            entry.state === 'part' && 'ei-av-part',
-            compact && 'ei-av-sm',
-            entry.isMe && 'ei-av-me',
-          ]}
-          style={entry.style}
-          title={entry.scopeQty > 1
-            ? `${entry.member.display_name} · ${entry.count}/${entry.scopeQty}`
-            : entry.member.display_name}
-        >
-          <span>{entry.initials}</span>
-          {#if entry.state === 'part'}
-            <svg class="ei-av-arc" viewBox="0 0 30 30" aria-hidden="true">
-              <circle class="ei-arc-track" cx="15" cy="15" r={ARC_RADIUS} />
-              <circle
-                class="ei-arc-fill"
-                cx="15"
-                cy="15"
-                r={ARC_RADIUS}
-                stroke-dasharray={entry.arcDasharray}
-              />
-            </svg>
-            <span class="ei-av-frac mono-num">{entry.count}/{entry.scopeQty}</span>
-          {/if}
-        </span>
-      {/each}
-      {#if scope.extraClaimedCount > 0}
-        <span class={['ei-av', 'ei-av-more', 'mono-num', compact && 'ei-av-sm']}>
-          +{scope.extraClaimedCount}
-        </span>
-      {/if}
-    {:else}
-      <span class="ei-nobody-yet">Tap if you had this</span>
-    {/if}
+<!-- Portaled Mobile Overflow Menu Bottom Sheet (< 640px) -->
+{#if menuOpen && showOverflowMenu && isNarrowViewport}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div {@attach portal} class="ei-sheet-backdrop" onclick={closeMenu}></div>
+  <div
+    {@attach portal}
+    bind:this={menuEl}
+    class="ei-menu ei-menu-sheet"
+    role="menu"
+    aria-label="More actions"
+  >
+    <div class="ei-sheet-handle" aria-hidden="true"><span></span></div>
+    {@render overflowMenuItems()}
   </div>
-{/snippet}
+{/if}
 
-<!-- Portaled Member Picker Popover -->
+<!-- Portaled Member Picker Popover (Desktop) / Bottom Sheet (< 640px) -->
 {#if picker && pickerTarget}
+  {#if isNarrowViewport}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div {@attach portal} class="ei-sheet-backdrop" onclick={() => (picker = null)}></div>
+  {/if}
   <div
     {@attach portal}
     bind:this={pickerEl}
-    class={['ei-picker', pickerPlacedAbove && 'ei-picker-above']}
-    style={pickerStyle}
+    class={[
+      'ei-picker',
+      pickerPlacedAbove && !isNarrowViewport && 'ei-picker-above',
+      isNarrowViewport && 'ei-picker-sheet',
+    ]}
+    style={isNarrowViewport ? '' : pickerStyle}
     role="dialog"
     tabindex="-1"
     aria-label="Who had {pickerTarget.label}"
   >
+    {#if isNarrowViewport}
+      <div class="ei-sheet-handle" aria-hidden="true"><span></span></div>
+    {/if}
     <div class="ei-pk-head">
       <span class="ei-pk-title" title={pickerTarget.label}>{pickerTarget.label}</span>
       <button
@@ -2955,14 +3115,13 @@
     text-decoration-color: var(--border-strong);
   }
 
-  .ei-nobody-yet {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-  }
-
   /* ---------- Line Items ---------- */
   .ei-items {
     padding: 6px 8px 4px;
+  }
+
+  .ei-mode-self .ei-items {
+    padding: 0;
   }
 
   .ei-item {
@@ -2987,21 +3146,133 @@
     background: var(--border-strong);
   }
 
+  /* Self-claim mode rows: native mobile sheet feel */
   .ei-item-selfclaim {
+    padding: 0;
+    border-radius: 0;
     cursor: pointer;
     user-select: none;
+    border-bottom: 1px solid var(--border-subtle);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .ei-item-selfclaim:last-child {
+    border-bottom: none;
+  }
+
+  .ei-item-selfclaim:hover {
+    background: var(--bg-sidebar);
   }
 
   .ei-item-selfclaim:active {
     background: var(--bg-hover);
   }
 
-  .ei-item-self-on {
-    background: color-mix(in srgb, var(--bg-selected) 48%, transparent);
+  .ei-item-self-on,
+  .ei-item-self-part {
+    background: color-mix(in srgb, var(--bg-selected) 46%, transparent);
   }
 
-  .ei-item-self-on:hover {
-    background: var(--bg-selected);
+  .ei-item-self-on:hover,
+  .ei-item-self-part:hover {
+    background: color-mix(in srgb, var(--bg-selected) 78%, transparent);
+  }
+
+  .ei-sc-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 58px;
+    padding: 11px 18px;
+  }
+
+  .ei-sc-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .ei-sc-title-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .ei-sc-name {
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--ink-primary);
+    min-width: 0;
+    overflow: hidden;
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .ei-sc-sub {
+    font-size: 12.5px;
+    line-height: 1.3;
+    color: var(--ink-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ei-sc-sub-active {
+    color: #2563eb;
+  }
+
+  .ei-sc-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+
+  .ei-sc-amt {
+    font-size: 14.5px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    text-align: right;
+  }
+
+  .ei-sc-check {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-strong);
+    background: var(--bg-canvas);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--ink-inverse);
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-sc-check-on {
+    background: var(--focus-ring);
+    border-color: var(--focus-ring);
+  }
+
+  .ei-sc-check-part {
+    border: none;
+    background: transparent;
+  }
+
+  .ei-sc-half {
+    display: block;
+    width: 24px;
+    height: 24px;
   }
 
   .ei-item-brushable {
@@ -3041,44 +3312,6 @@
     flex-shrink: 0;
   }
 
-  .ei-self-check {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 1.5px solid var(--border-strong);
-    background: var(--bg-canvas);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    color: var(--ink-inverse);
-    transition:
-      background var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out);
-  }
-
-  .ei-self-check-sm {
-    width: 15px;
-    height: 15px;
-  }
-
-  .ei-self-check-on {
-    background: var(--focus-ring);
-    border-color: var(--focus-ring);
-  }
-
-  .ei-self-check-part {
-    border-color: var(--focus-ring);
-    background: var(--bg-selected);
-  }
-
-  .ei-self-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--focus-ring);
-  }
-
   .ei-item-top {
     display: flex;
     align-items: center;
@@ -3100,12 +3333,13 @@
     font-size: 13px;
     font-weight: 500;
     flex-shrink: 0;
+    text-align: right;
   }
 
   .ei-qty {
-    height: 20px;
-    padding: 0 3px 0 6px;
-    border-radius: 5px;
+    height: 22px;
+    padding: 0 4px 0 6px;
+    border-radius: 6px;
     border: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
     font-family: var(--font-mono);
@@ -3113,13 +3347,23 @@
     font-weight: 600;
     display: inline-flex;
     align-items: center;
-    gap: 1px;
+    gap: 2px;
     color: var(--ink-secondary);
     flex-shrink: 0;
     transition:
       border-color var(--dur-fast) var(--ease-out),
       color var(--dur-fast) var(--ease-out),
       background var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-qty-sc {
+    height: 26px;
+    padding: 0 6px 0 8px;
+    border-radius: var(--radius-full);
+    background: var(--bg-subtle);
+    border-color: var(--border-hairline);
+    color: var(--ink-primary);
+    font-size: 11.5px;
   }
 
   .ei-qty:hover {
@@ -3140,32 +3384,48 @@
     transform: rotate(180deg);
   }
 
+  .ei-item-avs {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .ei-item-avs-right {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .ei-item-sub {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  .ei-item-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
   .ei-item-act,
   .ei-item-x {
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     border-radius: 5px;
     color: var(--ink-muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    opacity: 0;
     flex-shrink: 0;
     transition:
-      opacity var(--dur-fast) var(--ease-out),
       background var(--dur-fast) var(--ease-out),
-      color var(--dur-fast);
-  }
-
-  .ei-item-x {
-    margin-right: -4px;
-  }
-
-  .ei-item:hover .ei-item-act,
-  .ei-item:hover .ei-item-x,
-  .ei-item-act:focus-visible,
-  .ei-item-x:focus-visible {
-    opacity: 1;
+      color var(--dur-fast) var(--ease-out);
   }
 
   .ei-item-act:hover {
@@ -3178,23 +3438,24 @@
     color: var(--neg-ink);
   }
 
-  .ei-item-avs {
-    display: flex;
-    gap: 6px;
-    margin-top: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
+  @media (hover: hover) and (min-width: 640px) {
+    .ei-item-actions {
+      max-width: 0;
+      opacity: 0;
+      overflow: hidden;
+      margin-left: 0;
+      transition:
+        max-width 160ms var(--ease-out),
+        opacity 140ms var(--ease-out),
+        margin-left 160ms var(--ease-out);
+    }
 
-  .ei-item-selfclaim .ei-item-avs {
-    padding-left: 26px;
-  }
-
-  .ei-item-sub {
-    margin-left: auto;
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    white-space: nowrap;
+    .ei-item:hover .ei-item-actions,
+    .ei-item:focus-within .ei-item-actions {
+      max-width: 56px;
+      opacity: 1;
+      margin-left: 4px;
+    }
   }
 
   /* ---------- Discrete Units ---------- */
@@ -3206,6 +3467,15 @@
     flex-direction: column;
     gap: 2px;
     animation: ei-unfold 200ms var(--ease-out);
+  }
+
+  .ei-units-self {
+    margin: 0;
+    padding: 2px 0 6px;
+    border-left: none;
+    background: color-mix(in srgb, var(--bg-sidebar) 65%, var(--bg-canvas));
+    border-top: 1px solid var(--border-subtle);
+    gap: 0;
   }
 
   @keyframes ei-unfold {
@@ -3223,7 +3493,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 6px;
+    padding: 5px 0 5px 6px;
     border-radius: 6px;
     transition: background var(--dur-fast) var(--ease-out);
   }
@@ -3232,7 +3502,33 @@
     background: var(--bg-hover);
   }
 
-  .ei-unit-selfclaim,
+  .ei-unit-selfclaim {
+    min-height: 44px;
+    padding: 8px 18px 8px 30px;
+    border-radius: 0;
+    gap: 10px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .ei-unit-selfclaim:hover {
+    background: var(--bg-hover);
+  }
+
+  .ei-unit-self-on {
+    background: color-mix(in srgb, var(--bg-selected) 55%, transparent);
+  }
+
+  .ei-unit-sc-sub {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--ink-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .ei-unit-brushable {
     cursor: pointer;
   }
@@ -3247,9 +3543,9 @@
   }
 
   .ei-unit-n {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--ink-muted);
-    width: 20px;
+    width: 24px;
     flex-shrink: 0;
   }
 
@@ -3262,9 +3558,16 @@
 
   .ei-unit-amt {
     margin-left: auto;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--ink-secondary);
     flex-shrink: 0;
+    text-align: right;
+  }
+
+  .ei-unit-selfclaim .ei-unit-amt {
+    margin-left: 0;
+    font-size: 13.5px;
+    color: var(--ink-primary);
   }
 
   /* ---------- Inline Add / Edit Form ---------- */
@@ -3374,11 +3677,27 @@
     display: flex;
     align-items: center;
     width: 100%;
+    min-height: 44px;
     padding: 11px 18px;
     gap: 8px;
     color: var(--ink-secondary);
     text-align: left;
     transition: background var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-mode-self .ei-extras-row {
+    gap: 12px;
+    min-height: 52px;
+  }
+
+  .ei-right-slot {
+    width: 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--ink-muted);
   }
 
   .ei-extras-row:hover {
@@ -3390,6 +3709,11 @@
     font-weight: 500;
     font-size: 13px;
     white-space: nowrap;
+  }
+
+  .ei-mode-self .ei-extras-lbl,
+  .ei-mode-self .ei-extras-val {
+    font-size: 14px;
   }
 
   .ei-extras-detail {
@@ -3406,6 +3730,7 @@
     font-weight: 500;
     font-size: 13px;
     white-space: nowrap;
+    text-align: right;
   }
 
   .ei-extras-row :global(.ei-extras-chev) {
@@ -3615,7 +3940,157 @@
     transform: scale(0.96);
   }
 
-  /* ---------- Portaled Member Picker Popover ---------- */
+  /* ---------- Collapsible People Row (Self-Claim Mode) ---------- */
+  .ei-people-collapsible {
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  .ei-people-toggle {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 52px;
+    padding: 11px 18px;
+    gap: 6px;
+    text-align: left;
+    color: var(--ink-primary);
+    transition: background var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-people-toggle:hover {
+    background: var(--bg-sidebar);
+  }
+
+  .ei-people-toggle-lbl {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  .ei-people-toggle-count {
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+  .ei-people-toggle :global(.ei-people-chev) {
+    color: var(--ink-muted);
+    transition: transform var(--dur-normal) var(--ease-out);
+  }
+
+  .ei-people-open .ei-people-toggle :global(.ei-people-chev) {
+    transform: rotate(90deg);
+  }
+
+  .ei-people-list-self {
+    padding: 0 8px 12px;
+    animation: ei-unfold 180ms var(--ease-out);
+  }
+
+  .ei-person-self {
+    min-height: 48px;
+  }
+
+  .ei-payer-tag-inline {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    background: var(--bg-subtle);
+    border-radius: var(--radius-full);
+    padding: 1px 7px;
+    flex-shrink: 0;
+  }
+
+  .ei-paid-pill-inline {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--pos-ink);
+    background: var(--pos-bg);
+    border: 1px solid var(--pos-border);
+    border-radius: var(--radius-full);
+    padding: 1px 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  /* ---------- Portaled Mobile Bottom Sheets & Member Picker ---------- */
+  :global(.ei-sheet-backdrop) {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-popover) - 1);
+    background: rgba(15, 23, 42, 0.36);
+    backdrop-filter: blur(2px);
+    animation: ei-fade-in 140ms ease-out;
+  }
+
+  @keyframes ei-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes ei-sheet-up {
+    from {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  .ei-sheet-handle {
+    display: flex;
+    justify-content: center;
+    padding: 6px 0 10px;
+    flex-shrink: 0;
+  }
+
+  .ei-sheet-handle span {
+    width: 36px;
+    height: 4px;
+    border-radius: var(--radius-full);
+    background: var(--border-strong);
+  }
+
+  :global(.ei-menu.ei-menu-sheet) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    width: 100%;
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding: 6px 10px calc(14px + env(safe-area-inset-bottom));
+    box-shadow: var(--shadow-modal);
+    animation: ei-sheet-up 200ms var(--ease-out);
+    transform-origin: bottom center;
+  }
+
+  :global(.ei-menu.ei-menu-sheet) .ei-menu-item {
+    min-height: 48px;
+    padding: 10px 12px;
+    font-size: 14px;
+  }
+
+  :global(.ei-menu.ei-menu-sheet) .ei-menu-form {
+    padding: 8px 6px;
+  }
+
+  :global(.ei-menu.ei-menu-sheet) .ei-inp,
+  :global(.ei-menu.ei-menu-sheet) .ei-btn {
+    height: 44px;
+    font-size: 14px;
+  }
+
   :global(.ei-picker) {
     position: fixed;
     width: 252px;
@@ -3633,6 +4108,45 @@
 
   :global(.ei-picker.ei-picker-above) {
     transform-origin: bottom left;
+  }
+
+  :global(.ei-picker.ei-picker-sheet) {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    width: 100%;
+    max-height: 74dvh;
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding: 6px 10px calc(14px + env(safe-area-inset-bottom));
+    box-shadow: var(--shadow-modal);
+    animation: ei-sheet-up 200ms var(--ease-out);
+    transform-origin: bottom center;
+  }
+
+  :global(.ei-picker.ei-picker-sheet) .ei-pk-head {
+    padding: 6px 10px 10px;
+  }
+
+  :global(.ei-picker.ei-picker-sheet) .ei-pk-title {
+    font-size: 14px;
+  }
+
+  :global(.ei-picker.ei-picker-sheet) .ei-pk-link {
+    font-size: 13.5px;
+    min-height: 36px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  :global(.ei-picker.ei-picker-sheet) .ei-pk-row {
+    height: 46px;
+    padding: 0 10px;
+    font-size: 14px;
   }
 
   .ei-pk-head {
@@ -3771,10 +4285,105 @@
     object-fit: contain;
   }
 
-  @media (hover: none) {
+  @media (max-width: 639px) {
+    .ei-head {
+      padding: 14px 16px 12px;
+    }
+
+    .ei-btn {
+      min-height: 36px;
+    }
+
+    .ei-btn-icon {
+      width: 36px;
+      height: 36px;
+    }
+
+    .ei-items {
+      padding: 4px 6px;
+    }
+
+    .ei-mode-self .ei-items {
+      padding: 0;
+    }
+
+    .ei-sc-row {
+      padding: 12px 16px;
+    }
+
+    .ei-unit-selfclaim {
+      padding: 8px 16px 8px 28px;
+    }
+
+    .ei-extras-row,
+    .ei-people-toggle {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+
+    .ei-extras-form,
+    .ei-extras-readonly {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+
     .ei-item-act,
     .ei-item-x {
-      opacity: 0.65;
+      width: 32px;
+      height: 32px;
+      opacity: 0.78;
+    }
+
+    .ei-add-btn {
+      min-height: 44px;
+      font-size: 13.5px;
+    }
+
+    .ei-person {
+      min-height: 48px;
+      padding: 8px 10px;
+    }
+
+    .ei-btn-settle {
+      min-height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+    }
+
+    .ei-av {
+      --size: 32px;
+      font-size: 10.5px;
+    }
+
+    .ei-av-sm {
+      --size: 28px;
+      font-size: 9.5px;
+    }
+
+    .ei-av-xs {
+      --size: 20px;
+      font-size: 7.5px;
+    }
+
+    .ei-pill {
+      height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+
+    .ei-pill-sm {
+      height: 28px;
+      padding: 0 10px;
+      font-size: 11.5px;
+    }
+
+    .ei-add-grid {
+      grid-template-columns: minmax(0, 1fr) 50px 88px;
+    }
+
+    .ei-inp {
+      height: 38px;
+      font-size: 14px;
     }
   }
 </style>

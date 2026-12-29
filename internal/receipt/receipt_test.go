@@ -404,7 +404,7 @@ func TestGeminiExtractor(t *testing.T) {
 			if r.Method != http.MethodPost {
 				t.Errorf("expected POST, got %s", r.Method)
 			}
-			if r.URL.Path != "/v1beta/models/gemini-2.5-flash:generateContent" {
+			if r.URL.Path != "/v1beta/models/gemini-3.5-flash-lite:generateContent" {
 				t.Errorf("unexpected path: %s", r.URL.Path)
 			}
 			if r.URL.RawQuery != "" {
@@ -424,6 +424,9 @@ func TestGeminiExtractor(t *testing.T) {
 			}
 			if genCfg["responseSchema"] == nil {
 				t.Errorf("expected responseSchema in generationConfig")
+			}
+			if _, hasThinking := genCfg["thinkingConfig"]; hasThinking {
+				t.Errorf("did not expect thinkingConfig for default model, got %v", genCfg["thinkingConfig"])
 			}
 
 			contents, _ := payload["contents"].([]any)
@@ -468,7 +471,7 @@ func TestGeminiExtractor(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		ext := NewGeminiExtractor(secretKey, "gemini-2.5-flash", srv.URL, srv.Client())
+		ext := NewGeminiExtractor(secretKey, "", srv.URL, srv.Client())
 		svc := NewService(ext, 1024*1024)
 
 		ct, res, err := svc.Scan(context.Background(), sampleJPEG, "USD")
@@ -483,6 +486,52 @@ func TestGeminiExtractor(t *testing.T) {
 		}
 		if len(res.Discrepancies) != 0 {
 			t.Fatalf("expected 0 discrepancies, got %+v", res.Discrepancies)
+		}
+	})
+
+	t.Run("sets thinkingBudget 0 for gemini-2.5-flash", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1beta/models/gemini-2.5-flash:generateContent" {
+				t.Errorf("unexpected path: %s", r.URL.Path)
+			}
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatalf("decode request body: %v", err)
+			}
+			genCfg, _ := payload["generationConfig"].(map[string]any)
+			thinkingCfg, ok := genCfg["thinkingConfig"].(map[string]any)
+			if !ok {
+				t.Fatalf("expected thinkingConfig for gemini-2.5-flash, got %v", genCfg["thinkingConfig"])
+			}
+			if thinkingCfg["thinkingBudget"] != float64(0) {
+				t.Errorf("expected thinkingBudget 0, got %v", thinkingCfg["thinkingBudget"])
+			}
+
+			extractionJSON, _ := json.Marshal(RawExtraction{
+				Merchant:    "Cafe Test",
+				ExpenseDate: "2026-03-18",
+				Currency:    "USD",
+				Items:       []RawLineItem{{Description: "Coffee", Quantity: "1", TotalPrice: "5.00"}},
+				Subtotal:    "5.00",
+				Total:       "5.00",
+				Confidence:  "high",
+			})
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []map[string]any{
+					{"content": map[string]any{"parts": []map[string]any{{"text": string(extractionJSON)}}}},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		ext := NewGeminiExtractor("key", "gemini-2.5-flash", srv.URL, srv.Client())
+		raw, err := ext.Extract(context.Background(), sampleJPEG, "image/jpeg")
+		if err != nil {
+			t.Fatalf("Extract failed: %v", err)
+		}
+		if raw.Merchant != "Cafe Test" {
+			t.Fatalf("unexpected merchant: %q", raw.Merchant)
 		}
 	})
 

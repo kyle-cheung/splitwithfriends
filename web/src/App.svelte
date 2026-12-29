@@ -2035,8 +2035,8 @@
       right: 0;
       bottom: 0;
       width: 100%;
-      height: 86dvh;
-      max-height: calc(100dvh - 40px);
+      height: 92dvh;
+      max-height: calc(100dvh - 24px);
       border-left: none;
       border-top: 1px solid var(--border-hairline);
       border-radius: 14px 14px 0 0;
@@ -2047,9 +2047,13 @@
       transition: transform 200ms var(--ease-out);
     }
 
-    .right-panel.mobile-open {
+    .right-panel.mobile-open,
+    .right-panel.inspecting.mobile-open,
+    .right-panel.inspecting.itemized.mobile-open,
+    .right-panel.collapsed.mobile-open {
       transform: translateY(0);
       pointer-events: auto;
+      visibility: visible;
     }
 
     .rp-sheet-handle {

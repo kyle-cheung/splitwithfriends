@@ -45,7 +45,7 @@ func Load() Config {
 	}
 
 	geminiAPIKey := getEnv("GEMINI_API_KEY", "")
-	geminiModel := getEnv("GEMINI_MODEL", "gemini-2.5-flash")
+	geminiModel := getEnv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 	geminiBaseURL := strings.TrimRight(getEnv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"), "/")
 
 	openAIAPIKey := getEnv("OPENAI_API_KEY", "")

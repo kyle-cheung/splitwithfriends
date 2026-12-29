@@ -3,11 +3,11 @@
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { CURRENCY_LIST } from '../currency';
+  import { buildMemberBadgeMap, FALLBACK_MEMBER_BADGE } from '../memberBadges';
   import {
     appState,
     extractErrorMessage,
     getGroupColor,
-    getInitials,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
@@ -61,7 +61,24 @@
   let removingMemberId = $state<string | null>(null);
 
   let activeGroup = $derived(appState.activeGroup);
+  let memberBadgeMap = $derived(buildMemberBadgeMap(appState.members));
   let visibleMembers = $derived(appState.members.slice(0, 4));
+
+  function badgeFor(memberId: string) {
+    return memberBadgeMap.get(memberId) ?? FALLBACK_MEMBER_BADGE;
+  }
+
+  function stackAvatarStyle(member: GroupMember): string {
+    const b = badgeFor(member.id);
+    return member.user_id
+      ? `background: ${b.bg}; color: ${b.fg}; box-shadow: 0 0 0 1px ${b.ring};`
+      : `background: ${b.bg}; color: ${b.fg}; border-color: ${b.ring};`;
+  }
+
+  function memberAvatarStyle(member: GroupMember): string {
+    const b = badgeFor(member.id);
+    return `background: ${b.bg}; color: ${b.fg}; border-color: ${b.ring};`;
+  }
   let overflowCount = $derived(Math.max(0, appState.members.length - 4));
   let balancesActive = $derived(appState.rightPanelMode === 'balances');
 
@@ -329,9 +346,10 @@
           {#each visibleMembers as member (member.id)}
             <span
               class="stack-avatar {!member.user_id ? 'unclaimed' : ''}"
+              style={stackAvatarStyle(member)}
               title="{member.display_name}{!member.user_id ? ' (Unclaimed seat)' : ''}"
             >
-              {getInitials(member.display_name)}
+              {badgeFor(member.id).initials}
             </span>
           {/each}
           {#if overflowCount > 0}
@@ -542,8 +560,11 @@
     <div class="members-list">
       {#each appState.members as member (member.id)}
         <div class="member-row">
-          <span class="member-avatar {!member.user_id ? 'unclaimed' : ''}">
-            {getInitials(member.display_name)}
+          <span
+            class="member-avatar {!member.user_id ? 'unclaimed' : ''}"
+            style={memberAvatarStyle(member)}
+          >
+            {badgeFor(member.id).initials}
           </span>
           <div class="member-info">
             <div class="member-name-line">

@@ -109,8 +109,8 @@ func TestLoadReceiptConfigDefaultsAndClamping(t *testing.T) {
 	if cfg.GeminiAPIKey != "" || cfg.OpenAIAPIKey != "" {
 		t.Errorf("expected empty API keys by default")
 	}
-	if cfg.GeminiModel != "gemini-2.5-flash" {
-		t.Errorf("expected default GeminiModel gemini-2.5-flash, got %q", cfg.GeminiModel)
+	if cfg.GeminiModel != "gemini-3.5-flash-lite" {
+		t.Errorf("expected default GeminiModel gemini-3.5-flash-lite, got %q", cfg.GeminiModel)
 	}
 	if cfg.GeminiBaseURL != "https://generativelanguage.googleapis.com" {
 		t.Errorf("expected default GeminiBaseURL, got %q", cfg.GeminiBaseURL)

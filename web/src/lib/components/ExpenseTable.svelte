@@ -9,7 +9,11 @@
     minorToInputString,
     parseToMinor,
   } from '../currency';
-  import { getInitials } from '../stores/app.svelte';
+  import {
+    buildMemberBadgeMap,
+    FALLBACK_MEMBER_BADGE,
+    type MemberBadge,
+  } from '../memberBadges';
   import { toast } from '../stores/toast.svelte';
   import type {
     DefaultSplitType,
@@ -63,46 +67,12 @@
     return 'Enter a valid amount';
   }
 
-  interface MemberAvatarTheme {
-    bg: string;
-    ink: string;
-    ring: string;
-    dot: string;
-  }
-
-  const MEMBER_AVATAR_PALETTE: MemberAvatarTheme[] = [
-    { bg: '#eff6ff', ink: '#1d4ed8', ring: '#bfdbfe', dot: '#2563eb' },
-    { bg: '#ecfdf5', ink: '#047857', ring: '#a7f3d0', dot: '#059669' },
-    { bg: '#f5f3ff', ink: '#6d28d9', ring: '#ddd6fe', dot: '#7c3aed' },
-    { bg: '#fffbeb', ink: '#b45309', ring: '#fde68a', dot: '#d97706' },
-    { bg: '#ecfeff', ink: '#0e7490', ring: '#a5f3fc', dot: '#0891b2' },
-    { bg: '#fdf2f8', ink: '#be185d', ring: '#fbcfe8', dot: '#db2777' },
-    { bg: '#eef2ff', ink: '#4338ca', ring: '#c7d2fe', dot: '#4f46e5' },
-    { bg: '#f0fdfa', ink: '#0f766e', ring: '#99f6e4', dot: '#0d9488' },
-  ];
-
-  const FALLBACK_AVATAR_THEME: MemberAvatarTheme = {
-    bg: '#f3f4f6',
-    ink: '#4b5563',
-    ring: '#d1d5db',
-    dot: '#9ca3af',
-  };
-
-  function getMemberAvatarTheme(memberId: string | undefined | null): MemberAvatarTheme {
-    if (!memberId) return FALLBACK_AVATAR_THEME;
-    let hash = 0;
-    for (let i = 0; i < memberId.length; i++) {
-      hash = (hash * 31 + memberId.charCodeAt(i)) | 0;
-    }
-    return MEMBER_AVATAR_PALETTE[Math.abs(hash) % MEMBER_AVATAR_PALETTE.length];
-  }
-
   interface SplitParticipantAvatar {
     id: string;
     name: string;
     initials: string;
     unclaimed: boolean;
-    theme: MemberAvatarTheme;
+    badge: MemberBadge;
   }
 
   interface SplitHoverParticipant {
@@ -112,7 +82,7 @@
     isYou: boolean;
     isPayer: boolean;
     unclaimed: boolean;
-    theme: MemberAvatarTheme;
+    badge: MemberBadge;
     shareMinor: number;
     pctLabel: string | null;
     isSettled: boolean;
@@ -413,6 +383,13 @@
     return map;
   });
 
+  let memberBadgeMap = $derived(buildMemberBadgeMap(members));
+
+  function getMemberBadge(memberId: string | undefined | null): MemberBadge {
+    if (!memberId) return FALLBACK_MEMBER_BADGE;
+    return memberBadgeMap.get(memberId) ?? FALLBACK_MEMBER_BADGE;
+  }
+
   let memberOrder = $derived.by(() => {
     const map = new Map<string, number>();
     members.forEach((m, i) => map.set(m.id, i));
@@ -420,13 +397,16 @@
   });
 
   let payerOptions = $derived<PopoverSelectOption[]>(
-    members.map((m) => ({
-      value: m.id,
-      label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
-      sublabel: m.user_id ? undefined : 'Unclaimed seat',
-      badge: getInitials(m.display_name),
-      dotColor: getMemberAvatarTheme(m.id).dot,
-    })),
+    members.map((m) => {
+      const badge = getMemberBadge(m.id);
+      return {
+        value: m.id,
+        label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
+        sublabel: m.user_id ? undefined : 'Unclaimed seat',
+        badge: badge.initials,
+        dotColor: badge.dot,
+      };
+    }),
   );
 
   let baseAllowedCurrencies = $derived.by(() => {
@@ -506,12 +486,13 @@
       seen.add(split.member_id);
       const m = memberMap.get(split.member_id);
       const name = m ? m.display_name : 'Unknown';
+      const badge = m ? getMemberBadge(m.id) : FALLBACK_MEMBER_BADGE;
       list.push({
         id: split.member_id,
         name,
-        initials: m ? getInitials(m.display_name) : '?',
+        initials: badge.initials,
         unclaimed: m ? !m.user_id : true,
-        theme: m ? getMemberAvatarTheme(m.id) : FALLBACK_AVATAR_THEME,
+        badge,
       });
     }
     list.sort((a, b) => {
@@ -1110,9 +1091,9 @@
         expense.split_type === 'equal' && expense.split_scope === 'all_group';
       const payerMember = memberMap.get(expense.paid_by_member_id);
       const payerUnclaimed = payerMember ? !payerMember.user_id : true;
-      const payerTheme = payerMember
-        ? getMemberAvatarTheme(payerMember.id)
-        : FALLBACK_AVATAR_THEME;
+      const payerBadge = payerMember
+        ? getMemberBadge(payerMember.id)
+        : FALLBACK_MEMBER_BADGE;
       const payerTooltip = formatPayerTooltip(payerMember, hasSettledSplits);
       const splitParticipants = getSplitParticipants(expense);
       const splitSummary = formatSplitSummary(expense, splitParticipants, hasBackfillDot);
@@ -1132,7 +1113,7 @@
         hasSettledSplits,
         hasBackfillDot,
         payerUnclaimed,
-        payerTheme,
+        payerBadge,
         payerTooltip,
         splitModeBadge: splitModeBadge(expense.split_type),
         visibleParticipants: splitParticipants.slice(0, 3),
@@ -1216,14 +1197,15 @@
         expense.split_type === 'percentage' && sp.input_value_minor != null
           ? formatBps(sp.input_value_minor)
           : null;
+      const badge = m ? getMemberBadge(m.id) : FALLBACK_MEMBER_BADGE;
       return {
         id: sp.member_id,
         name,
-        initials: m ? getInitials(m.display_name) : '?',
+        initials: badge.initials,
         isYou: sp.member_id === currentMemberId,
         isPayer,
         unclaimed: m ? !m.user_id : true,
-        theme: m ? getMemberAvatarTheme(m.id) : FALLBACK_AVATAR_THEME,
+        badge,
         shareMinor: sp.share_minor,
         pctLabel,
         isSettled,
@@ -1433,7 +1415,7 @@
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <span
                 class="et-paid-wrap {row.payerUnclaimed ? 'is-unclaimed' : ''} {row.hasSettledSplits ? 'is-locked' : ''}"
-                style="--avatar-bg:{row.payerTheme.bg};--avatar-ink:{row.payerTheme.ink};--avatar-ring:{row.payerTheme.ring};"
+                style="--avatar-bg:{row.payerBadge.bg};--avatar-ink:{row.payerBadge.fg};--avatar-ring:{row.payerBadge.ring};"
                 title={row.payerTooltip}
                 onclick={(e) => e.stopPropagation()}
               >
@@ -1511,7 +1493,7 @@
                       <span
                         class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
                         style={!p.unclaimed
-                          ? `--ma-bg:${p.theme.bg};--ma-ink:${p.theme.ink};--ma-ring:${p.theme.ring};`
+                          ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
                           : undefined}
                       >
                         {p.initials}
@@ -1772,7 +1754,7 @@
                 <span
                   class="et-shc-avatar {p.unclaimed ? 'unclaimed' : ''}"
                   style={!p.unclaimed
-                    ? `--ma-bg:${p.theme.bg};--ma-ink:${p.theme.ink};--ma-ring:${p.theme.ring};`
+                    ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
                     : undefined}
                 >
                   {p.initials}

@@ -5,8 +5,12 @@
   import { APIError, api } from '../api/client';
   import { formatMinor, minorToInputString } from '../currency';
   import {
+    buildMemberBadgeMap,
+    getFallbackBadge,
+    type MemberBadge,
+  } from '../memberBadges';
+  import {
     extractErrorMessage,
-    getInitials,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
   import type { GroupMember, SharedExpenseResponse, User } from '../types';
@@ -27,30 +31,21 @@
     onGoHome,
   }: Props = $props();
 
-  interface MemberAvatarTheme {
-    bg: string;
-    ink: string;
-    ring: string;
-  }
-
-  const MEMBER_AVATAR_PALETTE: MemberAvatarTheme[] = [
-    { bg: '#eff6ff', ink: '#1d4ed8', ring: '#bfdbfe' },
-    { bg: '#ecfdf5', ink: '#047857', ring: '#a7f3d0' },
-    { bg: '#f5f3ff', ink: '#6d28d9', ring: '#ddd6fe' },
-    { bg: '#fffbeb', ink: '#b45309', ring: '#fde68a' },
-    { bg: '#ecfeff', ink: '#0e7490', ring: '#a5f3fc' },
-    { bg: '#fdf2f8', ink: '#be185d', ring: '#fbcfe8' },
-    { bg: '#eef2ff', ink: '#4338ca', ring: '#c7d2fe' },
-    { bg: '#f0fdfa', ink: '#0f766e', ring: '#99f6e4' },
+  const MONTHS_SHORT = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
   ];
 
-  function avatarThemeStyle(seed: string): string {
-    let hash = 0;
-    for (let i = 0; i < seed.length; i++) {
-      hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-    }
-    const t = MEMBER_AVATAR_PALETTE[Math.abs(hash) % MEMBER_AVATAR_PALETTE.length];
-    return `--av-bg:${t.bg};--av-ink:${t.ink};--av-ring:${t.ring};`;
+  function formatExpenseDate(isoDate: string): string {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((isoDate || '').trim());
+    if (!m) return isoDate || '';
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return isoDate;
+    const nowYear = new Date().getFullYear();
+    const base = `${MONTHS_SHORT[month - 1]} ${day}`;
+    return year !== nowYear ? `${base}, ${year}` : base;
   }
 
   function firstName(name: string): string {
@@ -88,6 +83,8 @@
   let reqSeq = 0;
   let loadedToken = '';
 
+  let expenseItemsRef = $state<{ openReceipt: () => void } | null>(null);
+
   // Inline Auth card state
   let authMode = $state<'login' | 'register'>('login');
   let authName = $state('');
@@ -108,7 +105,7 @@
   let identityNudge = $state(false);
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Pay helper drawer in sticky bottom bar
+  // Pay helper drawer in fixed bottom bar
   let payDrawerOpen = $state(false);
   let copiedField = $state<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -169,6 +166,12 @@
   });
 
   // Derived view models
+  let badgeMap = $derived(buildMemberBadgeMap(shared?.members ?? []));
+
+  function getSeatBadge(member: GroupMember): MemberBadge {
+    return badgeMap.get(member.id) ?? getFallbackBadge(member.display_name);
+  }
+
   let payer = $derived.by<GroupMember | null>(() => {
     if (!shared) return null;
     return (
@@ -188,6 +191,20 @@
     return shared.members.find((m) => m.id === viewerMemberId) ?? null;
   });
 
+  let viewerBadge = $derived.by<MemberBadge | null>(() => {
+    if (viewerMember) {
+      return badgeMap.get(viewerMember.id) ?? getFallbackBadge(viewerMember.display_name);
+    }
+    if (currentUser) {
+      return getFallbackBadge(currentUser.name);
+    }
+    return null;
+  });
+
+  let viewerDisplayName = $derived(
+    viewerMember?.display_name ?? currentUser?.name ?? '',
+  );
+
   let isIdentified = $derived(Boolean(currentUser && viewerMemberId));
 
   let paidCurrency = $derived(
@@ -195,6 +212,9 @@
   );
   let settleCurrency = $derived(
     shared?.expense.settle_currency || paidCurrency,
+  );
+  let isForeignFx = $derived(
+    paidCurrency.trim().toUpperCase() !== settleCurrency.trim().toUpperCase(),
   );
   let isUsdCurrency = $derived(settleCurrency.trim().toUpperCase() === 'USD');
 
@@ -221,6 +241,7 @@
   );
   let mySettledMinor = $derived(mySplit?.settled_minor ?? 0);
   let myRemainingMinor = $derived(Math.max(0, mySettleMinor - mySettledMinor));
+  let formattedRemaining = $derived(formatMinor(myRemainingMinor, settleCurrency));
   let isViewerPayer = $derived(
     Boolean(viewerMemberId && shared?.expense.paid_by_member_id === viewerMemberId),
   );
@@ -407,51 +428,45 @@
   }
 
   async function copyText(text: string, field: string): Promise<void> {
+    let copied = false;
     try {
       await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       copiedField = field;
       if (copyTimer) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
         copiedField = null;
         copyTimer = null;
       }, 1800);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts.
     }
   }
 </script>
 
-<div class="se-page">
-  <!-- Minimal Top Bar -->
-  <header class="se-topbar">
-    <button type="button" class="se-brand" onclick={onGoHome}>
-      <span class="se-logo" aria-hidden="true">S</span>
-      <span class="se-brand-name">SplitWithFriends</span>
-    </button>
-
-    <div class="se-topbar-right">
-      {#if currentUser}
-        <span class="se-user-pill" title={currentUser.email}>
-          <span
-            class="se-av-xs"
-            style={avatarThemeStyle(currentUser.id)}
-            aria-hidden="true"
-          >
-            {getInitials(currentUser.name)}
-          </span>
-          <span class="se-user-name">{currentUser.name}</span>
-        </span>
-      {:else if !notFound}
-        <button
-          type="button"
-          class="btn btn-sm"
-          onclick={handleNeedIdentity}
-        >
-          Sign in
-        </button>
-      {/if}
-    </div>
-  </header>
+<div class={['se-page', isIdentified && 'se-has-foot', payDrawerOpen && 'se-has-drawer']}>
+  {#if !shared}
+    <!-- Minimal Top Bar only for loading / 404 / error states -->
+    <header class="se-topbar">
+      <button type="button" class="se-brand" onclick={onGoHome}>
+        <span class="se-logo" aria-hidden="true">S</span>
+        <span class="se-brand-name">SplitWithFriends</span>
+      </button>
+    </header>
+  {/if}
 
   <main class="se-main">
     {#if loading && !shared}
@@ -494,14 +509,66 @@
       </div>
     {:else if shared}
       <div class="se-card">
-        <!-- Context Strip -->
-        <div class="se-card-context">
-          <span class="se-ctx-group">{shared.group_name}</span>
-          {#if payer}
-            <span class="se-ctx-dot" aria-hidden="true">·</span>
-            <span class="se-ctx-by">{firstName(payer.display_name)} shared this bill</span>
-          {/if}
-        </div>
+        <!-- Unified Compact Top Header -->
+        <header class="se-head">
+          <div class="se-head-top">
+            <h1 class="se-title" title={shared.expense.title}>
+              {shared.expense.title}
+            </h1>
+
+            {#if currentUser && viewerBadge}
+              <span class="se-user-pill" title={currentUser.email}>
+                <span
+                  class="se-av-xs"
+                  style={viewerBadge.style}
+                  aria-hidden="true"
+                >
+                  {viewerBadge.initials}
+                </span>
+                <span class="se-user-name">{firstName(viewerDisplayName)}</span>
+              </span>
+            {:else}
+              <button
+                type="button"
+                class="btn btn-sm se-signin-btn"
+                onclick={handleNeedIdentity}
+              >
+                Sign in
+              </button>
+            {/if}
+          </div>
+
+          <div class="se-meta">
+            <span class="se-meta-paid">
+              {payer ? firstName(payer.display_name) : 'Organizer'} paid
+              <span class="mono-num se-meta-amt">
+                {formatMinor(shared.summary.total_minor, paidCurrency)}
+              </span>
+              {#if isForeignFx}
+                <span class="mono-num se-meta-fx">
+                  (≈ {formatMinor(shared.summary.settle_total_minor, settleCurrency)})
+                </span>
+              {/if}
+            </span>
+            <span class="se-meta-dot" aria-hidden="true">·</span>
+            <span>{formatExpenseDate(shared.expense.expense_date)}</span>
+            {#if shared.group_name}
+              <span class="se-meta-dot" aria-hidden="true">·</span>
+              <span class="se-meta-group">{shared.group_name}</span>
+            {/if}
+            {#if shared.has_receipt && shared.receipt_id}
+              <span class="se-meta-dot" aria-hidden="true">·</span>
+              <button
+                type="button"
+                class="se-receipt-btn"
+                onclick={() => expenseItemsRef?.openReceipt()}
+              >
+                <Icon name="receipt" size={12} />
+                <span>Receipt</span>
+              </button>
+            {/if}
+          </div>
+        </header>
 
         <!-- Slim Inline Auth / Seat Bar (disappears once identified) -->
         {#if !currentUser}
@@ -617,10 +684,10 @@
                   >
                     <span
                       class="se-seat-av"
-                      style={avatarThemeStyle(seat.id)}
+                      style={getSeatBadge(seat).style}
                       aria-hidden="true"
                     >
-                      {getInitials(seat.display_name)}
+                      {getSeatBadge(seat).initials}
                     </span>
                     <span>{seat.display_name}</span>
                   </button>
@@ -633,10 +700,10 @@
                   >
                     <span
                       class="se-seat-av"
-                      style={avatarThemeStyle(seat.id)}
+                      style={getSeatBadge(seat).style}
                       aria-hidden="true"
                     >
-                      {getInitials(seat.display_name)}
+                      {getSeatBadge(seat).initials}
                     </span>
                     <span>{seat.display_name}</span>
                   </button>
@@ -671,170 +738,184 @@
             {/if}
           </div>
         {:else}
-          <div class="se-tapwhat">
-            <Icon name="check-circle" size={14} class="se-tapwhat-ic" />
-            <strong>Tap what you had</strong>
-            <span>
-              · tap any row to claim as {firstName(viewerMember?.display_name ?? currentUser.name)}
-            </span>
-          </div>
+          <div class="se-section-label">TAP WHAT YOU HAD</div>
         {/if}
 
         <!-- Unified Receipt Component -->
         <ExpenseItems
+          bind:this={expenseItemsRef}
           detail={shared}
           currentMemberId={viewerMemberId}
           canAssignOthers={false}
           canSelfClaim={Boolean(viewerMemberId)}
           variant="sheet"
+          hideHeader={true}
           onToggleClaim={handleToggleClaim}
           onSetClaims={handleSetClaims}
           onNeedIdentity={handleNeedIdentity}
         />
-
-        <!-- Sticky Bottom Share & Payment Bar (when identified) -->
-        {#if isIdentified}
-          <div class="se-sticky-foot">
-            {#if payDrawerOpen && payer && hasPayerPaymentInfo && myRemainingMinor > 0}
-              <div class="se-pay-drawer">
-                <div class="se-pay-head">
-                  <span class="se-pay-title">
-                    Pay {payer.display_name} via {payerMethodLabel}
-                  </span>
-                  <button
-                    type="button"
-                    class="se-pay-close"
-                    aria-label="Close payment details"
-                    onclick={() => (payDrawerOpen = false)}
-                  >
-                    <Icon name="x" size={13} />
-                  </button>
-                </div>
-
-                {#if payerHandle}
-                  <div class="se-pay-handle-row">
-                    <span class="se-pay-handle mono-num">{payerHandle}</span>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onclick={() => copyText(payerHandle, 'handle')}
-                    >
-                      <Icon
-                        name={copiedField === 'handle' ? 'check' : 'copy'}
-                        size={12}
-                      />
-                      <span>{copiedField === 'handle' ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                {/if}
-
-                <div class="se-pay-actions">
-                  {#if payerMethod === 'venmo' && venmoUrl}
-                    <a
-                      href={venmoUrl}
-                      class="btn btn-primary btn-sm"
-                      rel="noopener noreferrer"
-                    >
-                      <span>Open Venmo</span>
-                      <Icon name="arrow-right" size={12} />
-                    </a>
-                  {:else if payerMethod === 'cashapp' && cashAppUrl}
-                    <a
-                      href={cashAppUrl}
-                      target="_blank"
-                      class="btn btn-primary btn-sm"
-                      rel="noopener noreferrer"
-                    >
-                      <span>Open Cash App</span>
-                      <Icon name="arrow-right" size={12} />
-                    </a>
-                  {:else if payerMethod === 'etransfer'}
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onclick={() => copyText(paymentMemo, 'memo')}
-                    >
-                      <Icon
-                        name={copiedField === 'memo' ? 'check' : 'copy'}
-                        size={12}
-                      />
-                      <span>
-                        {copiedField === 'memo' ? 'Memo copied' : 'Copy memo'}
-                      </span>
-                    </button>
-                  {/if}
-
-                  {#if !isUsdCurrency && (payerMethod === 'venmo' || payerMethod === 'cashapp')}
-                    <span class="se-pay-note">
-                      Enter {formatMinor(myRemainingMinor, settleCurrency)} manually in {payerMethodLabel}
-                    </span>
-                  {/if}
-                </div>
-              </div>
-            {/if}
-
-            <div class="se-sfoot">
-              <div class="se-sfoot-left">
-                <div class="se-f-lbl">Your share</div>
-                <div class="se-f-amt mono-num">
-                  {formatMinor(myTotalMinor, paidCurrency)}
-                </div>
-                <div class="se-f-sub">
-                  {#if myTotalMinor > 0}
-                    {#if myExtrasMinor > 0}
-                      incl. {formatMinor(myExtrasMinor, paidCurrency)} tax &amp; tip
-                    {:else if myExtrasMinor < 0}
-                      incl. {formatMinor(myExtrasMinor, paidCurrency)} discount
-                    {:else}
-                      incl. tax &amp; tip
-                    {/if}
-                  {:else}
-                    nothing claimed yet
-                  {/if}
-                </div>
-              </div>
-
-              <div class="se-sfoot-right">
-                {#if isViewerPayer}
-                  <span class="se-foot-tag">You paid this bill</span>
-                {:else if isViewerFullyPaid}
-                  <span class="se-paid-badge">
-                    <Icon name="check" size={13} strokeWidth={2.4} />
-                    <span>Paid {payer ? firstName(payer.display_name) : ''}</span>
-                  </span>
-                {:else if myRemainingMinor > 0 && payer && hasPayerPaymentInfo}
-                  <button
-                    type="button"
-                    class="btn btn-primary se-pay-btn"
-                    onclick={() => (payDrawerOpen = !payDrawerOpen)}
-                    aria-expanded={payDrawerOpen}
-                  >
-                    <span>Pay {firstName(payer.display_name)}</span>
-                    <Icon
-                      name={payDrawerOpen ? 'chevron-down' : 'arrow-right'}
-                      size={13}
-                    />
-                  </button>
-                {:else if myRemainingMinor > 0 && payer}
-                  <span class="se-foot-tag">
-                    Owe {firstName(payer.display_name)}
-                  </span>
-                {:else}
-                  <button
-                    type="button"
-                    class="btn btn-primary se-pay-btn"
-                    disabled
-                  >
-                    Tap what you had
-                  </button>
-                {/if}
-              </div>
-            </div>
-          </div>
-        {/if}
       </div>
     {/if}
   </main>
+
+  <!-- Viewport-Fixed Bottom Share & Payment Bar (when identified) -->
+  {#if shared && isIdentified}
+    <div class="se-sticky-foot">
+      <div class="se-sticky-inner">
+        {#if payDrawerOpen && payer && hasPayerPaymentInfo && myRemainingMinor > 0}
+          <div class="se-pay-drawer">
+            <div class="se-pay-head">
+              <span class="se-pay-title">
+                Pay {payer.display_name} via {payerMethodLabel}
+              </span>
+              <button
+                type="button"
+                class="se-pay-close"
+                aria-label="Close payment details"
+                onclick={() => (payDrawerOpen = false)}
+              >
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+
+            {#if payerHandle}
+              <div class="se-pay-handle-row">
+                <span class="se-pay-handle mono-num">{payerHandle}</span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={() => copyText(payerHandle, 'handle')}
+                >
+                  <Icon
+                    name={copiedField === 'handle' ? 'check' : 'copy'}
+                    size={12}
+                  />
+                  <span>{copiedField === 'handle' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            {/if}
+
+            <div class="se-pay-actions">
+              {#if payerMethod === 'venmo' && venmoUrl}
+                <a
+                  href={venmoUrl}
+                  class="btn btn-primary btn-sm"
+                  rel="noopener noreferrer"
+                >
+                  <span>Open Venmo</span>
+                  <Icon name="arrow-right" size={12} />
+                </a>
+              {:else if payerMethod === 'cashapp' && cashAppUrl}
+                <a
+                  href={cashAppUrl}
+                  target="_blank"
+                  class="btn btn-primary btn-sm"
+                  rel="noopener noreferrer"
+                >
+                  <span>Open Cash App</span>
+                  <Icon name="arrow-right" size={12} />
+                </a>
+              {:else if payerMethod === 'etransfer'}
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={() => copyText(paymentMemo, 'memo')}
+                >
+                  <Icon
+                    name={copiedField === 'memo' ? 'check' : 'copy'}
+                    size={12}
+                  />
+                  <span>
+                    {copiedField === 'memo' ? 'Memo copied' : 'Copy memo'}
+                  </span>
+                </button>
+              {/if}
+
+              {#if !isUsdCurrency && (payerMethod === 'venmo' || payerMethod === 'cashapp')}
+                <span class="se-pay-note">
+                  Enter {formattedRemaining} manually in {payerMethodLabel}
+                </span>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        <div class="se-sfoot">
+          <div class="se-sfoot-left">
+            <div class="se-f-lbl">
+              Your share
+              {#if !isViewerPayer && !isViewerFullyPaid && myRemainingMinor > 0 && payer && !hasPayerPaymentInfo}
+                <span class="se-f-owe">· Owe {firstName(payer.display_name)}</span>
+              {/if}
+            </div>
+            <div class="se-f-amt mono-num">
+              {formatMinor(myTotalMinor, paidCurrency)}
+            </div>
+            <div class="se-f-sub">
+              {#if myTotalMinor > 0}
+                {#if myExtrasMinor > 0}
+                  incl. {formatMinor(myExtrasMinor, paidCurrency)} tax &amp; tip
+                {:else if myExtrasMinor < 0}
+                  incl. {formatMinor(myExtrasMinor, paidCurrency)} discount
+                {:else}
+                  incl. tax &amp; tip
+                {/if}
+              {:else}
+                nothing claimed yet
+              {/if}
+            </div>
+          </div>
+
+          <div class="se-sfoot-right">
+            {#if isViewerPayer}
+              <span class="se-foot-tag">You paid this bill</span>
+            {:else if isViewerFullyPaid}
+              <span class="se-paid-badge">
+                <Icon name="check" size={13} strokeWidth={2.4} />
+                <span>Paid {payer ? firstName(payer.display_name) : ''}</span>
+              </span>
+            {:else if myRemainingMinor > 0 && payer && hasPayerPaymentInfo}
+              <button
+                type="button"
+                class="btn btn-primary se-pay-btn"
+                onclick={() => (payDrawerOpen = !payDrawerOpen)}
+                aria-expanded={payDrawerOpen}
+              >
+                <span>Pay {firstName(payer.display_name)} {formattedRemaining}</span>
+                <Icon
+                  name={payDrawerOpen ? 'chevron-down' : 'arrow-right'}
+                  size={13}
+                />
+              </button>
+            {:else if myRemainingMinor > 0 && payer}
+              <button
+                type="button"
+                class={['btn', 'btn-primary', 'se-pay-btn', copiedField === 'amount' && 'se-pay-btn-copied']}
+                onclick={() => copyText(formattedRemaining, 'amount')}
+              >
+                <Icon
+                  name={copiedField === 'amount' ? 'check' : 'copy'}
+                  size={13}
+                  strokeWidth={copiedField === 'amount' ? 2.5 : 1.9}
+                />
+                <span>
+                  {copiedField === 'amount' ? 'Copied' : `Copy ${formattedRemaining}`}
+                </span>
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="btn btn-primary se-pay-btn"
+                disabled
+              >
+                Tap items above
+              </button>
+            {/if}
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -846,7 +927,15 @@
     flex-direction: column;
   }
 
-  /* ---------- Top Bar ---------- */
+  .se-page.se-has-foot {
+    padding-bottom: calc(108px + env(safe-area-inset-bottom));
+  }
+
+  .se-page.se-has-drawer {
+    padding-bottom: calc(220px + env(safe-area-inset-bottom));
+  }
+
+  /* ---------- Minimal Error/Loading Top Bar ---------- */
   .se-topbar {
     height: 50px;
     padding: 0 18px;
@@ -883,17 +972,58 @@
     font-weight: 700;
   }
 
-  .se-topbar-right {
+  /* ---------- Main Stage ---------- */
+  .se-main {
+    flex: 1;
+    width: 100%;
+    max-width: 480px;
+    margin: 0 auto;
+    padding: 20px 14px 28px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---------- Centered Sheet Card (Desktop) ---------- */
+  .se-card {
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    overflow: clip;
+  }
+
+  /* ---------- Compact Unified Header ---------- */
+  .se-head {
+    padding: 16px 18px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+
+  .se-head-top {
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .se-title {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+    color: var(--ink-primary);
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .se-user-pill {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     height: 28px;
     padding: 0 10px 0 4px;
     border-radius: var(--radius-full);
@@ -902,7 +1032,8 @@
     font-size: 12px;
     font-weight: 500;
     color: var(--ink-primary);
-    max-width: 180px;
+    max-width: 148px;
+    flex-shrink: 0;
   }
 
   .se-user-name {
@@ -918,7 +1049,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 8px;
+    font-size: 8.5px;
     font-weight: 600;
     flex-shrink: 0;
     background: var(--av-bg);
@@ -926,60 +1057,72 @@
     border: 1px solid var(--av-ring);
   }
 
-  /* ---------- Main Stage ---------- */
-  .se-main {
-    flex: 1;
-    width: 100%;
-    max-width: 480px;
-    margin: 0 auto;
-    padding: 20px 14px 36px;
-    display: flex;
-    flex-direction: column;
+  .se-signin-btn {
+    flex-shrink: 0;
+    height: 30px;
   }
 
-  /* ---------- Centered Card ---------- */
-  .se-card {
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    border-radius: 12px;
-    box-shadow: var(--shadow-sm);
-    display: flex;
-    flex-direction: column;
-    overflow: clip;
-  }
-
-  .se-card-context {
+  .se-meta {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 11px 18px;
-    font-size: 12px;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    margin-top: 6px;
+    font-size: 12.5px;
+    line-height: 1.4;
     color: var(--ink-secondary);
-    border-bottom: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
   }
 
-  .se-ctx-group {
-    font-weight: 600;
+  .se-meta-paid {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .se-meta-amt {
+    font-weight: 500;
     color: var(--ink-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
-  .se-ctx-dot {
+  .se-meta-fx {
+    font-size: 11.5px;
     color: var(--ink-muted);
   }
 
-  .se-ctx-by {
-    white-space: nowrap;
+  .se-meta-dot {
+    color: var(--ink-muted);
+  }
+
+  .se-meta-group {
+    color: var(--ink-muted);
+    max-width: 160px;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .se-receipt-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    padding: 1px 6px;
+    margin: -1px 0;
+    border-radius: var(--radius-xs);
+    background: var(--bg-subtle);
+    transition: background var(--dur-fast) var(--ease-out);
+  }
+
+  .se-receipt-btn:hover {
+    background: var(--bg-hover);
   }
 
   /* ---------- Slim Inline Auth / Seat Bar ---------- */
   .se-identity {
-    margin: 12px 12px 0;
+    margin: 12px 16px 4px;
     border: 1px solid var(--border-selected);
     background: var(--bg-selected);
     border-radius: 10px;
@@ -1037,7 +1180,7 @@
   }
 
   .se-seg button {
-    height: 24px;
+    height: 26px;
     padding: 0 9px;
     border-radius: 5px;
     font-size: 11.5px;
@@ -1078,7 +1221,7 @@
 
   .se-auth-submit {
     width: 100%;
-    height: 32px;
+    height: 36px;
   }
 
   .se-inline-err {
@@ -1095,20 +1238,20 @@
   .se-seats {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
     margin-top: 10px;
   }
 
   .se-seat {
-    height: 30px;
-    padding: 0 11px 0 4px;
+    min-height: 36px;
+    padding: 0 12px 0 5px;
     border-radius: var(--radius-full);
     border: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 500;
     color: var(--ink-primary);
     transition:
@@ -1127,13 +1270,13 @@
   }
 
   .se-seat-av {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 8.5px;
+    font-size: 9px;
     font-weight: 600;
     background: var(--av-bg);
     color: var(--av-ink);
@@ -1142,7 +1285,7 @@
   }
 
   .se-seat-new {
-    padding: 0 11px;
+    padding: 0 12px;
     color: var(--ink-secondary);
     border-style: dashed;
     border-color: var(--border-strong);
@@ -1153,45 +1296,40 @@
     border-style: solid;
   }
 
-  /* ---------- Tap Hint ---------- */
-  .se-tapwhat {
-    margin: 12px 12px 0;
-    padding: 9px 12px;
-    border-radius: 10px;
-    background: var(--bg-sidebar);
-    border: 1px solid var(--border-hairline);
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--ink-primary);
-    flex-wrap: wrap;
-  }
-
-  .se-tapwhat :global(.se-tapwhat-ic) {
-    color: var(--pos-ink);
-  }
-
-  .se-tapwhat strong {
+  /* ---------- Crisp Uppercase Section Label ---------- */
+  .se-section-label {
+    padding: 14px 18px 6px;
+    font-size: 11px;
     font-weight: 600;
-  }
-
-  .se-tapwhat span {
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
     color: var(--ink-muted);
+    background: var(--bg-canvas);
   }
 
-  /* ---------- Sticky Bottom Share Bar ---------- */
+  /* ---------- Viewport-Fixed Bottom Share Bar ---------- */
   .se-sticky-foot {
-    position: sticky;
+    position: fixed;
+    left: 0;
+    right: 0;
     bottom: 0;
-    z-index: 15;
+    z-index: 30;
     background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(8px);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border-top: 1px solid var(--border-hairline);
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+    box-shadow: 0 -4px 20px rgba(15, 23, 42, 0.05);
+  }
+
+  .se-sticky-inner {
+    width: 100%;
+    max-width: 480px;
+    margin: 0 auto;
   }
 
   .se-pay-drawer {
-    padding: 10px 16px;
+    padding: 12px 16px;
     border-bottom: 1px solid var(--border-subtle);
     background: var(--bg-sidebar);
     display: flex;
@@ -1207,15 +1345,15 @@
   }
 
   .se-pay-title {
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
     color: var(--ink-primary);
   }
 
   .se-pay-close {
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1232,14 +1370,14 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 8px;
-    border-radius: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
     background: var(--bg-canvas);
     border: 1px solid var(--border-hairline);
   }
 
   .se-pay-handle {
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--ink-primary);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1259,7 +1397,7 @@
   }
 
   .se-sfoot {
-    padding: 12px 16px;
+    padding: 12px 16px 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1268,24 +1406,35 @@
 
   .se-sfoot-left {
     min-width: 0;
+    flex: 1;
   }
 
   .se-f-lbl {
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--ink-muted);
     font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .se-f-owe {
+    color: var(--ink-secondary);
   }
 
   .se-f-amt {
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 600;
     letter-spacing: -0.02em;
     line-height: 1.2;
   }
 
   .se-f-sub {
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .se-sfoot-right {
@@ -1293,17 +1442,31 @@
   }
 
   .se-pay-btn {
-    height: 36px;
-    padding: 0 14px;
-    font-size: 13px;
-    border-radius: 8px;
+    min-height: 44px;
+    padding: 0 16px;
+    font-size: 13.5px;
+    font-weight: 500;
+    border-radius: 10px;
+    white-space: nowrap;
+    gap: 6px;
+  }
+
+  .se-pay-btn-copied {
+    background: var(--pos-ink);
+    border-color: var(--pos-ink);
+    color: var(--ink-inverse);
+  }
+
+  .se-pay-btn-copied:hover:not(:disabled) {
+    background: var(--pos-ink);
+    border-color: var(--pos-ink);
   }
 
   .se-paid-badge {
-    height: 34px;
+    height: 38px;
     padding: 0 12px;
-    border-radius: 8px;
-    font-size: 12.5px;
+    border-radius: 9px;
+    font-size: 13px;
     font-weight: 500;
     color: var(--pos-ink);
     background: var(--pos-bg);
@@ -1314,7 +1477,7 @@
   }
 
   .se-foot-tag {
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--ink-secondary);
     font-weight: 500;
   }
@@ -1385,13 +1548,48 @@
     }
   }
 
-  @media (max-width: 480px) {
+  /* ---------- Full-Bleed Native Mobile Sheet (< 640px) ---------- */
+  @media (max-width: 639px) {
+    .se-page {
+      background: var(--bg-canvas);
+    }
+
     .se-main {
-      padding: 12px 10px 28px;
+      max-width: 100%;
+      padding: 0;
+    }
+
+    .se-card {
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      overflow: visible;
+    }
+
+    .se-head {
+      padding: calc(14px + env(safe-area-inset-top)) 16px 12px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .se-section-label {
+      padding: 14px 16px 4px;
+    }
+
+    .se-identity {
+      margin: 12px 16px 4px;
     }
 
     .se-auth-row {
       grid-template-columns: 1fr;
+    }
+
+    .se-state-card {
+      margin: 24px 16px;
     }
   }
 </style>
