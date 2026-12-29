@@ -74,7 +74,7 @@ func (s *Store) CreateGroup(
 	if defaultSplit == "" {
 		defaultSplit = domain.SplitTypeEqual
 	}
-	if !defaultSplit.IsValid() {
+	if !defaultSplit.IsValidGroupDefault() {
 		return nil, nil, fmt.Errorf("%w: %q", ErrInvalidSplitType, defaultSplit)
 	}
 
@@ -148,6 +148,7 @@ func (s *Store) CreateGroup(
 		UserID:        &ownerUID,
 		DisplayName:   userName,
 		Role:          domain.MemberRoleOwner,
+		AccessScope:   domain.MemberAccessScopeGroup,
 		PaymentMethod: ownerPaymentMethod,
 		PaymentHandle: ownerPaymentHandle,
 		JoinedAt:      now,
@@ -156,8 +157,8 @@ func (s *Store) CreateGroup(
 
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO group_members (id, group_id, user_id, display_name, role, joined_at, claimed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
+		 VALUES (?, ?, ?, ?, ?, 'group', ?, ?)`,
 		ownerMember.ID,
 		ownerMember.GroupID,
 		ownerUID,
@@ -182,12 +183,13 @@ func (s *Store) CreateGroup(
 			GroupID:     group.ID,
 			DisplayName: displayName,
 			Role:        domain.MemberRoleMember,
+			AccessScope: domain.MemberAccessScopeGroup,
 			JoinedAt:    now,
 		}
 		if _, err := tx.ExecContext(
 			ctx,
-			`INSERT INTO group_members (id, group_id, user_id, display_name, role, joined_at, claimed_at)
-			 VALUES (?, ?, NULL, ?, ?, ?, NULL)`,
+			`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
+			 VALUES (?, ?, NULL, ?, ?, 'group', ?, NULL)`,
 			placeholder.ID,
 			placeholder.GroupID,
 			placeholder.DisplayName,
@@ -206,7 +208,8 @@ func (s *Store) CreateGroup(
 	return group, members, nil
 }
 
-// ListGroupsForUser returns all groups where userID is a claimed member, ordered by created_at DESC.
+// ListGroupsForUser returns all groups where userID is a full claimed member (access_scope = 'group'),
+// ordered by created_at DESC.
 func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]domain.Group, error) {
 	rows, err := s.db.QueryContext(
 		ctx,
@@ -214,7 +217,7 @@ func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]domain.
 		        g.simplify_debts, g.invite_token, g.created_by, g.created_at
 		 FROM groups g
 		 INNER JOIN group_members gm ON gm.group_id = g.id
-		 WHERE gm.user_id = ?
+		 WHERE gm.user_id = ? AND gm.access_scope = 'group'
 		 ORDER BY g.created_at DESC, g.id DESC`,
 		strings.TrimSpace(userID),
 	)
@@ -324,7 +327,7 @@ func (s *Store) UpdateGroup(ctx context.Context, groupID string, patch GroupPatc
 	}
 
 	if patch.DefaultSplitType != nil {
-		if !patch.DefaultSplitType.IsValid() {
+		if !patch.DefaultSplitType.IsValidGroupDefault() {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidSplitType, *patch.DefaultSplitType)
 		}
 		g.DefaultSplitType = *patch.DefaultSplitType
@@ -427,7 +430,7 @@ func (s *Store) DeleteGroup(ctx context.Context, groupID string) error {
 func (s *Store) ListGroupMembers(ctx context.Context, groupID string) ([]domain.GroupMember, error) {
 	rows, err := s.db.QueryContext(
 		ctx,
-		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role,
+		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
 		        gm.joined_at, gm.claimed_at
 		 FROM group_members gm
@@ -455,7 +458,8 @@ func (s *Store) ListGroupMembers(ctx context.Context, groupID string) ([]domain.
 	return members, nil
 }
 
-// GetMemberByUserID retrieves a user's membership record in a group, or ErrNotFound.
+// GetMemberByUserID retrieves a user's full group membership record (access_scope = 'group'),
+// or ErrNotFound.
 func (s *Store) GetMemberByUserID(ctx context.Context, groupID, userID string) (*domain.GroupMember, error) {
 	groupID = strings.TrimSpace(groupID)
 	userID = strings.TrimSpace(userID)
@@ -464,12 +468,12 @@ func (s *Store) GetMemberByUserID(ctx context.Context, groupID, userID string) (
 	}
 	row := s.db.QueryRowContext(
 		ctx,
-		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role,
+		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
 		        gm.joined_at, gm.claimed_at
 		 FROM group_members gm
 		 LEFT JOIN users u ON u.id = gm.user_id
-		 WHERE gm.group_id = ? AND gm.user_id = ?`,
+		 WHERE gm.group_id = ? AND gm.user_id = ? AND gm.access_scope = 'group'`,
 		groupID,
 		userID,
 	)
@@ -492,7 +496,7 @@ func (s *Store) GetMemberByID(ctx context.Context, groupID, memberID string) (*d
 	}
 	row := s.db.QueryRowContext(
 		ctx,
-		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role,
+		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
 		        gm.joined_at, gm.claimed_at
 		 FROM group_members gm
@@ -555,13 +559,14 @@ func (s *Store) AddPlaceholderMemberWithBackfill(
 		GroupID:     groupID,
 		DisplayName: displayName,
 		Role:        domain.MemberRoleMember,
+		AccessScope: domain.MemberAccessScopeGroup,
 		JoinedAt:    now,
 	}
 
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO group_members (id, group_id, user_id, display_name, role, joined_at, claimed_at)
-		 VALUES (?, ?, NULL, ?, ?, ?, NULL)`,
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
+		 VALUES (?, ?, NULL, ?, ?, 'group', ?, NULL)`,
 		m.ID,
 		m.GroupID,
 		m.DisplayName,
@@ -741,6 +746,23 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, memberID string) erro
 		return ErrMemberHasActivity
 	}
 
+	var allocationCount int
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1)
+		 FROM expense_item_allocation_members eiam
+		 INNER JOIN expense_item_allocations eia ON eia.id = eiam.allocation_id
+		 INNER JOIN expenses e ON e.id = eia.expense_id
+		 WHERE e.group_id = ? AND e.deleted_at IS NULL AND eiam.member_id = ?`,
+		groupID,
+		memberID,
+	).Scan(&allocationCount); err != nil {
+		return fmt.Errorf("check member item allocations: %w", err)
+	}
+	if allocationCount > 0 {
+		return ErrMemberHasActivity
+	}
+
 	var settlementCount int
 	if err := tx.QueryRowContext(
 		ctx,
@@ -798,14 +820,14 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, memberID string) erro
 	return nil
 }
 
-// GetTotalSpendByCurrency returns total non-deleted expense settle_amount_minor grouped by
-// settle_currency for the specified group.
+// GetTotalSpendByCurrency returns total non-deleted, finalized expense settle_amount_minor
+// grouped by settle_currency for the specified group (excluding pending itemized expenses).
 func (s *Store) GetTotalSpendByCurrency(ctx context.Context, groupID string) (map[string]int64, error) {
 	rows, err := s.db.QueryContext(
 		ctx,
 		`SELECT settle_currency, COALESCE(SUM(settle_amount_minor), 0)
 		 FROM expenses
-		 WHERE group_id = ? AND deleted_at IS NULL
+		 WHERE group_id = ? AND deleted_at IS NULL AND allocation_status = 'finalized'
 		 GROUP BY settle_currency`,
 		strings.TrimSpace(groupID),
 	)
@@ -929,6 +951,7 @@ func scanGroupMember(row groupRowScanner) (*domain.GroupMember, error) {
 		m            domain.GroupMember
 		userID       sql.NullString
 		roleRaw      string
+		scopeRaw     string
 		joinedAtRaw  any
 		claimedAtRaw any
 	)
@@ -938,6 +961,7 @@ func scanGroupMember(row groupRowScanner) (*domain.GroupMember, error) {
 		&userID,
 		&m.DisplayName,
 		&roleRaw,
+		&scopeRaw,
 		&m.PaymentMethod,
 		&m.PaymentHandle,
 		&joinedAtRaw,
@@ -951,6 +975,7 @@ func scanGroupMember(row groupRowScanner) (*domain.GroupMember, error) {
 		m.UserID = &uid
 	}
 	m.Role = domain.MemberRole(roleRaw)
+	m.AccessScope = domain.MemberAccessScope(scopeRaw)
 
 	joinedAt, err := parseGroupTime(joinedAtRaw)
 	if err != nil {

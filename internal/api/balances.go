@@ -344,7 +344,7 @@ func (h *BalanceHandlers) SearchBalances(w http.ResponseWriter, r *http.Request)
 		unsettledByPair := make(map[pairCurKey][]balanceSearchExpenseRef)
 
 		for _, exp := range expenses {
-			if exp.DeletedAt != nil {
+			if exp.DeletedAt != nil || exp.IsPending() {
 				continue
 			}
 			cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
@@ -500,6 +500,9 @@ func (h *BalanceHandlers) GetGroupDigest(w http.ResponseWriter, r *http.Request)
 	unallocatedByCur := computeUnallocatedPaidByCurrency(settlements)
 	unsettledList := make([]digestExpenseResponse, 0)
 	for _, exp := range expenses {
+		if exp.DeletedAt != nil || exp.IsPending() {
+			continue
+		}
 		cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
 		var unsettledMinor int64
 		for _, sp := range exp.Splits {
@@ -662,7 +665,7 @@ func computeGroupBalancesResponseFromLedger(
 	// Index unsettled splits per currency, excluding splits cleared by simplified settlements.
 	unsettledByCur := make(map[string][]unsettledSplitItem)
 	for _, exp := range expenses {
-		if exp.DeletedAt != nil {
+		if exp.DeletedAt != nil || exp.IsPending() {
 			continue
 		}
 		cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))

@@ -283,6 +283,13 @@ func TestBackfillEqualExpense(t *testing.T) {
 		t.Errorf("exact expense should not be eligible: ok=%v err=%v", ok, err)
 	}
 
+	// Ineligible: itemized split type
+	itemized := baseExpense
+	itemized.SplitType = domain.SplitTypeItemized
+	if got, ok, err := BackfillEqualExpense(itemized, "charlie"); err != nil || ok || len(got) != len(baseExpense.Splits) {
+		t.Errorf("itemized expense should not be eligible: ok=%v err=%v got=%+v", ok, err, got)
+	}
+
 	// Ineligible: selected_members scope
 	selected := baseExpense
 	selected.SplitScope = domain.SplitScopeSelectedMembers

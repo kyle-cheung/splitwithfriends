@@ -15,12 +15,13 @@ import (
 
 // Sentinel errors returned by expense store operations.
 var (
-	ErrExpenseNotFound       = errors.New("expense not found")
-	ErrExpenseGroupNotFound  = errors.New("group not found")
-	ErrExpenseForbidden      = errors.New("user is not a member of this group")
-	ErrExpenseSplitSettled   = errors.New("cannot remove a member with already settled splits")
-	ErrExpenseHasSettlements = errors.New("expense has active settlements")
-	ErrCurrencyNotAllowed    = errors.New("currency is not allowed for this group")
+	ErrExpenseNotFound           = errors.New("expense not found")
+	ErrExpenseGroupNotFound      = errors.New("group not found")
+	ErrExpenseForbidden          = errors.New("user is not a member of this group")
+	ErrExpenseSplitSettled       = errors.New("cannot remove a member with already settled splits")
+	ErrExpenseHasSettlements     = errors.New("expense has active settlements")
+	ErrCurrencyNotAllowed        = errors.New("currency is not allowed for this group")
+	ErrCannotBulkConvertItemized = errors.New("cannot bulk change split_type on itemized expenses")
 )
 
 // CurrencyNotAllowedError reports a currency that is not enabled in group.available_currencies.
@@ -77,13 +78,13 @@ type queryExecutor interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// LookupMemberIDByUser returns the group_members.id for userID in groupID,
-// or sql.ErrNoRows if the user is not a member of the group.
+// LookupMemberIDByUser returns the group_members.id for userID in groupID with full
+// group access (access_scope = 'group'), or sql.ErrNoRows if not a full group member.
 func (s *Store) LookupMemberIDByUser(ctx context.Context, groupID, userID string) (string, error) {
 	var memberID string
 	err := s.db.QueryRowContext(
 		ctx,
-		`SELECT id FROM group_members WHERE group_id = ? AND user_id = ?`,
+		`SELECT id FROM group_members WHERE group_id = ? AND user_id = ? AND access_scope = 'group'`,
 		groupID,
 		userID,
 	).Scan(&memberID)
@@ -91,6 +92,26 @@ func (s *Store) LookupMemberIDByUser(ctx context.Context, groupID, userID string
 		return "", err
 	}
 	return memberID, nil
+}
+
+// LookupAnyMemberIDByUser returns the group_members.id and access_scope for userID in groupID
+// regardless of whether access_scope is 'group' or 'expense_only', or sql.ErrNoRows if none.
+func (s *Store) LookupAnyMemberIDByUser(ctx context.Context, groupID, userID string) (string, domain.MemberAccessScope, error) {
+	return lookupAnyMemberIDByUserWithExec(ctx, s.db, groupID, userID)
+}
+
+func lookupAnyMemberIDByUserWithExec(ctx context.Context, exec queryExecutor, groupID, userID string) (string, domain.MemberAccessScope, error) {
+	var memberID, scopeRaw string
+	err := exec.QueryRowContext(
+		ctx,
+		`SELECT id, access_scope FROM group_members WHERE group_id = ? AND user_id = ?`,
+		groupID,
+		userID,
+	).Scan(&memberID, &scopeRaw)
+	if err != nil {
+		return "", "", err
+	}
+	return memberID, domain.MemberAccessScope(scopeRaw), nil
 }
 
 // GroupExistsByID reports whether a group row exists for groupID.
@@ -172,7 +193,7 @@ func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID stri
 		        g.simplify_debts, g.invite_token, g.created_by, g.created_at
 		 FROM groups g
 		 JOIN group_members gm ON gm.group_id = g.id
-		 WHERE gm.user_id = ?
+		 WHERE gm.user_id = ? AND gm.access_scope = 'group'
 		 ORDER BY g.created_at DESC, g.id ASC`,
 		userID,
 	)
@@ -234,7 +255,7 @@ func (s *Store) LoadGroupMembersWithPayoutTx(ctx context.Context, tx *sql.Tx, gr
 func loadGroupMembersWithPayoutWithExec(ctx context.Context, exec queryExecutor, groupID string) ([]domain.GroupMember, error) {
 	rows, err := exec.QueryContext(
 		ctx,
-		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role,
+		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
 		        gm.joined_at, gm.claimed_at
 		 FROM group_members gm
@@ -254,6 +275,7 @@ func loadGroupMembersWithPayoutWithExec(ctx context.Context, exec queryExecutor,
 			m           domain.GroupMember
 			userID      sql.NullString
 			roleRaw     string
+			scopeRaw    string
 			joinedAtRaw any
 			claimedRaw  any
 		)
@@ -263,6 +285,7 @@ func loadGroupMembersWithPayoutWithExec(ctx context.Context, exec queryExecutor,
 			&userID,
 			&m.DisplayName,
 			&roleRaw,
+			&scopeRaw,
 			&m.PaymentMethod,
 			&m.PaymentHandle,
 			&joinedAtRaw,
@@ -275,6 +298,7 @@ func loadGroupMembersWithPayoutWithExec(ctx context.Context, exec queryExecutor,
 			m.UserID = &v
 		}
 		m.Role = domain.MemberRole(roleRaw)
+		m.AccessScope = domain.MemberAccessScope(scopeRaw)
 		m.JoinedAt, err = parseStoreTime(joinedAtRaw)
 		if err != nil {
 			return nil, fmt.Errorf("parse member joined_at: %w", err)
@@ -313,8 +337,10 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 		where = append(where, "e.deleted_at IS NULL")
 	}
 	if filter.MemberID != "" {
-		where = append(where, `(e.paid_by_member_id = ? OR EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id = ?))`)
-		args = append(args, filter.MemberID, filter.MemberID)
+		where = append(where, `(e.paid_by_member_id = ?
+			OR EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id = ?)
+			OR EXISTS (SELECT 1 FROM expense_item_allocations eia JOIN expense_item_allocation_members eiam ON eiam.allocation_id = eia.id WHERE eia.expense_id = e.id AND eiam.member_id = ?))`)
+		args = append(args, filter.MemberID, filter.MemberID, filter.MemberID)
 	}
 	if filter.PaidByMemberID != "" {
 		where = append(where, "e.paid_by_member_id = ?")
@@ -327,9 +353,11 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 	}
 	switch strings.ToLower(strings.TrimSpace(filter.Status)) {
 	case "unsettled":
-		where = append(where, `EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
+		where = append(where, `e.allocation_status = 'finalized' AND EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
 	case "settled":
-		where = append(where, `NOT EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
+		where = append(where, `e.allocation_status = 'finalized' AND NOT EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
+	case "pending":
+		where = append(where, `e.split_type = 'itemized' AND e.allocation_status = 'pending'`)
 	}
 	if filter.FromDate != "" {
 		where = append(where, "e.expense_date >= ?")
@@ -346,8 +374,10 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 
 	query := `SELECT e.id, e.group_id, e.title, e.paid_currency, e.paid_amount_minor,
 	                 e.settle_currency, e.settle_amount_minor, e.fx_rate_micros, e.fx_source,
-	                 e.paid_by_member_id, e.split_type, e.split_scope, e.expense_date,
-	                 e.created_by, e.created_at, e.updated_at, e.deleted_at
+	                 e.paid_by_member_id, e.split_type, e.split_scope,
+	                 e.allocation_status, e.subtotal_minor, e.tax_minor, e.tip_minor,
+	                 e.fee_minor, e.discount_minor, e.extra_charge_mode,
+	                 e.expense_date, e.created_by, e.created_at, e.updated_at, e.deleted_at
 	          FROM expenses e
 	          WHERE ` + strings.Join(where, " AND ") + `
 	          ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC`
@@ -396,6 +426,10 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 		}
 	}
 
+	if err := enrichItemizedExpenseSummaries(ctx, exec, expenses); err != nil {
+		return nil, err
+	}
+
 	return expenses, nil
 }
 
@@ -407,8 +441,10 @@ func (s *Store) GetExpense(ctx context.Context, expenseID string, includeDeleted
 func getExpenseWithExec(ctx context.Context, exec queryExecutor, expenseID string, includeDeleted bool) (*domain.Expense, error) {
 	query := `SELECT id, group_id, title, paid_currency, paid_amount_minor,
 	                 settle_currency, settle_amount_minor, fx_rate_micros, fx_source,
-	                 paid_by_member_id, split_type, split_scope, expense_date,
-	                 created_by, created_at, updated_at, deleted_at
+	                 paid_by_member_id, split_type, split_scope,
+	                 allocation_status, subtotal_minor, tax_minor, tip_minor,
+	                 fee_minor, discount_minor, extra_charge_mode,
+	                 expense_date, created_by, created_at, updated_at, deleted_at
 	          FROM expenses
 	          WHERE id = ?`
 	if !includeDeleted {
@@ -433,6 +469,12 @@ func getExpenseWithExec(ctx context.Context, exec queryExecutor, expenseID strin
 	} else {
 		exp.Splits = []domain.ExpenseSplit{}
 	}
+
+	single := []domain.Expense{exp}
+	if err := enrichItemizedExpenseSummaries(ctx, exec, single); err != nil {
+		return nil, err
+	}
+	exp = single[0]
 	return &exp, nil
 }
 
@@ -472,14 +514,25 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		fxSource = string(*exp.FXSource)
 	}
 
+	allocStatus := exp.AllocationStatus
+	if allocStatus == "" {
+		allocStatus = domain.AllocationStatusFinalized
+	}
+	extraMode := exp.ExtraChargeMode
+	if extraMode == "" {
+		extraMode = domain.ExtraChargeModeProportional
+	}
+
 	if _, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO expenses (
 			id, group_id, title, paid_currency, paid_amount_minor,
 			settle_currency, settle_amount_minor, fx_rate_micros, fx_source,
-			paid_by_member_id, split_type, split_scope, expense_date,
-			created_by, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			paid_by_member_id, split_type, split_scope,
+			allocation_status, subtotal_minor, tax_minor, tip_minor,
+			fee_minor, discount_minor, extra_charge_mode,
+			expense_date, created_by, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		exp.ID,
 		exp.GroupID,
 		exp.Title,
@@ -492,6 +545,13 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		exp.PaidByMemberID,
 		string(exp.SplitType),
 		string(exp.SplitScope),
+		string(allocStatus),
+		exp.SubtotalMinor,
+		exp.TaxMinor,
+		exp.TipMinor,
+		exp.FeeMinor,
+		exp.DiscountMinor,
+		string(extraMode),
 		exp.ExpenseDate,
 		exp.CreatedBy,
 		formatStoreTime(exp.CreatedAt),
@@ -691,6 +751,36 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		fxSource = string(*exp.FXSource)
 	}
 
+	allocStatus := exp.AllocationStatus
+	if allocStatus == "" {
+		if existing.AllocationStatus != "" {
+			allocStatus = existing.AllocationStatus
+		} else {
+			allocStatus = domain.AllocationStatusFinalized
+		}
+	}
+	extraMode := exp.ExtraChargeMode
+	if extraMode == "" {
+		if existing.ExtraChargeMode != "" {
+			extraMode = existing.ExtraChargeMode
+		} else {
+			extraMode = domain.ExtraChargeModeProportional
+		}
+	}
+	subtotalMinor := exp.SubtotalMinor
+	taxMinor := exp.TaxMinor
+	tipMinor := exp.TipMinor
+	feeMinor := exp.FeeMinor
+	discountMinor := exp.DiscountMinor
+	if existing.SplitType == domain.SplitTypeItemized && exp.SplitType == domain.SplitTypeItemized &&
+		subtotalMinor == 0 && taxMinor == 0 && tipMinor == 0 && feeMinor == 0 && discountMinor == 0 {
+		subtotalMinor = existing.SubtotalMinor
+		taxMinor = existing.TaxMinor
+		tipMinor = existing.TipMinor
+		feeMinor = existing.FeeMinor
+		discountMinor = existing.DiscountMinor
+	}
+
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE expenses
@@ -698,6 +788,8 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		     settle_currency = ?, settle_amount_minor = ?,
 		     fx_rate_micros = ?, fx_source = ?,
 		     paid_by_member_id = ?, split_type = ?, split_scope = ?,
+		     allocation_status = ?, subtotal_minor = ?, tax_minor = ?, tip_minor = ?,
+		     fee_minor = ?, discount_minor = ?, extra_charge_mode = ?,
 		     expense_date = ?, updated_at = ?
 		 WHERE id = ? AND deleted_at IS NULL`,
 		exp.Title,
@@ -710,6 +802,13 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		exp.PaidByMemberID,
 		string(exp.SplitType),
 		string(exp.SplitScope),
+		string(allocStatus),
+		subtotalMinor,
+		taxMinor,
+		tipMinor,
+		feeMinor,
+		discountMinor,
+		string(extraMode),
 		exp.ExpenseDate,
 		formatStoreTime(now),
 		exp.ID,
@@ -902,6 +1001,9 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 		}
 		if hasSettled && (patch.PaidByMemberID != nil || patch.SettleCurrency != nil || patch.SplitType != nil) {
 			return nil, ErrExpenseHasSettlements
+		}
+		if patch.SplitType != nil && (exp.SplitType == domain.SplitTypeItemized || *patch.SplitType == domain.SplitTypeItemized) {
+			return nil, ErrCannotBulkConvertItemized
 		}
 
 		if patch.PaidCurrency != nil {
@@ -1133,14 +1235,16 @@ type expenseScanner interface {
 
 func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 	var (
-		exp          domain.Expense
-		fxRate       sql.NullInt64
-		fxSource     sql.NullString
-		splitType    string
-		splitScope   string
-		createdAtRaw any
-		updatedAtRaw any
-		deletedAtRaw any
+		exp              domain.Expense
+		fxRate           sql.NullInt64
+		fxSource         sql.NullString
+		splitType        string
+		splitScope       string
+		allocationStatus string
+		extraChargeMode  string
+		createdAtRaw     any
+		updatedAtRaw     any
+		deletedAtRaw     any
 	)
 	if err := scanner.Scan(
 		&exp.ID,
@@ -1155,6 +1259,13 @@ func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 		&exp.PaidByMemberID,
 		&splitType,
 		&splitScope,
+		&allocationStatus,
+		&exp.SubtotalMinor,
+		&exp.TaxMinor,
+		&exp.TipMinor,
+		&exp.FeeMinor,
+		&exp.DiscountMinor,
+		&extraChargeMode,
 		&exp.ExpenseDate,
 		&exp.CreatedBy,
 		&createdAtRaw,
@@ -1173,6 +1284,8 @@ func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 	}
 	exp.SplitType = domain.SplitType(splitType)
 	exp.SplitScope = domain.SplitScope(splitScope)
+	exp.AllocationStatus = domain.AllocationStatus(allocationStatus)
+	exp.ExtraChargeMode = domain.ExtraChargeMode(extraChargeMode)
 
 	var err error
 	exp.CreatedAt, err = parseStoreTime(createdAtRaw)
@@ -1188,6 +1301,113 @@ func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 		return domain.Expense{}, fmt.Errorf("parse expense deleted_at: %w", err)
 	}
 	return exp, nil
+}
+
+// enrichItemizedExpenseSummaries batch-populates ItemCount, UnallocatedItemCount,
+// and ReceiptID on a slice of expenses without N+1 queries.
+func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, expenses []domain.Expense) error {
+	if len(expenses) == 0 {
+		return nil
+	}
+
+	allIDs := make([]string, len(expenses))
+	itemizedIDs := make([]string, 0)
+	for i := range expenses {
+		allIDs[i] = expenses[i].ID
+		if expenses[i].SplitType == domain.SplitTypeItemized {
+			itemizedIDs = append(itemizedIDs, expenses[i].ID)
+		}
+	}
+
+	// 1. Batch-load item & unallocated-item counts for itemized expenses.
+	type itemCounts struct {
+		total       int
+		unallocated int
+	}
+	countsByExp := make(map[string]itemCounts, len(itemizedIDs))
+	if len(itemizedIDs) > 0 {
+		placeholders := make([]string, len(itemizedIDs))
+		args := make([]any, len(itemizedIDs))
+		for i, id := range itemizedIDs {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		q := `SELECT ei.expense_id,
+		             COUNT(ei.id),
+		             SUM(CASE WHEN COALESCE(alloc.allocated_milli, 0) < ei.quantity_milli THEN 1 ELSE 0 END)
+		      FROM expense_items ei
+		      LEFT JOIN (
+		          SELECT item_id, SUM(quantity_milli) AS allocated_milli
+		          FROM expense_item_allocations
+		          GROUP BY item_id
+		      ) alloc ON alloc.item_id = ei.id
+		      WHERE ei.expense_id IN (` + strings.Join(placeholders, ",") + `)
+		      GROUP BY ei.expense_id`
+		rows, err := exec.QueryContext(ctx, q, args...)
+		if err != nil {
+			return fmt.Errorf("batch load itemized counts: %w", err)
+		}
+		for rows.Next() {
+			var expID string
+			var total, unalloc int
+			if err := rows.Scan(&expID, &total, &unalloc); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan itemized counts: %w", err)
+			}
+			countsByExp[expID] = itemCounts{total: total, unallocated: unalloc}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate itemized counts: %w", err)
+		}
+		_ = rows.Close()
+	}
+
+	// 2. Batch-load latest receipt_id attached to any expense.
+	receiptByExp := make(map[string]string, len(allIDs))
+	{
+		placeholders := make([]string, len(allIDs))
+		args := make([]any, len(allIDs))
+		for i, id := range allIDs {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		q := `SELECT expense_id, id
+		      FROM expense_receipts
+		      WHERE expense_id IN (` + strings.Join(placeholders, ",") + `)
+		      ORDER BY created_at DESC, id DESC`
+		rows, err := exec.QueryContext(ctx, q, args...)
+		if err != nil {
+			return fmt.Errorf("batch load expense receipts: %w", err)
+		}
+		for rows.Next() {
+			var expID, rcpID string
+			if err := rows.Scan(&expID, &rcpID); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan expense receipt summary: %w", err)
+			}
+			if _, exists := receiptByExp[expID]; !exists {
+				receiptByExp[expID] = rcpID
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate expense receipt summaries: %w", err)
+		}
+		_ = rows.Close()
+	}
+
+	for i := range expenses {
+		if c, ok := countsByExp[expenses[i].ID]; ok {
+			expenses[i].ItemCount = c.total
+			expenses[i].UnallocatedItemCount = c.unallocated
+		}
+		if rcpID, ok := receiptByExp[expenses[i].ID]; ok {
+			v := rcpID
+			expenses[i].ReceiptID = &v
+		}
+	}
+	return nil
 }
 
 func loadSplitsForExpenses(ctx context.Context, exec queryExecutor, expenseIDs []string) (map[string][]domain.ExpenseSplit, error) {

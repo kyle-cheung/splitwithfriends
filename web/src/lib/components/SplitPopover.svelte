@@ -8,14 +8,14 @@
     parseToMinor,
   } from '../currency';
   import type {
+    DefaultSplitType,
     ExpenseSplitInput,
     GroupMember,
     SplitScope,
-    SplitType,
   } from '../types';
 
   export interface SplitDraft {
-    split_type: SplitType;
+    split_type: DefaultSplitType;
     split_scope: SplitScope;
     splits: ExpenseSplitInput[];
     isValid: boolean;
@@ -26,7 +26,7 @@
     members: GroupMember[];
     totalMinor: number;
     currency: string;
-    splitType: SplitType;
+    splitType: DefaultSplitType;
     splitScope?: SplitScope;
     initialSplits?: ExpenseSplitInput[];
     resetKey?: string | number;
@@ -46,7 +46,7 @@
 
   const TOTAL_BPS = 10000;
   const MAX_PCT_BPS = 1_000_000;
-  const SPLIT_MODES: SplitType[] = ['equal', 'exact', 'percentage'];
+  const SPLIT_MODES: DefaultSplitType[] = ['equal', 'exact', 'percentage'];
 
   let {
     members,
@@ -77,7 +77,7 @@
   let panelEl = $state<HTMLDivElement | null>(null);
   let tabsEl = $state<HTMLDivElement | null>(null);
 
-  let activeType = $state<SplitType>('equal');
+  let activeType = $state<DefaultSplitType>('equal');
   let selectedIds = $state<string[]>([]);
   let includeFutureMembers = $state(true);
   let exactInputs = $state<Record<string, string>>({});
@@ -396,7 +396,7 @@
     }
   });
 
-  function switchType(nextType: SplitType): void {
+  function switchType(nextType: DefaultSplitType): void {
     if (activeType === nextType) return;
     activeType = nextType;
 
@@ -564,9 +564,9 @@
     }
   }
 
-  function handleTabKeydown(e: KeyboardEvent, current: SplitType): void {
+  function handleTabKeydown(e: KeyboardEvent, current: DefaultSplitType): void {
     if (e.isComposing) return;
-    let next: SplitType | null = null;
+    let next: DefaultSplitType | null = null;
     const idx = SPLIT_MODES.indexOf(current);
     if (e.key === 'ArrowRight') {
       next = SPLIT_MODES[(idx + 1) % SPLIT_MODES.length];

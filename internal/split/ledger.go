@@ -121,7 +121,7 @@ func ComputeGroupBalances(
 	}
 
 	for _, exp := range expenses {
-		if exp.DeletedAt != nil {
+		if exp.DeletedAt != nil || exp.IsPending() {
 			continue
 		}
 		acc := getAcc(exp.SettleCurrency)
@@ -290,7 +290,7 @@ func AllocatePairwiseSettlement(
 
 	candidates := make([]candidate, 0)
 	for _, exp := range expenses {
-		if exp.DeletedAt != nil {
+		if exp.DeletedAt != nil || exp.IsPending() {
 			continue
 		}
 		if strings.ToUpper(strings.TrimSpace(exp.SettleCurrency)) != normCurrency {
@@ -438,7 +438,7 @@ func ComputeCurrencyDateWeights(
 	}
 
 	for _, exp := range expenses {
-		if exp.DeletedAt != nil {
+		if exp.DeletedAt != nil || exp.IsPending() {
 			continue
 		}
 		cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))

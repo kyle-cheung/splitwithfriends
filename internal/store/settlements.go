@@ -24,6 +24,7 @@ var (
 	ErrSettlementExceedsRemaining = errors.New("settlement amount exceeds remaining unsettled share")
 	ErrSettlementSelfPayment      = errors.New("cannot record a settlement from a member to themselves")
 	ErrSettlementFieldMismatch    = errors.New("settlement field does not match target expense")
+	ErrExpensePendingAllocation   = errors.New("expense allocation is pending finalization")
 )
 
 // OverpaymentError reports a balance_total or partial settlement exceeding the authoritative amount owed.
@@ -172,6 +173,9 @@ func (s *Store) CreateExpenseSplitSettlement(ctx context.Context, in CreateExpen
 	}
 	if exp.GroupID != in.GroupID {
 		return nil, 0, ErrExpenseNotFound
+	}
+	if exp.IsPending() {
+		return nil, 0, ErrExpensePendingAllocation
 	}
 
 	toMemberID := exp.PaidByMemberID

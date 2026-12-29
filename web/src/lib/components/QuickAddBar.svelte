@@ -36,6 +36,7 @@
     balances?: GroupBalancesResponse | null;
     submitting?: boolean;
     onCreateExpense: (payload: CreateExpensePayload) => boolean | void | Promise<boolean | void>;
+    onOpenScanReceipt?: (initialTab?: 'scan' | 'manual') => void;
   }
 
   let {
@@ -45,6 +46,7 @@
     balances = null,
     submitting = false,
     onCreateExpense,
+    onOpenScanReceipt,
   }: Props = $props();
 
   let title = $state('');
@@ -603,6 +605,18 @@
       <span>{submitting ? 'Adding...' : 'Add'}</span>
       <span class="qa-enter-glyph" aria-hidden="true">↵</span>
     </button>
+
+    {#if onOpenScanReceipt}
+      <button
+        type="button"
+        class="btn btn-sm qa-scan-btn"
+        title="Scan receipt or itemize (R)"
+        onclick={() => onOpenScanReceipt?.('scan')}
+      >
+        <Icon name="camera" size={13} />
+        <span>Scan</span>
+      </button>
+    {/if}
   </div>
 
   <!-- Crisp Inline Amount Validation Hint -->
@@ -702,6 +716,18 @@
     <span class="qa-mobile-placeholder">Add an expense...</span>
     <span class="qa-mobile-cur mono-num">{paidCurrency}</span>
   </button>
+
+  {#if onOpenScanReceipt}
+    <button
+      type="button"
+      class="qa-mobile-scan-btn"
+      aria-label="Scan receipt or itemize"
+      onclick={() => onOpenScanReceipt?.('scan')}
+    >
+      <Icon name="camera" size={15} />
+      <span>Scan</span>
+    </button>
+  {/if}
 </div>
 
 <!-- Mobile Bottom-Sheet Composer -->
@@ -1126,6 +1152,16 @@
     gap: 4px;
   }
 
+  .qa-scan-btn {
+    flex-shrink: 0;
+    gap: 5px;
+    color: var(--ink-secondary);
+  }
+
+  .qa-scan-btn:hover {
+    color: var(--ink-primary);
+  }
+
   .qa-enter-glyph {
     font-size: 11px;
     opacity: 0.65;
@@ -1307,7 +1343,9 @@
     }
 
     .qa-mobile-trigger-wrap {
-      display: block;
+      display: flex;
+      align-items: center;
+      gap: 8px;
       padding: 10px 14px;
       border-bottom: 1px solid var(--border-hairline);
       background: var(--bg-canvas);
@@ -1315,8 +1353,9 @@
     }
 
     .qa-mobile-trigger {
-      width: 100%;
-      height: 38px;
+      flex: 1;
+      min-width: 0;
+      height: 44px;
       padding: 0 12px;
       display: flex;
       align-items: center;
@@ -1326,6 +1365,25 @@
       background: var(--bg-sidebar);
       color: var(--ink-secondary);
       text-align: left;
+    }
+
+    .qa-mobile-scan-btn {
+      height: 44px;
+      padding: 0 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .qa-mobile-scan-btn:active {
+      background: var(--bg-hover);
     }
 
     .qa-mobile-placeholder {

@@ -58,6 +58,26 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 					return
 				}
 			}
+		} else if strings.HasPrefix(r.URL.Path, "/api/v1/expenses/") {
+			if expenseID := strings.TrimSpace(r.PathValue("id")); expenseID != "" {
+				exp, err := st.GetExpense(r.Context(), expenseID, false)
+				if err != nil {
+					if errors.Is(err, store.ErrExpenseNotFound) {
+						WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
+						return
+					}
+					WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify expense access", nil)
+					return
+				}
+				if _, err := st.LookupMemberIDByUser(r.Context(), exp.GroupID, p.User.ID); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						WriteError(w, http.StatusForbidden, "FORBIDDEN", "You are not a member of this group", nil)
+						return
+					}
+					WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify group membership", nil)
+					return
+				}
+			}
 		}
 
 		var (

@@ -12,6 +12,7 @@
   import { getInitials } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
+    DefaultSplitType,
     Expense,
     ExpenseSplitInput,
     GroupMember,
@@ -469,6 +470,10 @@
   }
 
   function splitLabel(expense: Expense): string {
+    if (expense.split_type === 'itemized') {
+      const n = expense.item_count ?? 0;
+      return n > 0 ? `Itemized · ${n}` : 'Itemized';
+    }
     const count = expense.splits?.length ?? 0;
     return `${splitModeBadge(expense.split_type)} · ${count}`;
   }
@@ -476,6 +481,7 @@
   function splitModeBadge(splitType: SplitType): string {
     if (splitType === 'equal') return '=';
     if (splitType === 'exact') return '#';
+    if (splitType === 'itemized') return 'Itemized';
     return '%';
   }
 
@@ -488,6 +494,7 @@
   function splitModeName(splitType: SplitType): string {
     if (splitType === 'equal') return 'Equal split';
     if (splitType === 'exact') return 'Exact split';
+    if (splitType === 'itemized') return 'Itemized split';
     return 'Percentage split';
   }
 
@@ -537,6 +544,18 @@
     participants: SplitParticipantAvatar[],
     hasBackfillDot: boolean,
   ): string {
+    if (expense.split_type === 'itemized') {
+      const itemCount = expense.item_count ?? 0;
+      const itemsText =
+        itemCount > 0 ? `${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : 'itemized';
+      if (isPendingItemized(expense)) {
+        return `Itemized (${itemsText}) · ${pendingItemizedLabel(expense)}`;
+      }
+      const count = participants.length;
+      const names = participants.map((p) => p.name).join(', ');
+      const memberUnit = count === 1 ? 'member' : 'members';
+      return `Itemized (${itemsText}) across ${count} ${memberUnit}${names ? ` (${names})` : ''}`;
+    }
     const count = participants.length;
     const names = participants.map((p) => p.name).join(', ');
     const memberUnit = count === 1 ? 'member' : 'members';
@@ -546,6 +565,26 @@
 
   function expenseHasSettledSplits(expense: Expense): boolean {
     return (expense.splits ?? []).some((s) => s.settled_minor > 0);
+  }
+
+  function isPendingItemized(expense: Expense): boolean {
+    return expense.split_type === 'itemized' && expense.allocation_status === 'pending';
+  }
+
+  function pendingItemizedLabel(expense: Expense): string {
+    const unalloc = expense.unallocated_item_count ?? 0;
+    if (unalloc > 0) {
+      return `${unalloc} ${unalloc === 1 ? 'item' : 'items'} unclaimed`;
+    }
+    return 'Ready to finalize';
+  }
+
+  function pendingItemizedShortLabel(expense: Expense): string {
+    const unalloc = expense.unallocated_item_count ?? 0;
+    if (unalloc > 0) {
+      return `${unalloc} unclaimed`;
+    }
+    return 'Ready';
   }
 
   interface SettlementProgress {
@@ -573,12 +612,15 @@
   }
 
   interface YourShareInfo {
-    kind: 'owed' | 'owe' | 'settled' | 'none';
+    kind: 'owed' | 'owe' | 'settled' | 'pending' | 'none';
     minor: number;
     canQuickSettle: boolean;
   }
 
   function getYourShare(expense: Expense): YourShareInfo {
+    if (isPendingItemized(expense)) {
+      return { kind: 'pending', minor: 0, canQuickSettle: false };
+    }
     if (!currentMemberId) {
       return { kind: 'none', minor: 0, canQuickSettle: false };
     }
@@ -614,6 +656,7 @@
   }
 
   function getQuickSettleMemberId(expense: Expense): string | null {
+    if (isPendingItemized(expense)) return null;
     const splits = expense.splits ?? [];
     if (currentMemberId && expense.paid_by_member_id !== currentMemberId) {
       const mySplit = splits.find((s) => s.member_id === currentMemberId);
@@ -778,6 +821,11 @@
   function startSplitEdit(expense: Expense): void {
     if (loading || editSaving) return;
     hideSplitHoverCard();
+    if (expense.split_type === 'itemized') {
+      const idx = expenses.findIndex((e) => e.id === expense.id);
+      onRowClick(expense, idx >= 0 ? idx : 0);
+      return;
+    }
     if (editingCell?.expenseId === expense.id && editingCell.field === 'split') {
       cancelEdit();
       return;
@@ -858,6 +906,11 @@
   async function startAmountEdit(expense: Expense): Promise<void> {
     if (loading || editSaving) return;
     hideSplitHoverCard();
+    if (expense.split_type === 'itemized') {
+      const idx = expenses.findIndex((e) => e.id === expense.id);
+      onRowClick(expense, idx >= 0 ? idx : 0);
+      return;
+    }
     editCommitted = false;
     activeSplitAnchorEl = null;
     pendingAmountPatch = null;
@@ -1069,6 +1122,8 @@
 
   let expenseRows = $derived.by(() =>
     expenses.map((expense, idx) => {
+      const isItemized = expense.split_type === 'itemized';
+      const pendingItemized = isPendingItemized(expense);
       const hasSettledSplits = expenseHasSettledSplits(expense);
       const hasFxDiff = expense.paid_currency !== expense.settle_currency;
       const isEditingRow = editingCell?.expenseId === expense.id;
@@ -1089,6 +1144,8 @@
         isSelected: selectedSet.has(expense.id),
         isFocused: idx === focusedIndex,
         isInspected: expense.id === inspectedExpenseId,
+        isItemized,
+        pendingItemized,
         isEditingTitle: isEditingRow && editingCell?.field === 'title',
         isEditingDate: isEditingRow && editingCell?.field === 'date',
         isEditingSplit: isEditingRow && editingCell?.field === 'split',
@@ -1103,8 +1160,12 @@
         visibleParticipants: splitParticipants.slice(0, 3),
         overflowParticipants: Math.max(0, splitParticipants.length - 3),
         splitSummary,
-        splitTooltip: `${splitSummary} — click or press T to edit`,
-        splitAriaLabel: `Edit split for ${expense.title}: ${splitSummary}`,
+        splitTooltip: isItemized
+          ? `${splitSummary} — click to open itemized receipt`
+          : `${splitSummary} — click or press T to edit`,
+        splitAriaLabel: isItemized
+          ? `Inspect itemized split for ${expense.title}: ${splitSummary}`
+          : `Edit split for ${expense.title}: ${splitSummary}`,
         progress: getSettlementProgress(expense),
         share: getYourShare(expense),
         quickSettleMemberId: getQuickSettleMemberId(expense),
@@ -1116,8 +1177,16 @@
   // Anchored SplitPopover context for whichever row is currently editing split
   let editingSplitExpense = $derived.by<Expense | null>(() => {
     if (editingCell?.field !== 'split') return null;
-    return expenses.find((e) => e.id === editingCell?.expenseId) ?? null;
+    const found = expenses.find((e) => e.id === editingCell?.expenseId) ?? null;
+    return found && found.split_type !== 'itemized' ? found : null;
   });
+
+  let editingSplitType = $derived<DefaultSplitType>(
+    editingSplitExpense?.split_type === 'exact' ||
+      editingSplitExpense?.split_type === 'percentage'
+      ? editingSplitExpense.split_type
+      : 'equal',
+  );
 
   let activePendingAmount = $derived<PendingAmountPatch | null>(
     editingSplitExpense && pendingAmountPatch?.expenseId === editingSplitExpense.id
@@ -1156,6 +1225,9 @@
     }
     const expense = expenses.find((e) => e.id === splitHoverExpenseId);
     if (!expense) return null;
+    if (expense.split_type === 'itemized' && (expense.splits?.length ?? 0) === 0) {
+      return null;
+    }
 
     const participants: SplitHoverParticipant[] = (expense.splits ?? []).map((sp) => {
       const m = memberMap.get(sp.member_id);
@@ -1422,18 +1494,19 @@
               </span>
             </div>
 
-            <!-- Inline Split Pill (T) with Internal Backfill Dot + Mini Avatar Stack -->
+            <!-- Inline Split Pill (T) with Internal Backfill Dot + Mini Avatar Stack (or Itemized Label) -->
             <div class="et-col et-col-split" role="cell">
               <button
                 bind:this={splitPillEls[row.expense.id]}
                 data-split-pill-id={row.expense.id}
                 type="button"
-                class="et-split-pill {row.hasBackfillDot ? 'has-backfill' : ''} {row.isEditingSplit ? 'active' : ''}"
-                aria-haspopup="dialog"
-                aria-expanded={row.isEditingSplit}
+                class="et-split-pill {row.hasBackfillDot ? 'has-backfill' : ''} {row.isItemized ? 'is-itemized' : ''} {row.isEditingSplit ? 'active' : ''}"
+                aria-haspopup={row.isItemized ? undefined : 'dialog'}
+                aria-expanded={row.isItemized ? undefined : row.isEditingSplit}
                 aria-label={row.splitAriaLabel}
+                title={row.isItemized ? row.splitTooltip : undefined}
                 onpointerenter={(e) => {
-                  if (e.pointerType !== 'touch') {
+                  if (e.pointerType !== 'touch' && !row.pendingItemized) {
                     scheduleSplitHoverCard(row.expense.id, e.currentTarget);
                   }
                 }}
@@ -1444,32 +1517,42 @@
                   startSplitEdit(row.expense);
                 }}
               >
-                {#if row.hasBackfillDot}
-                  <span class="et-backfill-dot" aria-hidden="true"></span>
-                {/if}
-                <span class="et-split-mode mono-num">
-                  {row.splitModeBadge}
-                </span>
-                <span class="et-mini-stack" aria-hidden="true">
-                  {#each row.visibleParticipants as p (p.id)}
-                    <span
-                      class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
-                      style={!p.unclaimed
-                        ? `--ma-bg:${p.theme.bg};--ma-ink:${p.theme.ink};--ma-ring:${p.theme.ring};`
-                        : undefined}
-                    >
-                      {p.initials}
-                    </span>
-                  {/each}
-                  {#if row.overflowParticipants > 0}
-                    <span class="et-mini-avatar overflow mono-num">
-                      +{row.overflowParticipants}
-                    </span>
+                {#if row.isItemized}
+                  <span class="et-split-itemized-label mono-num">
+                    {splitLabel(row.expense)}
+                  </span>
+                {:else}
+                  {#if row.hasBackfillDot}
+                    <span class="et-backfill-dot" aria-hidden="true"></span>
                   {/if}
-                </span>
-                <kbd class="et-kbd et-pill-kbd" aria-hidden="true">T</kbd>
+                  <span class="et-split-mode mono-num">
+                    {row.splitModeBadge}
+                  </span>
+                  <span class="et-mini-stack" aria-hidden="true">
+                    {#each row.visibleParticipants as p (p.id)}
+                      <span
+                        class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
+                        style={!p.unclaimed
+                          ? `--ma-bg:${p.theme.bg};--ma-ink:${p.theme.ink};--ma-ring:${p.theme.ring};`
+                          : undefined}
+                      >
+                        {p.initials}
+                      </span>
+                    {/each}
+                    {#if row.overflowParticipants > 0}
+                      <span class="et-mini-avatar overflow mono-num">
+                        +{row.overflowParticipants}
+                      </span>
+                    {/if}
+                  </span>
+                  <kbd class="et-kbd et-pill-kbd" aria-hidden="true">T</kbd>
+                {/if}
               </button>
-              {#if row.progress.totalDebtors > 0}
+              {#if row.pendingItemized}
+                <span class="et-progress-badge pending" title={pendingItemizedLabel(row.expense)}>
+                  {pendingItemizedShortLabel(row.expense)}
+                </span>
+              {:else if row.progress.totalDebtors > 0}
                 {#if row.progress.allSettled}
                   <span
                     class="et-progress-badge settled"
@@ -1573,8 +1656,12 @@
                 <button
                   type="button"
                   class="et-inline-trigger et-amount-btn"
-                  title="Edit amount (A)"
-                  aria-label="Edit amount for {row.expense.title}: {formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}"
+                  title={row.isItemized
+                    ? 'Itemized total — click to edit line items & charges in inspector'
+                    : 'Edit amount (A)'}
+                  aria-label={row.isItemized
+                    ? `Inspect itemized total for ${row.expense.title}: ${formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}`
+                    : `Edit amount for ${row.expense.title}: ${formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}`}
                   onclick={(e) => {
                     e.stopPropagation();
                     void startAmountEdit(row.expense);
@@ -1583,7 +1670,9 @@
                   <span class="et-amt-main mono-num">
                     {formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}
                   </span>
-                  <kbd class="et-kbd" aria-hidden="true">A</kbd>
+                  {#if !row.isItemized}
+                    <kbd class="et-kbd" aria-hidden="true">A</kbd>
+                  {/if}
                 </button>
                 {#if row.hasFxDiff}
                   <span class="et-amt-fx mono-num">
@@ -1636,6 +1725,8 @@
                   {/if}
                 {:else if row.share.kind === 'settled'}
                   <span class="et-share-settled">Settled ✓</span>
+                {:else if row.share.kind === 'pending'}
+                  <span class="et-share-pending">Pending</span>
                 {:else}
                   <span class="et-share-none">—</span>
                   {#if row.quickSettleMemberId}
@@ -1747,7 +1838,7 @@
         currency={activePendingAmount
           ? activePendingAmount.currency
           : editingSplitExpense.settle_currency}
-        splitType={editingSplitExpense.split_type}
+        splitType={editingSplitType}
         splitScope={editingSplitExpense.split_scope}
         initialSplits={editingSplitInitial}
         resetKey={`${editingSplitExpense.id}-${editingSplitExpense.updated_at}-${activePendingAmount ? 'pending' : 'direct'}`}
@@ -1809,7 +1900,10 @@
                     {formatMinor(row.expense.paid_amount_minor, row.expense.paid_currency)}
                   </span>
                 {/if}
-                {#if row.progress.allSettled}
+                {#if row.pendingItemized}
+                  <span class="et-m-sep">·</span>
+                  <span class="text-warn">{pendingItemizedLabel(row.expense)}</span>
+                {:else if row.progress.allSettled}
                   <span class="et-m-sep">·</span>
                   <span class="text-pos">Settled ✓</span>
                 {/if}
@@ -1838,6 +1932,8 @@
                   {/if}
                 {:else if row.share.kind === 'settled'}
                   <span class="et-share-settled">Settled ✓</span>
+                {:else if row.share.kind === 'pending'}
+                  <span class="et-share-pending">Pending</span>
                 {:else}
                   <span class="et-share-none">—</span>
                 {/if}
@@ -1938,7 +2034,7 @@
   /* Desktop Grid Table */
   .et-desktop {
     width: 100%;
-    min-width: 734px;
+    min-width: 744px;
     padding-bottom: 76px;
   }
 
@@ -1949,7 +2045,7 @@
       28px
       minmax(180px, 2.3fr)
       minmax(58px, 68px)
-      minmax(160px, 180px)
+      minmax(168px, 192px)
       minmax(112px, 138px)
       minmax(130px, 156px);
     align-items: center;
@@ -2322,6 +2418,17 @@
     padding-left: 6px;
   }
 
+  .et-split-pill.is-itemized {
+    padding: 0 8px;
+  }
+
+  .et-split-itemized-label {
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
   .et-split-pill:hover,
   .et-split-pill.active {
     --pill-bg: var(--bg-hover);
@@ -2446,6 +2553,16 @@
 
   .et-progress-badge.partial {
     color: var(--ink-muted);
+  }
+
+  .et-progress-badge.pending {
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* Amount column */
@@ -2638,6 +2755,17 @@
     background: var(--pos-bg);
     padding: 2px 7px;
     border-radius: var(--radius-full);
+  }
+
+  .et-share-pending {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    padding: 1px 7px;
+    border-radius: var(--radius-full);
+    white-space: nowrap;
   }
 
   .et-share-none {

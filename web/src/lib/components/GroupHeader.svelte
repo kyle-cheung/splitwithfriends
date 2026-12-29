@@ -11,7 +11,7 @@
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
-  import type { GroupMember, SplitType } from '../types';
+  import type { DefaultSplitType, GroupMember } from '../types';
 
   interface Props {
     onOpenInvite: () => void;
@@ -22,7 +22,7 @@
 
   let { onOpenInvite, onOpenMobileMenu, onOpenMobileBalances, onToggleBalances }: Props = $props();
 
-  const SPLIT_MODES: Array<{ value: SplitType; label: string }> = [
+  const SPLIT_MODES: Array<{ value: DefaultSplitType; label: string }> = [
     { value: 'equal', label: 'Equal' },
     { value: 'exact', label: 'Exact' },
     { value: 'percentage', label: 'Percentage' },
@@ -45,7 +45,7 @@
   let draftName = $state('');
   let draftDefaultCurrency = $state('USD');
   let draftAvailableCurrencies = $state<string[]>(['USD']);
-  let draftSplitType = $state<SplitType>('equal');
+  let draftSplitType = $state<DefaultSplitType>('equal');
   let draftSimplifyDebts = $state(true);
   let savingDefaults = $state(false);
   let defaultsError = $state('');

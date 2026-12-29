@@ -60,6 +60,12 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"settlements",
 		"settlement_splits",
 		"fx_rates",
+		"expense_items",
+		"expense_item_allocations",
+		"expense_item_allocation_members",
+		"expense_receipts",
+		"expense_share_links",
+		"expense_share_grants",
 	}
 	for _, tbl := range expectedTables {
 		var count int
@@ -84,6 +90,14 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"idx_settlements_group_created",
 		"idx_sessions_user_id",
 		"idx_fx_rates_pair_date",
+		"idx_expense_items_expense_pos",
+		"idx_expense_item_allocations_expense_id",
+		"idx_expense_item_allocations_item_id",
+		"idx_expense_item_allocation_members_member_id",
+		"idx_expense_receipts_expense_id",
+		"idx_expense_receipts_group_id",
+		"idx_expense_share_links_expense_id",
+		"idx_expense_share_grants_member_id",
 	}
 	for _, idx := range expectedIndexes {
 		var count int
@@ -114,8 +128,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migrationCount != 2 {
-		t.Errorf("expected 2 recorded migrations, got %d", migrationCount)
+	if migrationCount != 3 {
+		t.Errorf("expected 3 recorded migrations, got %d", migrationCount)
 	}
 }
 

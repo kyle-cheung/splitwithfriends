@@ -91,7 +91,14 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) migrate() error {
-	if _, err := s.db.Exec(`
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version TEXT PRIMARY KEY,
 			applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -113,32 +120,51 @@ func (s *Store) migrate() error {
 	}
 	sort.Strings(files)
 
+	var pending []string
 	for _, name := range files {
 		var exists int
-		err := s.db.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, name).Scan(&exists)
+		err := conn.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, name).Scan(&exists)
 		if err != nil {
 			return fmt.Errorf("check migration %s: %w", name, err)
 		}
-		if exists > 0 {
-			continue
+		if exists == 0 {
+			pending = append(pending, name)
 		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
 
+	// Disable foreign key enforcement outside transactions so SQLite table rebuilds
+	// (e.g., ALTER TABLE ... RENAME TO ...) work cleanly, then re-enable and validate
+	// PRAGMA foreign_key_check immediately after.
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF;`); err != nil {
+		return fmt.Errorf("disable foreign_keys for migration: %w", err)
+	}
+	fkRestored := false
+	defer func() {
+		if !fkRestored {
+			_, _ = conn.ExecContext(ctx, `PRAGMA foreign_keys=ON;`)
+		}
+	}()
+
+	for _, name := range pending {
 		content, err := fs.ReadFile(migrationsFS, "migrations/"+name)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
 
-		tx, err := s.db.Begin()
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", name, err)
 		}
 
-		if _, err := tx.Exec(string(content)); err != nil {
+		if _, err := tx.ExecContext(ctx, string(content)); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("apply migration %s: %w", name, err)
 		}
 
-		if _, err := tx.Exec(`INSERT INTO schema_migrations (version) VALUES (?)`, name); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version) VALUES (?)`, name); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("record migration %s: %w", name, err)
 		}
@@ -148,11 +174,32 @@ func (s *Store) migrate() error {
 		}
 	}
 
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=ON;`); err != nil {
+		return fmt.Errorf("re-enable foreign_keys after migration: %w", err)
+	}
+	fkRestored = true
+
+	rows, err := conn.QueryContext(ctx, `PRAGMA foreign_key_check;`)
+	if err != nil {
+		return fmt.Errorf("run foreign_key_check after migration: %w", err)
+	}
+	defer rows.Close()
+
+	if rows.Next() {
+		var tbl, parent string
+		var rowid, fkid any
+		_ = rows.Scan(&tbl, &rowid, &parent, &fkid)
+		return fmt.Errorf("foreign_key_check failed after migration: table=%s rowid=%v parent=%s fkid=%v", tbl, rowid, parent, fkid)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate foreign_key_check: %w", err)
+	}
+
 	return nil
 }
 
 // NewID generates a cryptographically random URL-safe short ID with an optional prefix
-// (e.g. "grp_...", "exp_...", "mem_...", "usr_...", "stl_...").
+// (e.g. "grp_...", "exp_...", "mem_...", "usr_...", "stl_...", "itm_...", "alc_...", "rcp_...", "shl_...").
 func NewID(prefix string) string {
 	var buf [12]byte
 	if _, err := rand.Read(buf[:]); err != nil {

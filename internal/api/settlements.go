@@ -298,6 +298,8 @@ func writeSettlementStoreError(w http.ResponseWriter, err error, remaining int64
 			"max_allowed_minor": overErr.MaxAllowedMinor,
 			"requested_minor":   overErr.RequestedMinor,
 		})
+	case errors.Is(err, store.ErrExpensePendingAllocation):
+		WriteError(w, http.StatusConflict, "EXPENSE_PENDING_ALLOCATION", "Cannot settle an itemized expense while allocations are still pending", nil)
 	case errors.Is(err, store.ErrExpenseNotFound):
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found in group", nil)
 	case errors.Is(err, store.ErrSettlementSplitNotFound):

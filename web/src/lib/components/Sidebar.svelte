@@ -14,6 +14,7 @@
     onOpenCreateGroup: () => void;
     onOpenCommandPalette: () => void;
     onOpenSettings: () => void;
+    onOpenScanReceipt?: () => void;
     mobileOpen?: boolean;
     onCloseMobile?: () => void;
     keyboardFocused?: boolean;
@@ -26,6 +27,7 @@
     onOpenCreateGroup,
     onOpenCommandPalette,
     onOpenSettings,
+    onOpenScanReceipt,
     mobileOpen = false,
     onCloseMobile,
     keyboardFocused = false,
@@ -166,6 +168,11 @@
   function handleOpenCreateGroup(): void {
     onCloseMobile?.();
     onOpenCreateGroup();
+  }
+
+  function handleOpenScanReceipt(): void {
+    onCloseMobile?.();
+    onOpenScanReceipt?.();
   }
 
   function handleOpenCommandPalette(): void {
@@ -321,6 +328,14 @@
         <span class="whisper-text">{formatGroupPreview(hoveredGroup)}</span>
       {/if}
     </div>
+
+    {#if onOpenScanReceipt}
+      <button type="button" class="sb-add-btn" onclick={handleOpenScanReceipt}>
+        <Icon name="camera" size={14} />
+        <span>Scan receipt</span>
+        <kbd>R</kbd>
+      </button>
+    {/if}
 
     <button type="button" class="sb-add-btn" onclick={handleOpenCreateGroup}>
       <Icon name="plus" size={14} />

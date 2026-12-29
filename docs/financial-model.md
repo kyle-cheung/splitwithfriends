@@ -16,9 +16,9 @@ Both [`internal/domain/currency.go`](../internal/domain/currency.go) and [`web/s
 - **Group `available_currencies` enforcement:** Every group maintains `default_currency` (always included in `available_currencies`). `internal/store/expenses.go` (`validateExpenseCurrencies`) enforces that `settle_currency` is in `group.available_currencies`; `paid_currency` must also be in `available_currencies` unless `fx_source == 'manual'` (allowing any valid ISO currency paid abroad and converted to a group settle currency).
 - **Future-ready FX fields:** Expenses store both `(paid_currency, paid_amount_minor)` and `(settle_currency, settle_amount_minor)` plus optional `fx_rate_micros` (rate × `1_000_000`) and `fx_source` (`manual` | `auto`). All splits and balances operate exclusively on `(settle_currency, settle_amount_minor)`.
 
-## Split Engine (`internal/split/split.go`)
+## Split Engine (`internal/split/split.go`, `internal/split/itemized.go`)
 
-Unified entrypoint: `ComputeSplits(totalMinor, splitType, memberIDs, inputs)`. Every mode guarantees `SUM(share_minor) == totalMinor` with deterministic ordering by `member_id ASC`.
+Standard modes use unified entrypoint `ComputeSplits(totalMinor, splitType, memberIDs, inputs)`; itemized expenses use `ComputeItemized(in)` (mirrored in [`web/src/lib/itemized.ts`](../web/src/lib/itemized.ts) using exact `BigInt` math). Every finalized mode guarantees `SUM(share_minor) == totalMinor` with deterministic ordering by `member_id ASC`.
 
 1. **Equal (`split_type = 'equal'` — `ComputeEqual`):**
    - Sorts unique `memberIDs` lexicographically (`A < B < C`).
@@ -33,12 +33,19 @@ Unified entrypoint: `ComputeSplits(totalMinor, splitType, memberIDs, inputs)`. E
    - Uses exact 128-bit `math/bits.Mul64` + `bits.Div64` to compute `(floor, remainder)` without `int64` overflow.
    - Distributes `leftover = totalMinor - SUM(floor)` via **largest-remainder (Hamilton) method**, breaking remainder ties deterministically by `member_id ASC`.
    - Persists `input_value_minor = bps`.
+4. **Itemized (`split_type = 'itemized'` — `ComputeItemized`):**
+   - **Milli-unit quantities (`QuantityScale = 1000`):** Every line item and allocation stores integer `quantity_milli > 0` where `1000 = 1.000` unit (e.g., `4` pitchers = `4000`, `0.5` = `500`), supporting up to 3 decimal places with zero floating-point arithmetic. Go (`domain.QuantityScale`) and TypeScript (`QUANTITY_SCALE` + `parseQuantityToMilli` via `BigInt`) stay in exact parity.
+   - **Multi-quantity partial allocation slices:** An item with `quantity_milli` and `amount_minor` accepts multiple `expense_item_allocations` slices `(quantity_milli, member_ids[])` constrained to `SUM(slice.quantity_milli) <= item.quantity_milli` (excess fails with `OVER_ALLOCATED`). For example, `4` pitchers (`4000`) can be allocated as a `3`-pitcher slice (`3000`) shared by `{A, B, C}` plus a `1`-pitcher slice (`1000`) claimed by `{D}`. Item `amount_minor` is partitioned across slices + remaining unallocated bucket via 128-bit Hamilton largest-remainder (allocations win tie-breaks over the unallocated bucket, then `allocation_id ASC` / position); each slice is then split equally across its sorted `member_ids` using `ComputeEqual` remainder rules.
+   - **Extra charges (`tax_minor`, `tip_minor`, `fee_minor`, `discount_minor`):** Total is `itemsSubtotal + tax + tip + fee - discount` (must be `> 0`; discounts exceeding gross total or causing a negative finalized member total fail with `INVALID_DISCOUNT`). Each extra charge is distributed independently via exact 128-bit Hamilton largest-remainder (`bits.Mul64`/`bits.Div64` in Go; `BigInt` in TS) with `member_id ASC` tie-breaking:
+     - `extra_charge_mode = 'proportional'` (default): weighted by each active member's item subtotal (falls back to equal if `allocatedSubtotal == 0`).
+     - `extra_charge_mode = 'equal'`: weighted equally (`1` per active participant).
+   - **Provisional preview vs. finalized compilation:** While `allocation_status = 'pending'`, no `expense_splits` rows are written, and proportional mode includes an implicit unallocated bucket weighted by `unallocatedSubtotal` so early claimers preview realistic tax/tip shares instead of absorbing 100% of table extras. Finalization (`FinalizeItemizedExpense`) requires full allocation (or an explicit `resolve_unallocated` strategy: `assign_to_member` or `split_equally`), compiles `MemberShares` into canonical `expense_splits` rows summing strictly to `settle_amount_minor`, and sets `allocation_status = 'finalized'`.
 
 ## Double-Entry Ledger & Conservation (`internal/split/ledger.go`)
 
 `ComputeGroupBalances(members, expenses, settlements, simplifyDebts)` evaluates each `settle_currency` independently (currencies are never auto-blended):
 
-- Ignores soft-deleted expenses (`deleted_at != nil`) and voided settlements (`voided_at != nil`).
+- Ignores soft-deleted expenses (`deleted_at != nil`), **pending itemized expenses (`allocation_status == 'pending'`)**, and voided settlements (`voided_at != nil`). Pending itemized expenses are likewise excluded from group `total_spend_by_currency`, cross-group balance search, and `GET /api/v1/groups/{id}/digest` until finalized.
 - For each active expense:
   - `net[payer] += settle_amount_minor`
   - For each split `(member, share)`: `net[member] -= share`, and if `member != payer`, `pairNet[member -> payer] += share`.
@@ -76,6 +83,7 @@ Implemented transactionally in [`internal/store/settlements.go`](../internal/sto
 
 ### Settlement Modes
 1. **`expense_split` (`CreateExpenseSplitSettlement`):**
+   - Rejects pending itemized expenses (`allocation_status == 'pending'`) with `409 EXPENSE_PENDING_ALLOCATION` (`ErrExpensePendingAllocation`).
    - Settles all (default) or part of one debtor's share on one expense (`from_member_id != expense.paid_by_member_id`).
    - **Simplified-settlement double-pay guard:** Recomputes live group balances inside the transaction. If the debtor's net balance is already `>= 0` (e.g., cleared via a simplified settlement to another creditor), rejects with `409 ALREADY_SETTLED` (`ErrMemberNetSettled`). Caps `maxPayable = min(splitRemaining, -netFrom)` when `netFrom < 0`, rejecting excess amounts with `400 AMOUNT_EXCEEDS_REMAINING`.
    - Inserts into `settlements`, records the allocation in `settlement_splits`, and increments `expense_splits.settled_minor` (setting `settled_at` once `settled_minor >= share_minor`).
@@ -90,14 +98,15 @@ Implemented transactionally in [`internal/store/settlements.go`](../internal/sto
 
 ## Active-Settlement Edit & Delete Guards
 
-Implemented in [`internal/store/expenses.go`](../internal/store/expenses.go) (`PatchExpense`, `UpdateExpense`, `SoftDeleteExpense`, `BulkUpdateExpenses`, `BulkSoftDeleteExpenses`):
+Implemented in [`internal/store/expenses.go`](../internal/store/expenses.go) (`PatchExpense`, `UpdateExpense`, `SoftDeleteExpense`, `BulkUpdateExpenses`, `BulkSoftDeleteExpenses`) and [`internal/store/itemized.go`](../internal/store/itemized.go) (`recomputeItemizedExpenseTx`, `UnfinalizeItemizedExpense`):
 - **Never silently clamp `settled_minor`.**
 - If an expense has any `settled_minor > 0` or any active non-voided row in `settlement_splits`:
   - Rejects edits changing `paid_by_member_id` or `settle_currency` (`409 EXPENSE_HAS_SETTLEMENTS`).
   - Rejects removing any participant with `settled_minor > 0` or reducing any participant's `share_minor < settled_minor` (`409 EXPENSE_HAS_SETTLEMENTS`).
   - Rejects `SoftDeleteExpense` and `BulkSoftDeleteExpenses` (`409 EXPENSE_HAS_SETTLEMENTS`).
-  - Rejects `BulkUpdateExpenses` changing `paid_by_member_id`, `settle_currency`, or `split_type` on any settled expense.
-  - Users must void linked settlements first before making destructive edits or deleting.
+  - Rejects `BulkUpdateExpenses` changing `paid_by_member_id`, `settle_currency`, or `split_type` on any settled expense (and always rejects bulk converting `split_type` to/from `itemized` with `409 CANNOT_BULK_CONVERT_ITEMIZED`).
+  - **Itemized expenses:** Editing items, allocations, or extra charges on a finalized itemized expense reconciles `expense_splits` in place and rejects (`409 EXPENSE_HAS_SETTLEMENTS`) any change that removes a settled participant, lowers `share_minor < settled_minor`, or leaves items unallocated while settled. `UnfinalizeItemizedExpense` strictly rejects with `409 EXPENSE_HAS_SETTLEMENTS` if any active settlement exists (otherwise clears `expense_splits` and reverts `allocation_status` to `'pending'`).
+  - Users must void linked settlements first before making destructive edits, unfinalizing, or deleting.
 - Kept splits are updated **in place** (via `UPDATE expense_splits`, not delete-and-reinsert) to preserve `settlement_splits` foreign-key references.
 
 ## Placeholder Seat Claiming & Late-Joiner Backfill
@@ -108,7 +117,7 @@ Implemented in [`internal/store/invites.go`](../internal/store/invites.go), [`in
   - Inserts a new `group_members` row (`role = 'member'`; claimed with `user_id` when joining via invite, or unclaimed placeholder when added via `POST /api/v1/groups/{id}/members`).
   - If `add_to_historical_equal_expenses` (or `backfill_historical`) is `true`, recalculates splits in the same transaction for every eligible historical expense in the group:
     - `deleted_at IS NULL`
-    - `split_type == 'equal'`
+    - `split_type == 'equal'` (**itemized**, exact, and percentage expenses are **never** altered by backfill)
     - `split_scope == 'all_group'` (expenses with `selected_members` are **never** altered)
     - **Zero non-payer settled splits** (`settled_minor == 0` for all `member_id != paid_by_member_id`)
   - Upserts recalculated equal splits across `existing_participants ∪ {new_member}` using canonical `ComputeEqual`.

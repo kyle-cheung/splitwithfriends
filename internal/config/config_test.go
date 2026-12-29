@@ -90,3 +90,103 @@ func TestLoadBaseURLDefaultsToPort(t *testing.T) {
 		t.Errorf("expected explicit BASE_URL override https://custom.example.com, got %q", cfg.BaseURL)
 	}
 }
+
+func TestLoadReceiptConfigDefaultsAndClamping(t *testing.T) {
+	t.Setenv("RECEIPT_AI_PROVIDER", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GEMINI_MODEL", "")
+	t.Setenv("GEMINI_BASE_URL", "")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("OPENAI_MODEL", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("RECEIPT_SCAN_TIMEOUT_SECONDS", "")
+	t.Setenv("RECEIPT_MAX_UPLOAD_BYTES", "")
+
+	cfg := Load()
+	if cfg.ReceiptAIProvider != "auto" {
+		t.Errorf("expected default ReceiptAIProvider auto, got %q", cfg.ReceiptAIProvider)
+	}
+	if cfg.GeminiAPIKey != "" || cfg.OpenAIAPIKey != "" {
+		t.Errorf("expected empty API keys by default")
+	}
+	if cfg.GeminiModel != "gemini-2.5-flash" {
+		t.Errorf("expected default GeminiModel gemini-2.5-flash, got %q", cfg.GeminiModel)
+	}
+	if cfg.GeminiBaseURL != "https://generativelanguage.googleapis.com" {
+		t.Errorf("expected default GeminiBaseURL, got %q", cfg.GeminiBaseURL)
+	}
+	if cfg.OpenAIModel != "gpt-4o-mini" {
+		t.Errorf("expected default OpenAIModel gpt-4o-mini, got %q", cfg.OpenAIModel)
+	}
+	if cfg.OpenAIBaseURL != "https://api.openai.com" {
+		t.Errorf("expected default OpenAIBaseURL, got %q", cfg.OpenAIBaseURL)
+	}
+	if cfg.ReceiptScanTimeoutSec != 30 {
+		t.Errorf("expected default ReceiptScanTimeoutSec 30, got %d", cfg.ReceiptScanTimeoutSec)
+	}
+	if cfg.ReceiptMaxUploadBytes != 5*1024*1024 {
+		t.Errorf("expected default ReceiptMaxUploadBytes 5MB, got %d", cfg.ReceiptMaxUploadBytes)
+	}
+
+	// Overrides & clamping low
+	t.Setenv("RECEIPT_AI_PROVIDER", "OPENAI")
+	t.Setenv("GEMINI_API_KEY", "gem-key")
+	t.Setenv("GEMINI_MODEL", "gemini-2.5-pro")
+	t.Setenv("GEMINI_BASE_URL", "https://gemini.internal.test///")
+	t.Setenv("OPENAI_API_KEY", "oai-key")
+	t.Setenv("OPENAI_MODEL", "gpt-4.1-mini")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.internal.test/")
+	t.Setenv("RECEIPT_SCAN_TIMEOUT_SECONDS", "1")
+	t.Setenv("RECEIPT_MAX_UPLOAD_BYTES", "1024")
+
+	cfg = Load()
+	if cfg.ReceiptAIProvider != "openai" {
+		t.Errorf("expected normalized ReceiptAIProvider openai, got %q", cfg.ReceiptAIProvider)
+	}
+	if cfg.GeminiAPIKey != "gem-key" || cfg.OpenAIAPIKey != "oai-key" {
+		t.Errorf("expected API keys to load")
+	}
+	if cfg.GeminiModel != "gemini-2.5-pro" || cfg.OpenAIModel != "gpt-4.1-mini" {
+		t.Errorf("expected custom models to load")
+	}
+	if cfg.GeminiBaseURL != "https://gemini.internal.test" {
+		t.Errorf("expected trimmed GeminiBaseURL, got %q", cfg.GeminiBaseURL)
+	}
+	if cfg.OpenAIBaseURL != "https://openai.internal.test" {
+		t.Errorf("expected trimmed OpenAIBaseURL, got %q", cfg.OpenAIBaseURL)
+	}
+	if cfg.ReceiptScanTimeoutSec != 5 {
+		t.Errorf("expected clamped low ReceiptScanTimeoutSec 5, got %d", cfg.ReceiptScanTimeoutSec)
+	}
+	if cfg.ReceiptMaxUploadBytes != 262144 {
+		t.Errorf("expected clamped low ReceiptMaxUploadBytes 262144, got %d", cfg.ReceiptMaxUploadBytes)
+	}
+
+	// Invalid provider & clamping high
+	t.Setenv("RECEIPT_AI_PROVIDER", "invalid-provider")
+	t.Setenv("RECEIPT_SCAN_TIMEOUT_SECONDS", "999")
+	t.Setenv("RECEIPT_MAX_UPLOAD_BYTES", "999999999")
+
+	cfg = Load()
+	if cfg.ReceiptAIProvider != "auto" {
+		t.Errorf("expected invalid provider to fall back to auto, got %q", cfg.ReceiptAIProvider)
+	}
+	if cfg.ReceiptScanTimeoutSec != 120 {
+		t.Errorf("expected clamped high ReceiptScanTimeoutSec 120, got %d", cfg.ReceiptScanTimeoutSec)
+	}
+	if cfg.ReceiptMaxUploadBytes != 20971520 {
+		t.Errorf("expected clamped high ReceiptMaxUploadBytes 20971520, got %d", cfg.ReceiptMaxUploadBytes)
+	}
+
+	// Unparseable numbers fall back to defaults
+	t.Setenv("RECEIPT_SCAN_TIMEOUT_SECONDS", "not-a-number")
+	t.Setenv("RECEIPT_MAX_UPLOAD_BYTES", "huge")
+
+	cfg = Load()
+	if cfg.ReceiptScanTimeoutSec != 30 {
+		t.Errorf("expected default ReceiptScanTimeoutSec 30 on parse error, got %d", cfg.ReceiptScanTimeoutSec)
+	}
+	if cfg.ReceiptMaxUploadBytes != 5*1024*1024 {
+		t.Errorf("expected default ReceiptMaxUploadBytes 5MB on parse error, got %d", cfg.ReceiptMaxUploadBytes)
+	}
+}

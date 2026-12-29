@@ -4,6 +4,7 @@
   import AuthView from './lib/components/AuthView.svelte';
   import BalancesPanel from './lib/components/BalancesPanel.svelte';
   import BulkActionBar from './lib/components/BulkActionBar.svelte';
+  import ClaimView from './lib/components/ClaimView.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import CreateGroupModal from './lib/components/CreateGroupModal.svelte';
   import ExpenseInspector from './lib/components/ExpenseInspector.svelte';
@@ -13,6 +14,7 @@
   import InviteModal from './lib/components/InviteModal.svelte';
   import JoinView from './lib/components/JoinView.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
+  import ScanReceiptModal from './lib/components/ScanReceiptModal.svelte';
   import SettleModal, { type SettleContext } from './lib/components/SettleModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
@@ -22,6 +24,7 @@
   import { toast } from './lib/stores/toast.svelte';
   import type {
     CreateExpensePayload,
+    CreateReceiptFirstResponse,
     CreateSettlementPayload,
     Expense,
     Settlement,
@@ -44,8 +47,20 @@
     }
   });
 
+  let claimToken = $derived.by<string | null>(() => {
+    const match = pathname.match(/^\/claim\/([^/?#]+)\/?$/);
+    if (!match) return null;
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  });
+
   // Modals, overlays, and responsive drawers
   let createGroupOpen = $state(false);
+  let scanReceiptOpen = $state(false);
+  let scanReceiptInitialTab = $state<'scan' | 'manual'>('scan');
   let inviteOpen = $state(false);
   let settingsOpen = $state(false);
   let settingsInitialTab = $state<'profile' | 'tokens'>('profile');
@@ -96,6 +111,9 @@
   let currentMemberId = $derived(appState.currentMember?.id ?? null);
   let isInspecting = $derived(
     appState.rightPanelMode === 'inspector' && appState.inspectedExpense !== null,
+  );
+  let isInspectingItemized = $derived(
+    isInspecting && appState.inspectedExpense?.split_type === 'itemized',
   );
   let rightPanelCollapsed = $derived(appState.rightPanelMode === 'hidden');
   let rightPanelHidden = $derived(
@@ -362,9 +380,44 @@
     }
   }
 
+  async function handleOpenClaimInGroup(
+    groupId: string,
+    expenseId: string,
+  ): Promise<void> {
+    navigateToRoot();
+    if (
+      appState.groups.length === 0 ||
+      !appState.groups.some((g) => g.id === groupId)
+    ) {
+      await appState.loadGroups(groupId);
+    } else if (appState.activeGroupId !== groupId) {
+      await appState.selectGroup(groupId, { force: true });
+    } else {
+      await appState.refreshActiveGroup();
+    }
+    appState.inspectExpense(expenseId);
+    if (isMobileViewport()) {
+      mobileRightPanelOpen = true;
+    }
+  }
+
   function openSettings(tab: 'profile' | 'tokens' = 'profile'): void {
     settingsInitialTab = tab;
     settingsOpen = true;
+  }
+
+  function openScanReceipt(tab: 'scan' | 'manual' = 'scan'): void {
+    scanReceiptInitialTab = tab;
+    scanReceiptOpen = true;
+  }
+
+  async function handleReceiptExpenseCreated(
+    result: CreateReceiptFirstResponse,
+  ): Promise<void> {
+    await appState.handleReceiptExpenseCreated(result);
+    if (isMobileViewport()) {
+      mobileRightPanelOpen = true;
+    }
   }
 
   function openMobileBalances(): void {
@@ -425,7 +478,7 @@
 
   function canRunBackgroundSync(): boolean {
     if (!appState.authChecked || !appState.user || !appState.activeGroupId) return false;
-    if (joinToken !== null) return false;
+    if (joinToken !== null || claimToken !== null) return false;
     if (
       appState.loadingGroup ||
       creatingExpense ||
@@ -744,6 +797,10 @@
 
   function settleExpenseShortcut(target: Expense): void {
     if (!activeGroup) return;
+    if (target.split_type === 'itemized' && target.allocation_status === 'pending') {
+      toast.info('Finalize this itemized expense before settling');
+      return;
+    }
 
     // Prefer current user's own unsettled share; otherwise first unsettled debtor split
     if (currentMemberId && target.paid_by_member_id !== currentMemberId) {
@@ -807,6 +864,7 @@
       commandPaletteOpen ||
       shortcutsOpen ||
       createGroupOpen ||
+      scanReceiptOpen ||
       inviteOpen ||
       settingsOpen ||
       settleContext !== null
@@ -820,13 +878,13 @@
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .gh-popover, .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
+        '.ps-menu, .sp-popover, .gh-popover, .esp-popover, .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
 
   $effect(() => {
-    if (!appState.authChecked || !appState.user || joinToken !== null) return;
+    if (!appState.authChecked || !appState.user || joinToken !== null || claimToken !== null) return;
 
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
@@ -899,6 +957,11 @@
         if (createGroupOpen) {
           e.preventDefault();
           createGroupOpen = false;
+          return;
+        }
+        if (scanReceiptOpen) {
+          e.preventDefault();
+          scanReceiptOpen = false;
           return;
         }
         if (settingsOpen) {
@@ -1184,6 +1247,14 @@
         return;
       }
 
+      // r: open Scan Receipt / Itemize modal
+      if (lowerKey === 'r') {
+        e.preventDefault();
+        exitSidebarFocus({ blurActive: true });
+        openScanReceipt('scan');
+        return;
+      }
+
       // i: open Invite modal (if active group)
       if (lowerKey === 'i') {
         if (activeGroup) {
@@ -1245,6 +1316,12 @@
     onJoined={(gid) => void handleJoinComplete(gid)}
     onNavigateHome={handleNavigateHome}
   />
+{:else if claimToken !== null}
+  <ClaimView
+    token={claimToken}
+    onNavigateHome={handleNavigateHome}
+    onOpenInGroup={(gid, eid) => void handleOpenClaimInGroup(gid, eid)}
+  />
 {:else if !appState.user}
   <AuthView />
 {:else}
@@ -1255,6 +1332,7 @@
       onOpenCreateGroup={() => (createGroupOpen = true)}
       onOpenCommandPalette={() => (commandPaletteOpen = true)}
       onOpenSettings={() => openSettings('profile')}
+      onOpenScanReceipt={() => openScanReceipt('scan')}
       mobileOpen={mobileSidebarOpen}
       onCloseMobile={() => (mobileSidebarOpen = false)}
       keyboardFocused={focusPane === 'sidebar'}
@@ -1310,15 +1388,26 @@
             <p class="empty-copy">
               Track shared expenses for a trip, household, or dinner. Split evenly, by exact amounts, or percentages across currencies.
             </p>
-            <button
-              type="button"
-              class="btn btn-primary empty-cta"
-              onclick={() => (createGroupOpen = true)}
-            >
-              <Icon name="plus" size={14} strokeWidth={2.2} />
-              <span>Create group</span>
-              <kbd class="empty-cta-kbd">G</kbd>
-            </button>
+            <div class="empty-cta-row">
+              <button
+                type="button"
+                class="btn btn-primary empty-cta"
+                onclick={() => (createGroupOpen = true)}
+              >
+                <Icon name="plus" size={14} strokeWidth={2.2} />
+                <span>Create group</span>
+                <kbd class="empty-cta-kbd">G</kbd>
+              </button>
+              <button
+                type="button"
+                class="btn empty-cta"
+                onclick={() => openScanReceipt('scan')}
+              >
+                <Icon name="camera" size={14} />
+                <span>Scan a receipt</span>
+                <kbd>R</kbd>
+              </button>
+            </div>
             <div class="empty-hints">
               <button
                 type="button"
@@ -1357,6 +1446,7 @@
           balances={appState.balances}
           submitting={creatingExpense}
           onCreateExpense={handleCreateExpense}
+          onOpenScanReceipt={openScanReceipt}
         />
 
         <div class="sheet-stage">
@@ -1422,7 +1512,7 @@
 
       <aside
         bind:this={rightPanelEl}
-        class="right-panel {compactDesktop ? 'compact-overlay' : ''} {rightPanelCollapsed ? 'collapsed' : ''} {isInspecting ? 'inspecting' : ''} {mobileRightPanelOpen ? 'mobile-open' : ''}"
+        class="right-panel {compactDesktop ? 'compact-overlay' : ''} {rightPanelCollapsed ? 'collapsed' : ''} {isInspecting ? 'inspecting' : ''} {isInspectingItemized ? 'itemized' : ''} {mobileRightPanelOpen ? 'mobile-open' : ''}"
         aria-label={isInspecting ? 'Expense details' : 'Group balances'}
         aria-hidden={rightPanelHidden ? 'true' : undefined}
         inert={rightPanelHidden}
@@ -1451,6 +1541,7 @@
               onDeleteExpense={handleDeleteExpense}
               onSettleSplit={handleQuickSettleSplit}
               onVoidSettlement={handleVoidSettlement}
+              onRefreshGroup={() => appState.refreshActiveGroup()}
             />
           {:else}
             <BalancesPanel
@@ -1476,6 +1567,17 @@
   <CreateGroupModal
     open={createGroupOpen}
     onClose={() => (createGroupOpen = false)}
+  />
+
+  <ScanReceiptModal
+    open={scanReceiptOpen}
+    initialTab={scanReceiptInitialTab}
+    groups={appState.groups}
+    {activeGroup}
+    activeMembers={appState.members}
+    currentUserId={appState.user?.id ?? null}
+    onClose={() => (scanReceiptOpen = false)}
+    onCreated={handleReceiptExpenseCreated}
   />
 
   <InviteModal
@@ -1526,6 +1628,7 @@
     onOpenGroupSettings={() => void groupHeaderRef?.openGroupDefaults?.()}
     onSettleUp={handleSettleUpFromPalette}
     onNewExpense={() => void focusQuickAdd()}
+    onScanReceipt={() => openScanReceipt('scan')}
     onNewGroup={() => (createGroupOpen = true)}
     onCopyInviteLink={() => void handleCopyInviteLink()}
     onToggleBalances={handleToggleBalances}
@@ -1592,6 +1695,7 @@
     --header-height: 56px;
     --rp-balances-width: 284px;
     --rp-inspector-width: 316px;
+    --rp-itemized-width: 420px;
     height: 100%;
     width: 100%;
     display: flex;
@@ -1685,8 +1789,16 @@
     color: var(--ink-secondary);
   }
 
-  .empty-cta {
+  .empty-cta-row {
     margin-top: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .empty-cta {
     height: 36px;
     padding: 0 14px;
     gap: 7px;
@@ -1762,6 +1874,10 @@
     width: var(--rp-inspector-width);
   }
 
+  .right-panel.inspecting.itemized {
+    width: var(--rp-itemized-width);
+  }
+
   .right-panel.collapsed {
     width: 0;
     border-left-width: 0;
@@ -1816,10 +1932,15 @@
     width: var(--rp-inspector-width);
   }
 
-  @media (max-width: 1080px) {
+  .right-panel.inspecting.itemized .rp-inner {
+    width: var(--rp-itemized-width);
+  }
+
+  @media (max-width: 1079px) {
     .app-shell {
       --rp-balances-width: 276px;
       --rp-inspector-width: 296px;
+      --rp-itemized-width: 360px;
     }
   }
 
@@ -1868,6 +1989,7 @@
 
     .right-panel,
     .right-panel.inspecting,
+    .right-panel.inspecting.itemized,
     .right-panel.collapsed {
       position: fixed;
       left: 0;
@@ -1907,7 +2029,8 @@
     }
 
     .rp-inner,
-    .right-panel.inspecting .rp-inner {
+    .right-panel.inspecting .rp-inner,
+    .right-panel.inspecting.itemized .rp-inner {
       width: 100%;
     }
   }

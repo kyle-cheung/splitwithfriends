@@ -59,6 +59,14 @@ type createExpenseRequest struct {
 	ExpenseDate       string                     `json:"expense_date"`
 	Splits            []expenseSplitInputRequest `json:"splits"`
 	ParticipantIDs    []string                   `json:"participant_member_ids"`
+	Items             []itemInputRequest         `json:"items"`
+	TaxMinor          int64                      `json:"tax_minor"`
+	TipMinor          int64                      `json:"tip_minor"`
+	FeeMinor          int64                      `json:"fee_minor"`
+	DiscountMinor     int64                      `json:"discount_minor"`
+	ExtraChargeMode   string                     `json:"extra_charge_mode"`
+	ReceiptID         *string                    `json:"receipt_id"`
+	Finalize          bool                       `json:"finalize"`
 }
 
 type updateExpenseRequest struct {
@@ -100,23 +108,33 @@ type expenseSplitResponse struct {
 }
 
 type expenseResponse struct {
-	ID                string                 `json:"id"`
-	GroupID           string                 `json:"group_id"`
-	Title             string                 `json:"title"`
-	PaidCurrency      string                 `json:"paid_currency"`
-	PaidAmountMinor   int64                  `json:"paid_amount_minor"`
-	SettleCurrency    string                 `json:"settle_currency"`
-	SettleAmountMinor int64                  `json:"settle_amount_minor"`
-	FXRateMicros      *int64                 `json:"fx_rate_micros,omitempty"`
-	FXSource          *domain.FXSource       `json:"fx_source,omitempty"`
-	PaidByMemberID    string                 `json:"paid_by_member_id"`
-	SplitType         domain.SplitType       `json:"split_type"`
-	SplitScope        domain.SplitScope      `json:"split_scope"`
-	ExpenseDate       string                 `json:"expense_date"`
-	CreatedBy         string                 `json:"created_by"`
-	CreatedAt         time.Time              `json:"created_at"`
-	UpdatedAt         time.Time              `json:"updated_at"`
-	Splits            []expenseSplitResponse `json:"splits"`
+	ID                   string                  `json:"id"`
+	GroupID              string                  `json:"group_id"`
+	Title                string                  `json:"title"`
+	PaidCurrency         string                  `json:"paid_currency"`
+	PaidAmountMinor      int64                   `json:"paid_amount_minor"`
+	SettleCurrency       string                  `json:"settle_currency"`
+	SettleAmountMinor    int64                   `json:"settle_amount_minor"`
+	FXRateMicros         *int64                  `json:"fx_rate_micros,omitempty"`
+	FXSource             *domain.FXSource        `json:"fx_source,omitempty"`
+	PaidByMemberID       string                  `json:"paid_by_member_id"`
+	SplitType            domain.SplitType        `json:"split_type"`
+	SplitScope           domain.SplitScope       `json:"split_scope"`
+	AllocationStatus     domain.AllocationStatus `json:"allocation_status"`
+	SubtotalMinor        int64                   `json:"subtotal_minor,omitempty"`
+	TaxMinor             int64                   `json:"tax_minor,omitempty"`
+	TipMinor             int64                   `json:"tip_minor,omitempty"`
+	FeeMinor             int64                   `json:"fee_minor,omitempty"`
+	DiscountMinor        int64                   `json:"discount_minor,omitempty"`
+	ExtraChargeMode      domain.ExtraChargeMode  `json:"extra_charge_mode,omitempty"`
+	ItemCount            int                     `json:"item_count,omitempty"`
+	UnallocatedItemCount int                     `json:"unallocated_item_count,omitempty"`
+	ReceiptID            *string                 `json:"receipt_id,omitempty"`
+	ExpenseDate          string                  `json:"expense_date"`
+	CreatedBy            string                  `json:"created_by"`
+	CreatedAt            time.Time               `json:"created_at"`
+	UpdatedAt            time.Time               `json:"updated_at"`
+	Splits               []expenseSplitResponse  `json:"splits"`
 }
 
 // ListExpenses handles GET /api/v1/groups/{id}/expenses.
@@ -137,8 +155,8 @@ func (h *ExpenseHandlers) ListExpenses(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = strings.ToLower(strings.TrimSpace(q.Get("settled")))
 	}
-	if status != "" && status != "all" && status != "settled" && status != "unsettled" {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "status must be one of all, settled, unsettled", map[string]any{"field": "status"})
+	if status != "" && status != "all" && status != "settled" && status != "unsettled" && status != "pending" {
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "status must be one of all, settled, unsettled, pending", map[string]any{"field": "status"})
 		return
 	}
 
@@ -231,10 +249,6 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "title is required", map[string]any{"field": "title"})
 		return
 	}
-	if req.PaidAmountMinor <= 0 || req.PaidAmountMinor > domain.MaxAmountMinor {
-		WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "paid_amount_minor must be greater than zero and within supported limits", map[string]any{"field": "paid_amount_minor", "max_amount_minor": domain.MaxAmountMinor})
-		return
-	}
 
 	group, err := h.store.LoadGroupSummary(r.Context(), groupID)
 	if err != nil {
@@ -255,7 +269,18 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 	allMemberIDs := make([]string, 0, len(members))
 	for _, m := range members {
 		memberSet[m.ID] = m
-		allMemberIDs = append(allMemberIDs, m.ID)
+		if m.AccessScope == "" || m.AccessScope == domain.MemberAccessScopeGroup {
+			allMemberIDs = append(allMemberIDs, m.ID)
+		}
+	}
+
+	splitType := domain.SplitType(strings.ToLower(strings.TrimSpace(req.SplitType)))
+	if splitType == "" {
+		splitType = group.DefaultSplitType
+	}
+	if !splitType.IsValid() {
+		WriteError(w, http.StatusBadRequest, split.ErrCodeInvalidSplitType, "Unsupported split_type", map[string]any{"field": "split_type", "split_type": string(splitType)})
+		return
 	}
 
 	paidCurrency := strings.ToUpper(strings.TrimSpace(req.PaidCurrency))
@@ -281,27 +306,6 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var settleAmountMinor int64
-	if req.SettleAmountMinor != nil {
-		if *req.SettleAmountMinor <= 0 || *req.SettleAmountMinor > domain.MaxAmountMinor {
-			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "settle_amount_minor must be greater than zero and within supported limits", map[string]any{"field": "settle_amount_minor", "max_amount_minor": domain.MaxAmountMinor})
-			return
-		}
-		settleAmountMinor = *req.SettleAmountMinor
-	} else if settleCurrency == paidCurrency {
-		settleAmountMinor = req.PaidAmountMinor
-	} else if req.FXRateMicros != nil && *req.FXRateMicros > 0 {
-		computed, ok := convertAmountByMicros(req.PaidAmountMinor, paidCurrency, settleCurrency, *req.FXRateMicros)
-		if !ok || computed <= 0 || computed > domain.MaxAmountMinor {
-			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "Computed settle_amount_minor must be greater than zero and within supported limits", map[string]any{"field": "fx_rate_micros", "max_amount_minor": domain.MaxAmountMinor})
-			return
-		}
-		settleAmountMinor = computed
-	} else {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "settle_amount_minor is required when settle_currency differs from paid_currency", map[string]any{"field": "settle_amount_minor"})
-		return
-	}
-
 	var fxSource *domain.FXSource
 	if req.FXSource != nil && strings.TrimSpace(*req.FXSource) != "" {
 		src := domain.FXSource(strings.ToLower(strings.TrimSpace(*req.FXSource)))
@@ -324,20 +328,81 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	splitType := domain.SplitType(strings.ToLower(strings.TrimSpace(req.SplitType)))
-	if splitType == "" {
-		splitType = group.DefaultSplitType
-	}
-	if !splitType.IsValid() {
-		WriteError(w, http.StatusBadRequest, split.ErrCodeInvalidSplitType, "Unsupported split_type", map[string]any{"field": "split_type", "split_type": string(splitType)})
-		return
-	}
-
 	expenseDate := strings.TrimSpace(req.ExpenseDate)
 	if expenseDate == "" {
 		expenseDate = time.Now().UTC().Format("2006-01-02")
 	} else if !isValidExpenseDate(expenseDate) {
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "expense_date must be formatted as YYYY-MM-DD", map[string]any{"field": "expense_date"})
+		return
+	}
+
+	if splitType == domain.SplitTypeItemized {
+		extraMode, err := parseExtraChargeMode(req.ExtraChargeMode)
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "extra_charge_mode"})
+			return
+		}
+		var paidAmtPtr *int64
+		if req.PaidAmountMinor < 0 || req.PaidAmountMinor > domain.MaxAmountMinor {
+			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "paid_amount_minor must be within supported limits", map[string]any{"field": "paid_amount_minor", "max_amount_minor": domain.MaxAmountMinor})
+			return
+		}
+		if req.PaidAmountMinor > 0 {
+			v := req.PaidAmountMinor
+			paidAmtPtr = &v
+		}
+
+		detail, err := h.store.CreateItemizedExpense(r.Context(), store.CreateItemizedExpenseInput{
+			GroupID:         groupID,
+			Title:           title,
+			PaidCurrency:    paidCurrency,
+			SettleCurrency:  settleCurrency,
+			FXRateMicros:    req.FXRateMicros,
+			FXSource:        fxSource,
+			PaidAmountMinor: paidAmtPtr,
+			PaidByMemberID:  paidByMemberID,
+			ExpenseDate:     expenseDate,
+			CreatedBy:       p.User.ID,
+			TaxMinor:        req.TaxMinor,
+			TipMinor:        req.TipMinor,
+			FeeMinor:        req.FeeMinor,
+			DiscountMinor:   req.DiscountMinor,
+			ExtraChargeMode: extraMode,
+			Items:           toStoreExpenseItemInputs(req.Items),
+			ReceiptID:       req.ReceiptID,
+			Finalize:        req.Finalize,
+		})
+		if err != nil {
+			writeItemizedStoreError(w, err)
+			return
+		}
+		WriteJSON(w, http.StatusCreated, buildExpenseResponse(*detail.Expense, indexMemberNames(members)))
+		return
+	}
+
+	if req.PaidAmountMinor <= 0 || req.PaidAmountMinor > domain.MaxAmountMinor {
+		WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "paid_amount_minor must be greater than zero and within supported limits", map[string]any{"field": "paid_amount_minor", "max_amount_minor": domain.MaxAmountMinor})
+		return
+	}
+
+	var settleAmountMinor int64
+	if req.SettleAmountMinor != nil {
+		if *req.SettleAmountMinor <= 0 || *req.SettleAmountMinor > domain.MaxAmountMinor {
+			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "settle_amount_minor must be greater than zero and within supported limits", map[string]any{"field": "settle_amount_minor", "max_amount_minor": domain.MaxAmountMinor})
+			return
+		}
+		settleAmountMinor = *req.SettleAmountMinor
+	} else if settleCurrency == paidCurrency {
+		settleAmountMinor = req.PaidAmountMinor
+	} else if req.FXRateMicros != nil && *req.FXRateMicros > 0 {
+		computed, ok := convertAmountByMicros(req.PaidAmountMinor, paidCurrency, settleCurrency, *req.FXRateMicros)
+		if !ok || computed <= 0 || computed > domain.MaxAmountMinor {
+			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "Computed settle_amount_minor must be greater than zero and within supported limits", map[string]any{"field": "fx_rate_micros", "max_amount_minor": domain.MaxAmountMinor})
+			return
+		}
+		settleAmountMinor = computed
+	} else {
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "settle_amount_minor is required when settle_currency differs from paid_currency", map[string]any{"field": "settle_amount_minor"})
 		return
 	}
 
@@ -456,13 +521,56 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 			allMemberIDs := make([]string, 0, len(members))
 			for _, m := range members {
 				memberSet[m.ID] = m
-				allMemberIDs = append(allMemberIDs, m.ID)
-				if m.UserID != nil && *m.UserID == p.User.ID {
+				isFullGroup := m.AccessScope == "" || m.AccessScope == domain.MemberAccessScopeGroup
+				if isFullGroup {
+					allMemberIDs = append(allMemberIDs, m.ID)
+				}
+				if m.UserID != nil && *m.UserID == p.User.ID && isFullGroup {
 					isMember = true
 				}
 			}
 			if !isMember {
 				return nil, store.ErrExpenseForbidden
+			}
+
+			if existing.SplitType == domain.SplitTypeItemized {
+				if req.SplitType != nil {
+					st := domain.SplitType(strings.ToLower(strings.TrimSpace(*req.SplitType)))
+					if st != domain.SplitTypeItemized {
+						return nil, &apiPatchValidationError{
+							status:  http.StatusBadRequest,
+							code:    "VALIDATION_ERROR",
+							message: "Cannot change split_type on an itemized expense; use itemized endpoints",
+							details: map[string]any{"field": "split_type"},
+						}
+					}
+				}
+				if req.Splits != nil {
+					return nil, &apiPatchValidationError{
+						status:  http.StatusBadRequest,
+						code:    "VALIDATION_ERROR",
+						message: "Cannot directly patch splits on an itemized expense; use /api/v1/expenses/{id}/itemization endpoints",
+						details: map[string]any{"field": "splits"},
+					}
+				}
+				if req.SettleAmountMinor != nil {
+					return nil, &apiPatchValidationError{
+						status:  http.StatusBadRequest,
+						code:    "VALIDATION_ERROR",
+						message: "settle_amount_minor on an itemized expense is derived from line items and extra charges",
+						details: map[string]any{"field": "settle_amount_minor"},
+					}
+				}
+			} else if req.SplitType != nil {
+				st := domain.SplitType(strings.ToLower(strings.TrimSpace(*req.SplitType)))
+				if st == domain.SplitTypeItemized {
+					return nil, &apiPatchValidationError{
+						status:  http.StatusBadRequest,
+						code:    "VALIDATION_ERROR",
+						message: "Cannot convert an existing non-itemized expense to itemized via PATCH",
+						details: map[string]any{"field": "split_type"},
+					}
+				}
 			}
 
 			updated := *existing
@@ -508,7 +616,7 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 					}
 				}
 				updated.PaidAmountMinor = *req.PaidAmountMinor
-				if req.SettleAmountMinor == nil && updated.PaidCurrency == updated.SettleCurrency {
+				if existing.SplitType != domain.SplitTypeItemized && req.SettleAmountMinor == nil && updated.PaidCurrency == updated.SettleCurrency {
 					updated.SettleAmountMinor = *req.PaidAmountMinor
 				}
 			}
@@ -629,10 +737,11 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 				updated.SplitScope = sc
 			}
 
-			needRecompute := req.Splits != nil ||
-				req.SplitType != nil ||
-				req.SplitScope != nil ||
-				updated.SettleAmountMinor != existing.SettleAmountMinor
+			needRecompute := existing.SplitType != domain.SplitTypeItemized &&
+				(req.Splits != nil ||
+					req.SplitType != nil ||
+					req.SplitScope != nil ||
+					updated.SettleAmountMinor != existing.SettleAmountMinor)
 
 			if needRecompute {
 				var participantIDs []string
@@ -716,6 +825,10 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 		}
 		if errors.Is(err, store.ErrExpenseForbidden) {
 			WriteError(w, http.StatusForbidden, "FORBIDDEN", "You are not a member of this group", nil)
+			return
+		}
+		if errors.Is(err, store.ErrCannotBulkConvertItemized) {
+			WriteError(w, http.StatusConflict, "CANNOT_BULK_CONVERT_ITEMIZED", "Cannot bulk change split_type on itemized expenses", nil)
 			return
 		}
 		if errors.Is(err, store.ErrExpenseHasSettlements) || errors.Is(err, store.ErrExpenseSplitSettled) {
@@ -898,6 +1011,10 @@ func (h *ExpenseHandlers) BulkUpdateExpenses(w http.ResponseWriter, r *http.Requ
 				"currency":             curErr.Currency,
 				"available_currencies": curErr.AvailableCurrencies,
 			})
+			return
+		}
+		if errors.Is(err, store.ErrCannotBulkConvertItemized) {
+			WriteError(w, http.StatusConflict, "CANNOT_BULK_CONVERT_ITEMIZED", "Cannot bulk change split_type on itemized expenses", nil)
 			return
 		}
 		if errors.Is(err, store.ErrExpenseHasSettlements) || errors.Is(err, store.ErrExpenseSplitSettled) {
@@ -1083,7 +1200,11 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 			MemberName:      memberNames[sp.MemberID],
 		}
 	}
-	return expenseResponse{
+	allocStatus := exp.AllocationStatus
+	if allocStatus == "" {
+		allocStatus = domain.AllocationStatusFinalized
+	}
+	resp := expenseResponse{
 		ID:                exp.ID,
 		GroupID:           exp.GroupID,
 		Title:             exp.Title,
@@ -1096,12 +1217,25 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 		PaidByMemberID:    exp.PaidByMemberID,
 		SplitType:         exp.SplitType,
 		SplitScope:        exp.SplitScope,
+		AllocationStatus:  allocStatus,
 		ExpenseDate:       exp.ExpenseDate,
 		CreatedBy:         exp.CreatedBy,
 		CreatedAt:         exp.CreatedAt,
 		UpdatedAt:         exp.UpdatedAt,
 		Splits:            splits,
 	}
+	if exp.SplitType == domain.SplitTypeItemized {
+		resp.SubtotalMinor = exp.SubtotalMinor
+		resp.TaxMinor = exp.TaxMinor
+		resp.TipMinor = exp.TipMinor
+		resp.FeeMinor = exp.FeeMinor
+		resp.DiscountMinor = exp.DiscountMinor
+		resp.ExtraChargeMode = exp.ExtraChargeMode
+		resp.ItemCount = exp.ItemCount
+		resp.UnallocatedItemCount = exp.UnallocatedItemCount
+		resp.ReceiptID = exp.ReceiptID
+	}
+	return resp
 }
 
 func indexMemberNames(members []domain.GroupMember) map[string]string {
