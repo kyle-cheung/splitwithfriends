@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -145,7 +146,14 @@ func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, receipt.ErrInvalidImage):
 			WriteError(w, http.StatusBadRequest, "INVALID_IMAGE", "Uploaded file must be a valid JPEG, PNG, or WebP image", nil)
 		case errors.Is(err, receipt.ErrProviderFailed), errors.Is(err, receipt.ErrInvalidExtraction):
-			WriteError(w, http.StatusBadGateway, "RECEIPT_SCAN_FAILED", "Receipt extraction provider failed to process image", nil)
+			slog.Default().Warn("receipt scan failed", "provider", h.receiptSvc.ProviderName(), "error", err)
+			msg := "Receipt extraction provider failed to process image"
+			if detail := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(err.Error(), receipt.ErrProviderFailed.Error()+":"), receipt.ErrInvalidExtraction.Error()+":")); detail != "" {
+				msg = "Receipt scan failed (" + detail + ")"
+			}
+			WriteError(w, http.StatusBadGateway, "RECEIPT_SCAN_FAILED", msg, map[string]any{
+				"provider": h.receiptSvc.ProviderName(),
+			})
 		default:
 			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to scan receipt", nil)
 		}

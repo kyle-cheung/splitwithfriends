@@ -430,9 +430,9 @@ func TestGeminiExtractor(t *testing.T) {
 			firstContent, _ := contents[0].(map[string]any)
 			parts, _ := firstContent["parts"].([]any)
 			inlinePart, _ := parts[1].(map[string]any)
-			inlineData, _ := inlinePart["inline_data"].(map[string]any)
-			if inlineData["mime_type"] != "image/jpeg" {
-				t.Errorf("expected mime_type image/jpeg, got %v", inlineData["mime_type"])
+			inlineData, _ := inlinePart["inlineData"].(map[string]any)
+			if inlineData["mimeType"] != "image/jpeg" {
+				t.Errorf("expected mimeType image/jpeg, got %v", inlineData["mimeType"])
 			}
 			if inlineData["data"] != base64.StdEncoding.EncodeToString(sampleJPEG) {
 				t.Errorf("base64 image payload mismatch")
@@ -458,6 +458,7 @@ func TestGeminiExtractor(t *testing.T) {
 					{
 						"content": map[string]any{
 							"parts": []map[string]any{
+								{"text": "Let me inspect the receipt totals...", "thought": true},
 								{"text": string(extractionJSON)},
 							},
 						},

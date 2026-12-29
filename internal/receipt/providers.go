@@ -79,6 +79,17 @@ func (g *GeminiExtractor) Extract(ctx context.Context, imageBytes []byte, conten
 		return nil, ErrUnavailable
 	}
 
+	genCfg := map[string]any{
+		"temperature":      0,
+		"responseMimeType": "application/json",
+		"responseSchema":   geminiResponseSchema(),
+	}
+	if strings.HasPrefix(strings.ToLower(g.model), "gemini-2.5-flash") {
+		genCfg["thinkingConfig"] = map[string]any{
+			"thinkingBudget": 0,
+		}
+	}
+
 	reqPayload := map[string]any{
 		"systemInstruction": map[string]any{
 			"parts": []map[string]any{
@@ -91,19 +102,15 @@ func (g *GeminiExtractor) Extract(ctx context.Context, imageBytes []byte, conten
 				"parts": []map[string]any{
 					{"text": extractionUserPrompt},
 					{
-						"inline_data": map[string]any{
-							"mime_type": contentType,
-							"data":      base64.StdEncoding.EncodeToString(imageBytes),
+						"inlineData": map[string]any{
+							"mimeType": contentType,
+							"data":     base64.StdEncoding.EncodeToString(imageBytes),
 						},
 					},
 				},
 			},
 		},
-		"generationConfig": map[string]any{
-			"temperature":      0,
-			"responseMimeType": "application/json",
-			"responseSchema":   geminiResponseSchema(),
-		},
+		"generationConfig": genCfg,
 	}
 
 	bodyBytes, err := json.Marshal(reqPayload)
@@ -148,6 +155,9 @@ func (g *GeminiExtractor) Extract(ctx context.Context, imageBytes []byte, conten
 
 	var textBuilder strings.Builder
 	for _, part := range parsed.Candidates[0].Content.Parts {
+		if part.Thought {
+			continue
+		}
 		if part.Text != "" {
 			textBuilder.WriteString(part.Text)
 		}
@@ -168,7 +178,8 @@ type geminiAPIResponse struct {
 	Candidates []struct {
 		Content struct {
 			Parts []struct {
-				Text string `json:"text"`
+				Text    string `json:"text"`
+				Thought bool   `json:"thought,omitempty"`
 			} `json:"parts"`
 		} `json:"content"`
 		FinishReason string `json:"finishReason"`
