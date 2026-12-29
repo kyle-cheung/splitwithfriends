@@ -5,93 +5,142 @@ import (
 	"math"
 	"math/bits"
 	"sort"
+	"strings"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
-// Machine-readable validation error codes specific to itemized expense calculation.
+// Machine-readable validation error codes specific to itemized expense compilation.
 const (
-	ErrCodeNoItems                = "NO_ITEMS"
-	ErrCodeInvalidItem            = "INVALID_ITEM"
-	ErrCodeInvalidQuantity        = "INVALID_QUANTITY"
-	ErrCodeOverAllocated          = "OVER_ALLOCATED"
-	ErrCodeInvalidExtraChargeMode = "INVALID_EXTRA_CHARGE_MODE"
-	ErrCodeInvalidDiscount        = "INVALID_DISCOUNT"
+	ErrCodeNoItems          = "NO_ITEMS"
+	ErrCodeInvalidItem      = "INVALID_ITEM"
+	ErrCodeInvalidQuantity  = "INVALID_QUANTITY"
+	ErrCodeInvalidUnitIndex = "INVALID_UNIT_INDEX"
+	ErrCodeInvalidDiscount  = "INVALID_DISCOUNT"
 )
 
-// ItemizedInput describes the line items, allocations, and extra charges of an itemized expense.
-type ItemizedInput struct {
-	Items           []domain.ExpenseItem
-	TaxMinor        int64
-	TipMinor        int64
-	FeeMinor        int64
-	DiscountMinor   int64
-	ExtraChargeMode domain.ExtraChargeMode
+// ItemizedItemInput describes one line item and its per-unit member claims.
+type ItemizedItemInput struct {
+	ID          string
+	Quantity    int   // >= 1
+	AmountMinor int64 // >= 0
+	// UnitClaimants maps 1-indexed unit_index (1..Quantity) -> slice of member IDs.
+	UnitClaimants map[int][]string
 }
 
-// ComputeItemized deterministically calculates per-item allocation amounts, per-member
-// subtotals, tax/tip/fee/discount distributions, and (when fully allocated) canonical
-// expense_splits summing strictly to TotalMinor using 100% integer arithmetic.
-func ComputeItemized(in ItemizedInput) (*domain.ItemizedCalculation, error) {
-	if len(in.Items) == 0 {
-		return nil, newValidationError(
+// ItemizedCompileInput holds all inputs needed to compile a live itemized expense into exact splits.
+type ItemizedCompileInput struct {
+	PaidByMemberID string
+	Items          []ItemizedItemInput
+	TaxMinor       int64
+	TipMinor       int64
+	FeeMinor       int64
+	DiscountMinor  int64
+	// Optional SettleAmountMinor: if > 0 and != TotalMinor (FX), also proportionally apportion
+	// settle amount with the payer absorbing any rounding remainder.
+	SettleAmountMinor int64
+}
+
+// ItemizedMemberBreakdown reports one member's claimed item subtotal, proportional extras,
+// paid-currency total, and settle-currency share.
+type ItemizedMemberBreakdown struct {
+	MemberID          string `json:"member_id"`
+	ItemSubtotalMinor int64  `json:"item_subtotal_minor"`
+	ExtrasMinor       int64  `json:"extras_minor"`
+	TotalMinor        int64  `json:"total_minor"`
+	SettleMinor       int64  `json:"settle_minor"`
+}
+
+// ItemizedCompileResult is the deterministic output of CompileItemized.
+type ItemizedCompileResult struct {
+	ItemsSubtotalMinor       int64                     `json:"items_subtotal_minor"`
+	UnclaimedMinor           int64                     `json:"unclaimed_minor"`
+	UnclaimedWithExtrasMinor int64                     `json:"unclaimed_with_extras_minor"`
+	TaxMinor                 int64                     `json:"tax_minor"`
+	TipMinor                 int64                     `json:"tip_minor"`
+	FeeMinor                 int64                     `json:"fee_minor"`
+	DiscountMinor            int64                     `json:"discount_minor"`
+	ExtrasNetMinor           int64                     `json:"extras_net_minor"`
+	TotalMinor               int64                     `json:"total_minor"`
+	SettleTotalMinor         int64                     `json:"settle_total_minor"`
+	Members                  []ItemizedMemberBreakdown `json:"members"`
+	Splits                   []domain.ExpenseSplit     `json:"splits"`
+}
+
+// BuildUnitClaimants groups a slice of ExpenseItemClaim into a map[unit_index][]member_id.
+func BuildUnitClaimants(claims []domain.ExpenseItemClaim) map[int][]string {
+	if len(claims) == 0 {
+		return nil
+	}
+	out := make(map[int][]string)
+	for _, c := range claims {
+		out[c.UnitIndex] = append(out[c.UnitIndex], c.MemberID)
+	}
+	return out
+}
+
+// CompileItemized deterministically compiles an itemized expense into live per-member
+// breakdowns and conserved expense_splits using exact 128-bit integer arithmetic.
+//
+// Invariants:
+//   - Zero floating-point arithmetic; overflow-safe up to domain.MaxAmountMinor.
+//   - Unclaimed units default financially to PaidByMemberID.
+//   - Non-payer shares use single-pass floor(total * memberItems / itemsSubtotal), and
+//     PaidByMemberID absorbs all rounding remainder cents so another member claiming an
+//     unclaimed item never perturbs an already-settled member's share.
+//   - sum(Members[i].TotalMinor) == TotalMinor and sum(Splits[i].ShareMinor) == SettleTotalMinor.
+func CompileItemized(input ItemizedCompileInput) (ItemizedCompileResult, error) {
+	payerID := strings.TrimSpace(input.PaidByMemberID)
+	if payerID == "" {
+		return ItemizedCompileResult{}, newValidationError(
+			ErrCodeInvalidParticipant,
+			"paid_by_member_id must not be empty",
+			nil,
+		)
+	}
+	if len(input.Items) == 0 {
+		return ItemizedCompileResult{}, newValidationError(
 			ErrCodeNoItems,
 			"at least one line item is required",
 			nil,
 		)
 	}
-
-	mode := in.ExtraChargeMode
-	if mode == "" {
-		mode = domain.ExtraChargeModeProportional
+	if input.TaxMinor < 0 {
+		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "tax_minor must not be negative", map[string]any{"field": "tax_minor", "value": input.TaxMinor})
 	}
-	if !mode.IsValid() {
-		return nil, newValidationError(
-			ErrCodeInvalidExtraChargeMode,
-			fmt.Sprintf("unsupported extra_charge_mode %q", mode),
-			map[string]any{"extra_charge_mode": string(mode)},
-		)
+	if input.TipMinor < 0 {
+		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "tip_minor must not be negative", map[string]any{"field": "tip_minor", "value": input.TipMinor})
 	}
-
-	if in.TaxMinor < 0 {
-		return nil, newValidationError(ErrCodeInvalidAmount, "tax_minor must not be negative", map[string]any{"field": "tax_minor", "value": in.TaxMinor})
+	if input.FeeMinor < 0 {
+		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "fee_minor must not be negative", map[string]any{"field": "fee_minor", "value": input.FeeMinor})
 	}
-	if in.TipMinor < 0 {
-		return nil, newValidationError(ErrCodeInvalidAmount, "tip_minor must not be negative", map[string]any{"field": "tip_minor", "value": in.TipMinor})
+	if input.DiscountMinor < 0 {
+		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "discount_minor must not be negative", map[string]any{"field": "discount_minor", "value": input.DiscountMinor})
 	}
-	if in.FeeMinor < 0 {
-		return nil, newValidationError(ErrCodeInvalidAmount, "fee_minor must not be negative", map[string]any{"field": "fee_minor", "value": in.FeeMinor})
+	if input.SettleAmountMinor < 0 {
+		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "settle_amount_minor must not be negative", map[string]any{"field": "settle_amount_minor", "value": input.SettleAmountMinor})
 	}
-	if in.DiscountMinor < 0 {
-		return nil, newValidationError(ErrCodeInvalidAmount, "discount_minor must not be negative", map[string]any{"field": "discount_minor", "value": in.DiscountMinor})
+	if input.SettleAmountMinor > domain.MaxAmountMinor {
+		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "settle_amount_minor exceeds maximum supported amount", map[string]any{"field": "settle_amount_minor", "value": input.SettleAmountMinor})
 	}
-
-	itemSummaries := make(map[string]domain.ItemAllocationSummary, len(in.Items))
-	seenItemIDs := make(map[string]struct{}, len(in.Items))
-	memberSubtotals := make(map[string]int64)
 
 	var (
 		itemsSubtotal       int64
-		allocatedSubtotal   int64
-		unallocatedSubtotal int64
-		unallocatedItems    int
+		unclaimedItemsMinor int64
 	)
-
-	type validatedAlloc struct {
-		key       string
-		id        string
-		pos       int
-		qtyMilli  int64
-		memberIDs []string
+	memberItems := make(map[string]int64)
+	activeMembers := map[string]struct{}{
+		payerID: {},
 	}
+	seenItemIDs := make(map[string]struct{}, len(input.Items))
 
-	for itemIdx, item := range in.Items {
+	for idx, item := range input.Items {
 		itemKey := item.ID
 		if itemKey == "" {
-			itemKey = fmt.Sprintf("item_%d", itemIdx)
+			itemKey = fmt.Sprintf("item_%d", idx)
 		} else {
 			if _, dup := seenItemIDs[itemKey]; dup {
-				return nil, newValidationError(
+				return ItemizedCompileResult{}, newValidationError(
 					ErrCodeInvalidItem,
 					fmt.Sprintf("duplicate item id %q", itemKey),
 					map[string]any{"item_id": itemKey},
@@ -100,355 +149,263 @@ func ComputeItemized(in ItemizedInput) (*domain.ItemizedCalculation, error) {
 			seenItemIDs[itemKey] = struct{}{}
 		}
 
-		if item.QuantityMilli <= 0 {
-			return nil, newValidationError(
+		if item.Quantity < 1 {
+			return ItemizedCompileResult{}, newValidationError(
 				ErrCodeInvalidQuantity,
-				fmt.Sprintf("item %q quantity_milli must be greater than zero", itemKey),
-				map[string]any{"item_id": itemKey, "quantity_milli": item.QuantityMilli},
+				fmt.Sprintf("item %q quantity must be at least 1", itemKey),
+				map[string]any{"item_id": itemKey, "quantity": item.Quantity},
 			)
 		}
 		if item.AmountMinor < 0 {
-			return nil, newValidationError(
+			return ItemizedCompileResult{}, newValidationError(
 				ErrCodeInvalidAmount,
 				fmt.Sprintf("item %q amount_minor must not be negative", itemKey),
 				map[string]any{"item_id": itemKey, "amount_minor": item.AmountMinor},
 			)
 		}
-		if item.AmountMinor > math.MaxInt64-itemsSubtotal {
-			return nil, newValidationError(ErrCodeInvalidAmount, "sum of item amounts exceeds supported range", nil)
+		if item.AmountMinor > domain.MaxAmountMinor || item.AmountMinor > math.MaxInt64-itemsSubtotal {
+			return ItemizedCompileResult{}, newValidationError(
+				ErrCodeInvalidAmount,
+				"sum of item amounts exceeds supported range",
+				nil,
+			)
 		}
 		itemsSubtotal += item.AmountMinor
 
-		allocs := make([]validatedAlloc, 0, len(item.Allocations))
-		var allocatedQty int64
-		for allocIdx, alloc := range item.Allocations {
-			if alloc.QuantityMilli <= 0 {
-				return nil, newValidationError(
-					ErrCodeInvalidQuantity,
-					fmt.Sprintf("allocation quantity_milli on item %q must be greater than zero", itemKey),
-					map[string]any{"item_id": itemKey, "allocation_id": alloc.ID, "quantity_milli": alloc.QuantityMilli},
+		// Validate all unit keys in UnitClaimants before iterating units.
+		for unitIdx := range item.UnitClaimants {
+			if unitIdx < 1 || unitIdx > item.Quantity {
+				return ItemizedCompileResult{}, newValidationError(
+					ErrCodeInvalidUnitIndex,
+					fmt.Sprintf("unit_index %d out of range 1..%d for item %q", unitIdx, item.Quantity, itemKey),
+					map[string]any{"item_id": itemKey, "unit_index": unitIdx, "quantity": item.Quantity},
 				)
 			}
-			sortedMembers, err := validateAndSortMemberIDs(alloc.MemberIDs)
+		}
+
+		qty := int64(item.Quantity)
+		base := item.AmountMinor / qty
+		rem := item.AmountMinor % qty
+
+		for u := 1; u <= item.Quantity; u++ {
+			unitMinor := base
+			if int64(u) <= rem {
+				unitMinor++
+			}
+
+			claimants, err := dedupeAndSortClaimants(item.UnitClaimants[u])
 			if err != nil {
-				return nil, err
+				return ItemizedCompileResult{}, err
 			}
-			if alloc.QuantityMilli > math.MaxInt64-allocatedQty {
-				return nil, newValidationError(
-					ErrCodeOverAllocated,
-					fmt.Sprintf("allocations on item %q exceed supported quantity range", itemKey),
-					map[string]any{"item_id": itemKey, "item_quantity_milli": item.QuantityMilli},
-				)
+			if len(claimants) == 0 {
+				unclaimedItemsMinor += unitMinor
+				continue
 			}
-			allocatedQty += alloc.QuantityMilli
 
-			allocKey := alloc.ID
-			if allocKey == "" {
-				allocKey = fmt.Sprintf("%s_alloc_%d", itemKey, allocIdx)
-			}
-			allocs = append(allocs, validatedAlloc{
-				key:       allocKey,
-				id:        alloc.ID,
-				pos:       allocIdx,
-				qtyMilli:  alloc.QuantityMilli,
-				memberIDs: sortedMembers,
-			})
-		}
-
-		if allocatedQty > item.QuantityMilli {
-			return nil, newValidationError(
-				ErrCodeOverAllocated,
-				fmt.Sprintf("item %q allocated quantity %d exceeds item quantity %d", itemKey, allocatedQty, item.QuantityMilli),
-				map[string]any{
-					"item_id":                  itemKey,
-					"item_quantity_milli":      item.QuantityMilli,
-					"allocated_quantity_milli": allocatedQty,
-					"excess_quantity_milli":    allocatedQty - item.QuantityMilli,
-				},
-			)
-		}
-
-		remainingQty := item.QuantityMilli - allocatedQty
-		if remainingQty > 0 {
-			unallocatedItems++
-		}
-
-		// Partition item.AmountMinor across [alloc_0..alloc_{k-1}, unallocated_bucket]
-		// proportionally to quantity_milli / item.QuantityMilli.
-		weights := make([]int64, len(allocs)+1)
-		for i, a := range allocs {
-			weights[i] = a.qtyMilli
-		}
-		unallocBucketIdx := len(allocs)
-		weights[unallocBucketIdx] = remainingQty
-
-		bucketAmounts := distributeHamilton(item.AmountMinor, weights, item.QuantityMilli, func(i, j int) bool {
-			iUnalloc := i == unallocBucketIdx
-			jUnalloc := j == unallocBucketIdx
-			if iUnalloc != jUnalloc {
-				return !iUnalloc // allocations always win tie-breaks over unallocated bucket
-			}
-			if iUnalloc {
-				return false
-			}
-			if allocs[i].id != allocs[j].id {
-				return allocs[i].id < allocs[j].id
-			}
-			return allocs[i].pos < allocs[j].pos
-		})
-
-		allocAmounts := make(map[string]int64, len(allocs))
-		var itemAllocatedAmount int64
-		for i, a := range allocs {
-			amt := bucketAmounts[i]
-			allocAmounts[a.key] = amt
-			itemAllocatedAmount += amt
-
-			// Split amt equally across sorted a.memberIDs (canonical ComputeEqual remainder rule).
-			n := int64(len(a.memberIDs))
-			base := amt / n
-			rem := amt % n
-			for mIdx, memberID := range a.memberIDs {
-				share := base
-				if int64(mIdx) < rem {
-					share++
+			payerClaimed := false
+			for _, m := range claimants {
+				activeMembers[m] = struct{}{}
+				if m == payerID {
+					payerClaimed = true
 				}
-				memberSubtotals[memberID] += share
 			}
-		}
 
-		itemUnallocAmount := bucketAmounts[unallocBucketIdx]
-		allocatedSubtotal += itemAllocatedAmount
-		unallocatedSubtotal += itemUnallocAmount
+			n := int64(len(claimants))
+			uBase := unitMinor / n
+			uRem := unitMinor % n
 
-		itemSummaries[itemKey] = domain.ItemAllocationSummary{
-			ItemID:                 itemKey,
-			QuantityMilli:          item.QuantityMilli,
-			AllocatedQuantityMilli: allocatedQty,
-			RemainingQuantityMilli: remainingQty,
-			AllocatedAmountMinor:   itemAllocatedAmount,
-			UnallocatedAmountMinor: itemUnallocAmount,
-			AllocationAmounts:      allocAmounts,
+			if payerClaimed {
+				// Non-payers get floor(unitMinor / n); payer absorbs remainder cents.
+				for _, m := range claimants {
+					if m == payerID {
+						memberItems[m] += unitMinor - (n-1)*uBase
+					} else {
+						memberItems[m] += uBase
+					}
+				}
+			} else {
+				// Deterministic largest-remainder split across sorted claimants.
+				for i, m := range claimants {
+					share := uBase
+					if int64(i) < uRem {
+						share++
+					}
+					memberItems[m] += share
+				}
+			}
 		}
 	}
 
-	// Validate aggregate totals without int64 overflow.
+	// Compute gross and net totals with overflow checks.
 	grossTotal := itemsSubtotal
-	for _, add := range []int64{in.TaxMinor, in.TipMinor, in.FeeMinor} {
+	for _, add := range []int64{input.TaxMinor, input.TipMinor, input.FeeMinor} {
 		if add > math.MaxInt64-grossTotal {
-			return nil, newValidationError(ErrCodeInvalidAmount, "total expense amount exceeds supported range", nil)
+			return ItemizedCompileResult{}, newValidationError(
+				ErrCodeInvalidAmount,
+				"total expense amount exceeds supported range",
+				nil,
+			)
 		}
 		grossTotal += add
 	}
-	if in.DiscountMinor > grossTotal {
-		return nil, newValidationError(
+	if input.DiscountMinor > grossTotal {
+		return ItemizedCompileResult{}, newValidationError(
 			ErrCodeInvalidDiscount,
-			fmt.Sprintf("discount_minor (%d) exceeds gross total (%d)", in.DiscountMinor, grossTotal),
-			map[string]any{"discount_minor": in.DiscountMinor, "gross_total_minor": grossTotal},
+			fmt.Sprintf("discount_minor (%d) exceeds gross total (%d)", input.DiscountMinor, grossTotal),
+			map[string]any{"discount_minor": input.DiscountMinor, "gross_total_minor": grossTotal},
 		)
 	}
-	computedTotal := grossTotal - in.DiscountMinor
-	if computedTotal <= 0 {
-		if in.DiscountMinor > 0 && grossTotal > 0 {
-			return nil, newValidationError(
+	totalMinor := grossTotal - input.DiscountMinor
+	if totalMinor <= 0 {
+		if input.DiscountMinor > 0 && grossTotal > 0 {
+			return ItemizedCompileResult{}, newValidationError(
 				ErrCodeInvalidDiscount,
 				"discount reduces expense total to zero",
-				map[string]any{"discount_minor": in.DiscountMinor, "gross_total_minor": grossTotal},
+				map[string]any{"discount_minor": input.DiscountMinor, "gross_total_minor": grossTotal},
 			)
 		}
-		return nil, newValidationError(
+		return ItemizedCompileResult{}, newValidationError(
 			ErrCodeInvalidAmount,
 			"computed expense total must be greater than zero",
-			map[string]any{"total_minor": computedTotal},
+			map[string]any{"total_minor": totalMinor},
+		)
+	}
+	if totalMinor > domain.MaxAmountMinor {
+		return ItemizedCompileResult{}, newValidationError(
+			ErrCodeInvalidAmount,
+			fmt.Sprintf("computed expense total (%d) exceeds maximum supported amount", totalMinor),
+			map[string]any{"total_minor": totalMinor},
 		)
 	}
 
-	activeMembers := make([]string, 0, len(memberSubtotals))
-	for memberID := range memberSubtotals {
-		activeMembers = append(activeMembers, memberID)
+	targetTotal := totalMinor
+	if input.SettleAmountMinor > 0 {
+		targetTotal = input.SettleAmountMinor
 	}
-	sort.Strings(activeMembers)
 
-	isComplete := unallocatedItems == 0
-	memberShares := make([]domain.ItemizedMemberShare, len(activeMembers))
+	sortedMembers := make([]string, 0, len(activeMembers))
+	for m := range activeMembers {
+		sortedMembers = append(sortedMembers, m)
+	}
+	sort.Strings(sortedMembers)
 
-	var (
-		taxDist      []int64
-		tipDist      []int64
-		feeDist      []int64
-		discountDist []int64
-	)
+	paidShares := make(map[string]int64, len(sortedMembers))
+	settleShares := make(map[string]int64, len(sortedMembers))
+	var sumNonPayerPaid, sumNonPayerSettle int64
 
-	if len(activeMembers) > 0 {
-		if isComplete {
-			weights, totalWeight := buildMemberWeights(activeMembers, memberSubtotals, mode, allocatedSubtotal)
-			tieBreak := func(i, j int) bool { return activeMembers[i] < activeMembers[j] }
-			taxDist = distributeHamilton(in.TaxMinor, weights, totalWeight, tieBreak)
-			tipDist = distributeHamilton(in.TipMinor, weights, totalWeight, tieBreak)
-			feeDist = distributeHamilton(in.FeeMinor, weights, totalWeight, tieBreak)
-			discountDist = distributeHamilton(in.DiscountMinor, weights, totalWeight, tieBreak)
+	for _, m := range sortedMembers {
+		if m == payerID {
+			continue
+		}
+		sub := memberItems[m]
+		if sub <= 0 || itemsSubtotal <= 0 {
+			paidShares[m] = 0
+			settleShares[m] = 0
+			continue
+		}
+		pShare := floorMulDiv64(totalMinor, sub, itemsSubtotal)
+		var sShare int64
+		if targetTotal == totalMinor {
+			sShare = pShare
 		} else {
-			if mode == domain.ExtraChargeModeProportional && itemsSubtotal > 0 {
-				// Include an implicit unallocated bucket weighted by unallocatedSubtotal so early
-				// claimers see realistic proportional tax/tip instead of 100% of table extras.
-				n := len(activeMembers)
-				weights := make([]int64, n+1)
-				for i, id := range activeMembers {
-					weights[i] = memberSubtotals[id]
-				}
-				weights[n] = unallocatedSubtotal
-				tieBreak := func(i, j int) bool {
-					if (i == n) != (j == n) {
-						return i != n // members beat unallocated on tie
-					}
-					if i == n {
-						return false
-					}
-					return activeMembers[i] < activeMembers[j]
-				}
-				taxDist = distributeHamilton(in.TaxMinor, weights, itemsSubtotal, tieBreak)
-				tipDist = distributeHamilton(in.TipMinor, weights, itemsSubtotal, tieBreak)
-				feeDist = distributeHamilton(in.FeeMinor, weights, itemsSubtotal, tieBreak)
-				discountDist = distributeHamilton(in.DiscountMinor, weights, itemsSubtotal, tieBreak)
-			} else {
-				// Equal mode (or all-$0 items with non-zero extras): split equally across current active claimants.
-				n := len(activeMembers)
-				weights := make([]int64, n)
-				for i := range weights {
-					weights[i] = 1
-				}
-				tieBreak := func(i, j int) bool { return activeMembers[i] < activeMembers[j] }
-				taxDist = distributeHamilton(in.TaxMinor, weights, int64(n), tieBreak)
-				tipDist = distributeHamilton(in.TipMinor, weights, int64(n), tieBreak)
-				feeDist = distributeHamilton(in.FeeMinor, weights, int64(n), tieBreak)
-				discountDist = distributeHamilton(in.DiscountMinor, weights, int64(n), tieBreak)
-			}
+			sShare = floorMulDiv64(targetTotal, sub, itemsSubtotal)
+		}
+		paidShares[m] = pShare
+		settleShares[m] = sShare
+		sumNonPayerPaid += pShare
+		sumNonPayerSettle += sShare
+	}
+
+	// Payer absorbs all remaining cents (unclaimed items + proportional extras + rounding).
+	paidShares[payerID] = totalMinor - sumNonPayerPaid
+	settleShares[payerID] = targetTotal - sumNonPayerSettle
+
+	breakdowns := make([]ItemizedMemberBreakdown, 0, len(sortedMembers))
+	splits := make([]domain.ExpenseSplit, 0, len(sortedMembers))
+
+	for _, m := range sortedMembers {
+		sub := memberItems[m]
+		pShare := paidShares[m]
+		sShare := settleShares[m]
+		var extras int64
+		if m == payerID {
+			extras = pShare - sub - unclaimedItemsMinor
+		} else {
+			extras = pShare - sub
+		}
+		breakdowns = append(breakdowns, ItemizedMemberBreakdown{
+			MemberID:          m,
+			ItemSubtotalMinor: sub,
+			ExtrasMinor:       extras,
+			TotalMinor:        pShare,
+			SettleMinor:       sShare,
+		})
+		if sShare > 0 {
+			splits = append(splits, domain.ExpenseSplit{
+				MemberID:   m,
+				ShareMinor: sShare,
+			})
 		}
 	}
 
-	var sumMemberTotals int64
-	for i, memberID := range activeMembers {
-		sub := memberSubtotals[memberID]
-		tax := taxDist[i]
-		tip := tipDist[i]
-		fee := feeDist[i]
-		disc := discountDist[i]
-		total := sub + tax + tip + fee - disc
-		if isComplete && total < 0 {
-			return nil, newValidationError(
-				ErrCodeInvalidDiscount,
-				fmt.Sprintf("discount causes negative total (%d) for member %q", total, memberID),
-				map[string]any{"member_id": memberID, "total_minor": total},
-			)
-		}
-		memberShares[i] = domain.ItemizedMemberShare{
-			MemberID:      memberID,
-			SubtotalMinor: sub,
-			TaxMinor:      tax,
-			TipMinor:      tip,
-			FeeMinor:      fee,
-			DiscountMinor: disc,
-			TotalMinor:    total,
-		}
-		sumMemberTotals += total
+	var unclaimedWithExtras int64
+	if unclaimedItemsMinor > 0 && itemsSubtotal > 0 {
+		unclaimedWithExtras = floorMulDiv64(totalMinor, unclaimedItemsMinor, itemsSubtotal)
 	}
 
-	var (
-		splits                []domain.ExpenseSplit
-		unallocatedTotalMinor int64
-	)
-	if isComplete {
-		splits = make([]domain.ExpenseSplit, len(memberShares))
-		for i, ms := range memberShares {
-			splits[i] = domain.ExpenseSplit{
-				MemberID:   ms.MemberID,
-				ShareMinor: ms.TotalMinor,
-			}
-		}
-		unallocatedTotalMinor = 0
-	} else {
-		unallocatedTotalMinor = computedTotal - sumMemberTotals
-	}
+	extrasNet := (input.TaxMinor + input.TipMinor + input.FeeMinor) - input.DiscountMinor
 
-	return &domain.ItemizedCalculation{
+	return ItemizedCompileResult{
 		ItemsSubtotalMinor:       itemsSubtotal,
-		AllocatedSubtotalMinor:   allocatedSubtotal,
-		UnallocatedSubtotalMinor: unallocatedSubtotal,
-		TaxMinor:                 in.TaxMinor,
-		TipMinor:                 in.TipMinor,
-		FeeMinor:                 in.FeeMinor,
-		DiscountMinor:            in.DiscountMinor,
-		TotalMinor:               computedTotal,
-		UnallocatedTotalMinor:    unallocatedTotalMinor,
-		TotalItems:               len(in.Items),
-		UnallocatedItems:         unallocatedItems,
-		IsComplete:               isComplete,
-		ItemSummaries:            itemSummaries,
-		MemberShares:             memberShares,
+		UnclaimedMinor:           unclaimedItemsMinor,
+		UnclaimedWithExtrasMinor: unclaimedWithExtras,
+		TaxMinor:                 input.TaxMinor,
+		TipMinor:                 input.TipMinor,
+		FeeMinor:                 input.FeeMinor,
+		DiscountMinor:            input.DiscountMinor,
+		ExtrasNetMinor:           extrasNet,
+		TotalMinor:               totalMinor,
+		SettleTotalMinor:         targetTotal,
+		Members:                  breakdowns,
 		Splits:                   splits,
 	}, nil
 }
 
-func buildMemberWeights(activeMembers []string, subtotals map[string]int64, mode domain.ExtraChargeMode, allocatedSubtotal int64) ([]int64, int64) {
-	n := len(activeMembers)
-	weights := make([]int64, n)
-	if mode == domain.ExtraChargeModeProportional && allocatedSubtotal > 0 {
-		for i, id := range activeMembers {
-			weights[i] = subtotals[id]
-		}
-		return weights, allocatedSubtotal
+// floorMulDiv64 computes floor((a * b) / denom) using exact 128-bit unsigned arithmetic.
+// Preconditions: a >= 0, b >= 0, denom > 0, and b <= denom (so quotient <= a <= math.MaxInt64).
+func floorMulDiv64(a, b, denom int64) int64 {
+	if a <= 0 || b <= 0 {
+		return 0
 	}
-	for i := range weights {
-		weights[i] = 1
+	if b == denom {
+		return a
 	}
-	return weights, int64(n)
+	hi, lo := bits.Mul64(uint64(a), uint64(b))
+	quo, _ := bits.Div64(hi, lo, uint64(denom))
+	return int64(quo)
 }
 
-// distributeHamilton partitions totalMinor (>= 0) across buckets proportional to
-// non-negative weights summing to totalWeight (> 0) using exact 128-bit arithmetic
-// and the Hamilton largest-remainder method with caller-provided deterministic tie-breaking.
-func distributeHamilton(totalMinor int64, weights []int64, totalWeight int64, lessTie func(i, j int) bool) []int64 {
-	n := len(weights)
-	floors := make([]int64, n)
-	if n == 0 || totalMinor <= 0 || totalWeight <= 0 {
-		return floors
+func dedupeAndSortClaimants(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
 	}
-
-	rems := make([]uint64, n)
-	var distributed int64
-	denom := uint64(totalWeight)
-	totalU := uint64(totalMinor)
-
-	for i, w := range weights {
-		if w <= 0 {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return nil, newValidationError(
+				ErrCodeInvalidParticipant,
+				"claimant member_id must not be empty",
+				nil,
+			)
+		}
+		if _, dup := seen[trimmed]; dup {
 			continue
 		}
-		hi, lo := bits.Mul64(totalU, uint64(w))
-		quo, rem := bits.Div64(hi, lo, denom)
-		floors[i] = int64(quo)
-		rems[i] = rem
-		distributed += int64(quo)
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
 	}
-
-	leftover := totalMinor - distributed
-	if leftover <= 0 {
-		return floors
-	}
-
-	order := make([]int, n)
-	for i := range order {
-		order[i] = i
-	}
-	sort.Slice(order, func(a, b int) bool {
-		ia, ib := order[a], order[b]
-		if rems[ia] != rems[ib] {
-			return rems[ia] > rems[ib]
-		}
-		return lessTie(ia, ib)
-	})
-
-	for i := int64(0); i < leftover; i++ {
-		floors[order[i]]++
-	}
-	return floors
+	sort.Strings(out)
+	return out, nil
 }

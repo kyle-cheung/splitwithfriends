@@ -1,10 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import ExpenseSharePopover from './ExpenseSharePopover.svelte';
+  import { untrack } from 'svelte';
+  import ExpenseItems from './ExpenseItems.svelte';
   import Icon from './Icon.svelte';
-  import ItemizedAllocator from './ItemizedAllocator.svelte';
-  import ItemizedTotalsSummary from './ItemizedTotalsSummary.svelte';
-  import Modal from './Modal.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
   import { api } from '../api/client';
@@ -19,13 +17,13 @@
   import type {
     DefaultSplitType,
     Expense,
+    ExpenseItemInput,
     ExpenseSplitInput,
-    ExtraChargeMode,
     Group,
     GroupMember,
-    ItemizedDetailResponse,
-    ResolveUnallocatedStrategy,
+    ItemizedExpenseDetail,
     Settlement,
+    UpdateExpenseItemInput,
     UpdateExpensePayload,
   } from '../types';
 
@@ -85,7 +83,11 @@
       patch: UpdateExpensePayload,
     ) => boolean | void | Promise<boolean | void>;
     onDeleteExpense: (expense: Expense) => void | Promise<void>;
-    onSettleSplit: (expense: Expense, memberId: string) => void;
+    onSettleSplit: (
+      expense: Expense,
+      memberId: string,
+      amountMinorOverride?: number,
+    ) => void;
     onVoidSettlement: (settlement: Settlement) => void | Promise<void>;
     onRefreshGroup?: () => void | Promise<void>;
   }
@@ -123,17 +125,10 @@
     selectedMemberIds: [],
   });
 
-  // Itemized state
-  let itemizedDetail = $state<ItemizedDetailResponse | null>(null);
+  // Itemized state (v2)
+  let itemizedDetail = $state<ItemizedExpenseDetail | null>(null);
   let loadingItemized = $state(false);
-  let itemizedBusy = $state(false);
   let itemizedError = $state<string | null>(null);
-  let receiptLightboxOpen = $state(false);
-  let chargesOpen = $state(false);
-  let taxEdit = $state('');
-  let tipEdit = $state('');
-  let feeEdit = $state('');
-  let discountEdit = $state('');
 
   let itemizedFetchSeq = 0;
 
@@ -143,11 +138,6 @@
       ? expense.split_type
       : 'equal',
   );
-  let isItemizedFinalized = $derived(
-    (itemizedDetail?.allocation_status ?? expense.allocation_status) === 'finalized',
-  );
-  let settleCurrencyInfo = $derived(getCurrencyInfo(expense.settle_currency));
-  let settleSymbol = $derived(settleCurrencyInfo.symbol.trim());
 
   onMount(() => {
     const handleResize = () => {
@@ -167,29 +157,25 @@
     }
   });
 
-  function syncChargeInputsFromDetail(d: ItemizedDetailResponse): void {
-    const cur = d.expense.settle_currency;
-    taxEdit = d.tax_minor > 0 ? minorToInputString(d.tax_minor, cur) : '';
-    tipEdit = d.tip_minor > 0 ? minorToInputString(d.tip_minor, cur) : '';
-    feeEdit = d.fee_minor > 0 ? minorToInputString(d.fee_minor, cur) : '';
-    discountEdit = d.discount_minor > 0 ? minorToInputString(d.discount_minor, cur) : '';
-  }
-
-  async function loadItemization(expenseId: string): Promise<void> {
+  async function loadItemization(
+    expenseId: string,
+    opts?: { silent?: boolean },
+  ): Promise<void> {
     const seq = ++itemizedFetchSeq;
-    loadingItemized = true;
+    if (!opts?.silent) {
+      loadingItemized = true;
+    }
     itemizedError = null;
     try {
       const detail = await api.itemized.get(expenseId);
       if (seq !== itemizedFetchSeq || expense.id !== expenseId) return;
       itemizedDetail = detail;
-      syncChargeInputsFromDetail(detail);
     } catch (err) {
       if (seq === itemizedFetchSeq) {
         itemizedError = extractErrorMessage(err, 'Could not load itemized receipt details');
       }
     } finally {
-      if (seq === itemizedFetchSeq) {
+      if (seq === itemizedFetchSeq && !opts?.silent) {
         loadingItemized = false;
       }
     }
@@ -202,82 +188,168 @@
     if (!itemized) {
       itemizedDetail = null;
       itemizedError = null;
-      chargesOpen = false;
-      receiptLightboxOpen = false;
       return;
     }
-    void updatedAt;
-    void loadItemization(expId);
+    // Skip redundant fetch if our in-memory detail already matches this expense revision.
+    const currentDetail = untrack(() => itemizedDetail);
+    if (
+      currentDetail &&
+      currentDetail.expense.id === expId &&
+      currentDetail.expense.updated_at === updatedAt
+    ) {
+      return;
+    }
+    const switchingExpense = currentDetail?.expense.id !== expId;
+    if (switchingExpense) {
+      itemizedDetail = null;
+    }
+    void untrack(() =>
+      loadItemization(expId, { silent: !switchingExpense && currentDetail !== null }),
+    );
   });
 
-  async function runItemizedMutation(
-    action: () => Promise<ItemizedDetailResponse>,
+  async function applyItemizedMutation(
+    action: () => Promise<ItemizedExpenseDetail>,
     successToast?: string,
   ): Promise<void> {
-    if (itemizedBusy) return;
-    itemizedBusy = true;
+    const seq = ++itemizedFetchSeq;
+    const targetExpenseId = expense.id;
     try {
       const next = await action();
-      itemizedDetail = next;
-      syncChargeInputsFromDetail(next);
+      if (seq === itemizedFetchSeq && expense.id === targetExpenseId) {
+        itemizedDetail = next;
+      }
       if (successToast) toast.success(successToast);
-      await onRefreshGroup?.();
+      void onRefreshGroup?.();
     } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not update itemization'));
-    } finally {
-      itemizedBusy = false;
+      toast.error(extractErrorMessage(err, 'Could not update itemized expense'));
+      throw err;
     }
   }
 
-  async function handleSaveCharges(): Promise<void> {
-    if (!itemizedDetail) return;
-    const cur = expense.settle_currency;
-    const tax = taxEdit.trim() === '' ? 0 : parseToMinor(taxEdit, cur);
-    const tip = tipEdit.trim() === '' ? 0 : parseToMinor(tipEdit, cur);
-    const fee = feeEdit.trim() === '' ? 0 : parseToMinor(feeEdit, cur);
-    const discount = discountEdit.trim() === '' ? 0 : parseToMinor(discountEdit, cur);
-    if (tax === null || tip === null || fee === null || discount === null) {
-      toast.error('Please enter valid non-negative amounts');
-      return;
+  async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return copied;
     }
-    await runItemizedMutation(
-      () =>
-        api.itemized.update(expense.id, {
-          tax_minor: tax,
-          tip_minor: tip,
-          fee_minor: fee,
-          discount_minor: discount,
-        }),
+  }
+
+  async function handleToggleClaim(
+    itemId: string,
+    memberId: string,
+    on: boolean,
+    unitIndex?: number | null,
+  ): Promise<void> {
+    await applyItemizedMutation(() =>
+      api.itemized.setClaims(expense.id, itemId, {
+        member_id: memberId,
+        on,
+        unit_index: unitIndex ?? null,
+      }),
+    );
+  }
+
+  async function handleSetClaims(
+    itemId: string,
+    memberIds: string[],
+    unitIndex?: number | null,
+  ): Promise<void> {
+    await applyItemizedMutation(() =>
+      api.itemized.setClaims(expense.id, itemId, {
+        member_ids: memberIds,
+        unit_index: unitIndex ?? null,
+      }),
+    );
+  }
+
+  async function handleAddItem(input: ExpenseItemInput): Promise<void> {
+    await applyItemizedMutation(
+      () => api.itemized.addItem(expense.id, input),
+      'Item added',
+    );
+  }
+
+  async function handleUpdateItem(
+    itemId: string,
+    input: UpdateExpenseItemInput,
+  ): Promise<void> {
+    await applyItemizedMutation(() =>
+      api.itemized.updateItem(expense.id, itemId, input),
+    );
+  }
+
+  async function handleDeleteItem(itemId: string): Promise<void> {
+    await applyItemizedMutation(
+      () => api.itemized.deleteItem(expense.id, itemId),
+      'Item removed',
+    );
+  }
+
+  async function handleUpdateCharges(input: {
+    tax_minor: number;
+    tip_minor: number;
+    fee_minor: number;
+    discount_minor: number;
+  }): Promise<void> {
+    await applyItemizedMutation(
+      () => api.itemized.update(expense.id, input),
       'Charges updated',
     );
-    chargesOpen = false;
   }
 
-  async function handleChangeExtraChargeMode(mode: ExtraChargeMode): Promise<void> {
-    await runItemizedMutation(() =>
-      api.itemized.update(expense.id, { extra_charge_mode: mode }),
-    );
+  async function handleCopyShareLink(reset = false): Promise<void> {
+    try {
+      const res = await api.itemized.getOrCreateShareLink(
+        expense.id,
+        reset ? { reset: true } : undefined,
+      );
+      const url = res.share_path
+        ? `${window.location.origin}${res.share_path}`
+        : (res.share_url || `${window.location.origin}/e/${res.share_token}`);
+      const copied = await copyTextToClipboard(url);
+      if (copied) {
+        toast.success(reset ? 'New share link copied' : 'Share link copied');
+      } else {
+        toast.error('Could not copy share link');
+      }
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not create share link'));
+      throw err;
+    }
   }
 
-  async function handleFinalize(
-    strategy: ResolveUnallocatedStrategy,
-    fallbackMemberId?: string,
-  ): Promise<void> {
-    await runItemizedMutation(
-      () =>
-        api.itemized.finalize(expense.id, {
-          resolve_unallocated: strategy,
-          ...(fallbackMemberId ? { fallback_member_id: fallbackMemberId } : {}),
-        }),
-      'Itemized splits finalized',
-    );
+  async function handleAddPerson(displayName: string): Promise<void> {
+    const trimmed = displayName.trim();
+    if (!trimmed) return;
+    try {
+      await api.members.add(expense.group_id, { display_name: trimmed });
+      await Promise.all([
+        loadItemization(expense.id, { silent: true }),
+        onRefreshGroup?.(),
+      ]);
+      toast.success(`Added ${trimmed}`);
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not add person'));
+      throw err;
+    }
   }
 
-  async function handleUnfinalize(): Promise<void> {
-    await runItemizedMutation(
-      () => api.itemized.unfinalize(expense.id),
-      'Allocations reopened',
-    );
+  async function handleItemizedDeleteExpense(): Promise<void> {
+    if (hasActiveSettlements) {
+      toast.error('Void active settlements before deleting this expense');
+      return;
+    }
+    await onDeleteExpense(expense);
   }
 
   function hydrateMobileForm(exp: Expense): void {
@@ -381,7 +453,7 @@
 
   let splitBadgeText = $derived.by(() => {
     if (expense.split_type === 'itemized') {
-      const n = itemizedDetail?.progress.total_items ?? expense.item_count ?? 0;
+      const n = itemizedDetail?.items.length ?? expense.item_count ?? 0;
       return n > 0 ? `Itemized · ${n}` : 'Itemized';
     }
     const count = expense.splits?.length ?? 0;
@@ -763,7 +835,8 @@
         </div>
       </section>
     {:else}
-      <!-- Compact Read-Only Summary -->
+      {#if !isItemized}
+      <!-- Compact Read-Only Summary (regular equal/exact/percentage expenses; itemized renders its own header) -->
       <section class="ei-summary" aria-label="Expense summary">
         <div class="ei-summary-top">
           <h2 class="ei-title">{expense.title}</h2>
@@ -771,7 +844,7 @@
             <span class="ei-hero-amount mono-num">
               {formatMinor(
                 isItemized
-                  ? (itemizedDetail?.total_minor ?? expense.settle_amount_minor)
+                  ? (itemizedDetail?.summary.settle_total_minor ?? expense.settle_amount_minor)
                   : expense.settle_amount_minor,
                 expense.settle_currency,
               )}
@@ -813,15 +886,11 @@
         {/if}
 
         <p class="ei-inline-tip">
-          {#if isItemized}
-            Edit title, date, or payer inline in the table (<kbd>E</kbd>
-            <kbd>D</kbd> <kbd>P</kbd>).
-          {:else}
-            Edit title, date, payer, split, or amount inline in the table (<kbd>E</kbd>
-            <kbd>D</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>A</kbd>).
-          {/if}
+          Edit title, date, payer, split, or amount inline in the table (<kbd>E</kbd>
+          <kbd>D</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>A</kbd>).
         </p>
       </section>
+      {/if}
 
       <!-- FX Breakdown (only when paid currency differs from settle currency) -->
       {#if hasFxBreakdown}
@@ -859,55 +928,8 @@
       {/if}
 
       {#if isItemized}
-        <!-- Itemized Expense Section -->
-        <section class="ei-itemized-section" aria-label="Itemized receipt allocation">
-          <!-- Status + Receipt Photo + Share Link Bar -->
-          <div class="ei-it-toolbar">
-            <div class="ei-it-status-group">
-              {#if isItemizedFinalized}
-                <span class="ei-it-status finalized">
-                  <Icon name="lock" size={11} />
-                  <span>Finalized</span>
-                </span>
-              {:else}
-                <span class="ei-it-status pending">
-                  <Icon name="receipt" size={11} />
-                  <span>Pending claiming</span>
-                </span>
-              {/if}
-
-              <span class="ei-it-total-chip mono-num">
-                {formatMinor(
-                  itemizedDetail?.total_minor ?? expense.settle_amount_minor,
-                  expense.settle_currency,
-                )}
-              </span>
-            </div>
-
-            <div class="ei-it-actions">
-              {#if itemizedDetail?.receipt_image_url}
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onclick={() => (receiptLightboxOpen = true)}
-                >
-                  <Icon name="image" size={12} />
-                  <span>Receipt</span>
-                </button>
-              {/if}
-
-              <ExpenseSharePopover
-                expenseId={expense.id}
-                activeCount={itemizedDetail?.active_share_link_count ?? 0}
-                onLinksChanged={(cnt) => {
-                  if (itemizedDetail) {
-                    itemizedDetail = { ...itemizedDetail, active_share_link_count: cnt };
-                  }
-                }}
-              />
-            </div>
-          </div>
-
+        <!-- Itemized Expense Section (v2) -->
+        <section class="ei-itemized-section" aria-label="Itemized receipt">
           {#if loadingItemized && !itemizedDetail}
             <div class="ei-it-loading">Loading receipt items…</div>
           {:else if itemizedError && !itemizedDetail}
@@ -922,265 +944,34 @@
               </button>
             </div>
           {:else if itemizedDetail}
-            <!-- Collapsible Edit Charges (Tax / Tip / Fees / Discount) -->
-            {#if !isItemizedFinalized}
-              <div class="ei-charges-wrap">
-                <button
-                  type="button"
-                  class="ei-charges-toggle"
-                  aria-expanded={chargesOpen}
-                  onclick={() => (chargesOpen = !chargesOpen)}
-                >
-                  <span class="ei-charges-toggle-left">
-                    <Icon name="sliders" size={12} />
-                    <span>Edit tax, tip &amp; fees</span>
-                  </span>
-                  <Icon name={chargesOpen ? 'chevron-up' : 'chevron-down'} size={13} />
-                </button>
-
-                {#if chargesOpen}
-                  <form
-                    class="ei-charges-form"
-                    onsubmit={(e) => {
-                      e.preventDefault();
-                      void handleSaveCharges();
-                    }}
-                  >
-                    <div class="ei-charges-grid">
-                      <label class="ei-field">
-                        <span class="ei-label">Tax</span>
-                        <div class="ei-money-box">
-                          <span class="ei-sym">{settleSymbol}</span>
-                          <input
-                            type="text"
-                            inputmode={settleCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
-                            class="ei-money-input mono-num"
-                            bind:value={taxEdit}
-                            placeholder={settleCurrencyInfo.decimals === 0 ? '0' : '0.00'}
-                          />
-                        </div>
-                      </label>
-                      <label class="ei-field">
-                        <span class="ei-label">Tip</span>
-                        <div class="ei-money-box">
-                          <span class="ei-sym">{settleSymbol}</span>
-                          <input
-                            type="text"
-                            inputmode={settleCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
-                            class="ei-money-input mono-num"
-                            bind:value={tipEdit}
-                            placeholder={settleCurrencyInfo.decimals === 0 ? '0' : '0.00'}
-                          />
-                        </div>
-                      </label>
-                      <label class="ei-field">
-                        <span class="ei-label">Fees</span>
-                        <div class="ei-money-box">
-                          <span class="ei-sym">{settleSymbol}</span>
-                          <input
-                            type="text"
-                            inputmode={settleCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
-                            class="ei-money-input mono-num"
-                            bind:value={feeEdit}
-                            placeholder={settleCurrencyInfo.decimals === 0 ? '0' : '0.00'}
-                          />
-                        </div>
-                      </label>
-                      <label class="ei-field">
-                        <span class="ei-label">Discount</span>
-                        <div class="ei-money-box">
-                          <span class="ei-sym">-{settleSymbol}</span>
-                          <input
-                            type="text"
-                            inputmode={settleCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
-                            class="ei-money-input mono-num"
-                            bind:value={discountEdit}
-                            placeholder={settleCurrencyInfo.decimals === 0 ? '0' : '0.00'}
-                          />
-                        </div>
-                      </label>
-                    </div>
-
-                    <div class="ei-charges-actions">
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onclick={() => {
-                          if (itemizedDetail) syncChargeInputsFromDetail(itemizedDetail);
-                          chargesOpen = false;
-                        }}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        class="btn btn-sm btn-primary"
-                        disabled={itemizedBusy}
-                      >
-                        Save charges
-                      </button>
-                    </div>
-                  </form>
-                {/if}
-              </div>
-            {/if}
-
-            <!-- Line Item Allocator -->
-            <div class="ei-field">
-              <span class="ei-label">
-                Line items ({itemizedDetail.progress.total_items})
-              </span>
-              <ItemizedAllocator
-                items={itemizedDetail.items}
-                {members}
-                currency={expense.settle_currency}
-                {currentMemberId}
-                mode="editor"
-                readonly={isItemizedFinalized}
-                busy={itemizedBusy}
-                onCreateAllocation={(itemId, quantityMilli, memberIds) =>
-                  runItemizedMutation(async () => {
-                    const res = await api.itemized.addAllocation(expense.id, itemId, {
-                      quantity_milli: quantityMilli,
-                      member_ids: memberIds,
-                    });
-                    return res.itemization;
-                  })}
-                onUpdateAllocation={(allocationId, quantityMilli, memberIds) =>
-                  runItemizedMutation(async () => {
-                    const res = await api.itemized.updateAllocation(expense.id, allocationId, {
-                      quantity_milli: quantityMilli,
-                      member_ids: memberIds,
-                    });
-                    return res.itemization;
-                  })}
-                onDeleteAllocation={(allocationId) =>
-                  runItemizedMutation(() =>
-                    api.itemized.deleteAllocation(expense.id, allocationId),
-                  )}
-                onAddItem={(description, quantityMilli, amountMinor) =>
-                  runItemizedMutation(
-                    async () => {
-                      const res = await api.itemized.addItem(expense.id, {
-                        description,
-                        quantity_milli: quantityMilli,
-                        amount_minor: amountMinor,
-                      });
-                      return res.itemization;
-                    },
-                    'Item added',
-                  )}
-                onUpdateItem={(itemId, patch) =>
-                  runItemizedMutation(
-                    async () => {
-                      const res = await api.itemized.updateItem(expense.id, itemId, patch);
-                      return res.itemization;
-                    },
-                    'Item updated',
-                  )}
-                onDeleteItem={(itemId) =>
-                  runItemizedMutation(
-                    () => api.itemized.deleteItem(expense.id, itemId),
-                    'Item removed',
-                  )}
-              />
-            </div>
-
-            <!-- Totals & Live Per-Member Shares -->
-            <ItemizedTotalsSummary
-              currency={expense.settle_currency}
-              subtotalMinor={itemizedDetail.subtotal_minor}
-              taxMinor={itemizedDetail.tax_minor}
-              tipMinor={itemizedDetail.tip_minor}
-              feeMinor={itemizedDetail.fee_minor}
-              discountMinor={itemizedDetail.discount_minor}
-              totalMinor={itemizedDetail.total_minor}
-              extraChargeMode={itemizedDetail.extra_charge_mode}
-              memberShares={itemizedDetail.member_shares}
-              unallocatedTotalMinor={itemizedDetail.progress.unallocated_total_minor}
-              isComplete={itemizedDetail.progress.is_complete}
-              allocationStatus={itemizedDetail.allocation_status}
-              {currentMemberId}
-              readonly={isItemizedFinalized}
-              busy={itemizedBusy}
-              onChangeExtraChargeMode={handleChangeExtraChargeMode}
+            <ExpenseItems
+              detail={itemizedDetail}
+              currentMemberId={itemizedDetail.viewer_member_id ?? currentMemberId}
+              canAssignOthers={itemizedDetail.can_assign_others}
+              canSelfClaim={true}
+              variant="inspector"
+              onToggleClaim={handleToggleClaim}
+              onSetClaims={handleSetClaims}
+              onAddItem={handleAddItem}
+              onUpdateItem={handleUpdateItem}
+              onDeleteItem={handleDeleteItem}
+              onUpdateCharges={handleUpdateCharges}
+              onCopyLink={() => handleCopyShareLink(false)}
+              onResetLink={() => handleCopyShareLink(true)}
+              onAddPerson={handleAddPerson}
+              onDeleteExpense={handleItemizedDeleteExpense}
+              onSettleMember={(memberId, amountMinor) =>
+                onSettleSplit(itemizedDetail?.expense ?? expense, memberId, amountMinor)}
             />
-
-            <!-- Finalization / Reopen Controls -->
-            {#if !isItemizedFinalized}
-              <div class="ei-finalize-card">
-                {#if itemizedDetail.progress.unallocated_items === 0}
-                  <p class="ei-finalize-copy">
-                    All items are allocated. Finalize to lock shares and update group balances.
-                  </p>
-                  <button
-                    type="button"
-                    class="btn btn-primary ei-finalize-btn"
-                    disabled={itemizedBusy}
-                    onclick={() => void handleFinalize('none')}
-                  >
-                    <Icon name="check-circle" size={14} />
-                    <span>{itemizedBusy ? 'Finalizing…' : 'Finalize splits'}</span>
-                  </button>
-                {:else}
-                  <p class="ei-finalize-copy warn">
-                    {itemizedDetail.progress.unallocated_items}
-                    {itemizedDetail.progress.unallocated_items === 1 ? 'item still has' : 'items still have'}
-                    unclaimed quantity. Allocate above or finalize remaining items:
-                  </p>
-                  <div class="ei-finalize-options">
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-primary"
-                      disabled={itemizedBusy}
-                      onclick={() => void handleFinalize('split_equally')}
-                    >
-                      Split remaining equally
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      disabled={itemizedBusy}
-                      onclick={() =>
-                        void handleFinalize('assign_to_member', expense.paid_by_member_id)}
-                    >
-                      Assign remaining to payer
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            {:else}
-              <div class="ei-reopen-bar">
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={itemizedBusy || hasActiveSettlements}
-                  title={hasActiveSettlements
-                    ? 'Void active settlements below before reopening allocations'
-                    : 'Reopen item allocations for editing'}
-                  onclick={() => void handleUnfinalize()}
-                >
-                  <Icon name="unlock" size={12} />
-                  <span>Reopen allocations</span>
-                </button>
-                {#if hasActiveSettlements}
-                  <span class="ei-reopen-hint">
-                    Void settlements below to reopen.
-                  </span>
-                {/if}
-              </div>
-            {/if}
           {/if}
         </section>
       {/if}
 
-      <!-- Per-Member Split Breakdown & Settle Actions (shown for standard expenses & finalized itemized expenses) -->
-      {#if !isItemized || isItemizedFinalized}
+      <!-- Per-Member Split Breakdown & Settle Actions (regular equal/exact/percentage expenses) -->
+      {#if !isItemized}
         <section class="ei-section" aria-label="Split breakdown">
           <div class="ei-section-head">
-            <span class="ei-section-title">
-              {isItemized ? 'Participant settlements' : 'Split breakdown'}
-            </span>
+            <span class="ei-section-title">Split breakdown</span>
             {#if settlementSummary}
               <span
                 class="ei-section-sub mono-num {settlementSummary.allSettled ? 'text-pos' : ''}"
@@ -1297,26 +1088,8 @@
     {/if}
   </div>
 
-  <!-- Receipt Image Lightbox Modal -->
-  {#if itemizedDetail?.receipt_image_url}
-    <Modal
-      open={receiptLightboxOpen}
-      onClose={() => (receiptLightboxOpen = false)}
-      size="lg"
-      title="{expense.title} — Receipt"
-    >
-      <div class="ei-lightbox-wrap">
-        <img
-          src={itemizedDetail.receipt_image_url}
-          alt="Receipt for {expense.title}"
-          class="ei-lightbox-img"
-        />
-      </div>
-    </Modal>
-  {/if}
-
-  <!-- Footer Danger Action -->
-  {#if !mobileEditing}
+  <!-- Footer Danger Action (regular expenses, or fallback while itemized detail is unavailable) -->
+  {#if !mobileEditing && (!isItemized || !itemizedDetail)}
     <footer class="ei-footer">
       {#if hasActiveSettlements}
         <p id="ei-delete-guard" class="ei-delete-guard">
@@ -1986,57 +1759,7 @@
   .ei-itemized-section {
     display: flex;
     flex-direction: column;
-    gap: 11px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .ei-it-toolbar {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .ei-it-status-group {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .ei-it-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: var(--radius-full);
-  }
-
-  .ei-it-status.pending {
-    color: var(--warn-ink);
-    background: var(--warn-bg);
-    border: 1px solid var(--warn-border);
-  }
-
-  .ei-it-status.finalized {
-    color: var(--pos-ink);
-    background: var(--pos-bg);
-    border: 1px solid var(--pos-border);
-  }
-
-  .ei-it-total-chip {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ink-primary);
-  }
-
-  .ei-it-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    gap: 10px;
   }
 
   .ei-it-loading,
@@ -2057,115 +1780,6 @@
     color: var(--neg-ink);
     border-color: var(--neg-border);
     background: var(--neg-bg);
-  }
-
-  .ei-charges-wrap {
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-md);
-    background: var(--bg-canvas);
-    overflow: hidden;
-  }
-
-  .ei-charges-toggle {
-    width: 100%;
-    height: 32px;
-    padding: 0 10px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-  }
-
-  .ei-charges-toggle:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-
-  .ei-charges-toggle-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .ei-charges-form {
-    padding: 9px 10px 10px;
-    border-top: 1px solid var(--border-subtle);
-    background: var(--bg-sidebar);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .ei-charges-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 7px;
-  }
-
-  .ei-charges-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 6px;
-  }
-
-  .ei-finalize-card {
-    padding: 10px 11px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .ei-finalize-copy {
-    font-size: 11.5px;
-    line-height: 1.45;
-    color: var(--ink-secondary);
-  }
-
-  .ei-finalize-copy.warn {
-    color: var(--warn-ink);
-  }
-
-  .ei-finalize-btn {
-    width: 100%;
-  }
-
-  .ei-finalize-options {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .ei-reopen-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .ei-reopen-hint {
-    font-size: 11px;
-    color: var(--ink-muted);
-  }
-
-  .ei-lightbox-wrap {
-    display: flex;
-    justify-content: center;
-    padding: 8px;
-    border-radius: var(--radius-md);
-    background: var(--bg-sidebar);
-  }
-
-  .ei-lightbox-img {
-    max-width: 100%;
-    max-height: 70vh;
-    object-fit: contain;
-    border-radius: var(--radius-sm);
   }
 
   @media (max-width: 767px) {

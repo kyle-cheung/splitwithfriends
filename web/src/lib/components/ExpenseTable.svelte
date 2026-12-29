@@ -472,7 +472,7 @@
   function splitLabel(expense: Expense): string {
     if (expense.split_type === 'itemized') {
       const n = expense.item_count ?? 0;
-      return n > 0 ? `Itemized · ${n}` : 'Itemized';
+      return n > 0 ? `Itemized · ${n} ${n === 1 ? 'item' : 'items'}` : 'Itemized';
     }
     const count = expense.splits?.length ?? 0;
     return `${splitModeBadge(expense.split_type)} · ${count}`;
@@ -548,13 +548,14 @@
       const itemCount = expense.item_count ?? 0;
       const itemsText =
         itemCount > 0 ? `${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : 'itemized';
-      if (isPendingItemized(expense)) {
-        return `Itemized (${itemsText}) · ${pendingItemizedLabel(expense)}`;
-      }
       const count = participants.length;
       const names = participants.map((p) => p.name).join(', ');
       const memberUnit = count === 1 ? 'member' : 'members';
-      return `Itemized (${itemsText}) across ${count} ${memberUnit}${names ? ` (${names})` : ''}`;
+      const unclaimedSuffix =
+        expense.unclaimed_minor && expense.unclaimed_minor > 0
+          ? ` · ${formatMinor(expense.unclaimed_minor, expense.settle_currency)} unclaimed`
+          : '';
+      return `Itemized (${itemsText}) across ${count} ${memberUnit}${names ? ` (${names})` : ''}${unclaimedSuffix}`;
     }
     const count = participants.length;
     const names = participants.map((p) => p.name).join(', ');
@@ -565,26 +566,6 @@
 
   function expenseHasSettledSplits(expense: Expense): boolean {
     return (expense.splits ?? []).some((s) => s.settled_minor > 0);
-  }
-
-  function isPendingItemized(expense: Expense): boolean {
-    return expense.split_type === 'itemized' && expense.allocation_status === 'pending';
-  }
-
-  function pendingItemizedLabel(expense: Expense): string {
-    const unalloc = expense.unallocated_item_count ?? 0;
-    if (unalloc > 0) {
-      return `${unalloc} ${unalloc === 1 ? 'item' : 'items'} unclaimed`;
-    }
-    return 'Ready to finalize';
-  }
-
-  function pendingItemizedShortLabel(expense: Expense): string {
-    const unalloc = expense.unallocated_item_count ?? 0;
-    if (unalloc > 0) {
-      return `${unalloc} unclaimed`;
-    }
-    return 'Ready';
   }
 
   interface SettlementProgress {
@@ -612,15 +593,12 @@
   }
 
   interface YourShareInfo {
-    kind: 'owed' | 'owe' | 'settled' | 'pending' | 'none';
+    kind: 'owed' | 'owe' | 'settled' | 'none';
     minor: number;
     canQuickSettle: boolean;
   }
 
   function getYourShare(expense: Expense): YourShareInfo {
-    if (isPendingItemized(expense)) {
-      return { kind: 'pending', minor: 0, canQuickSettle: false };
-    }
     if (!currentMemberId) {
       return { kind: 'none', minor: 0, canQuickSettle: false };
     }
@@ -656,7 +634,6 @@
   }
 
   function getQuickSettleMemberId(expense: Expense): string | null {
-    if (isPendingItemized(expense)) return null;
     const splits = expense.splits ?? [];
     if (currentMemberId && expense.paid_by_member_id !== currentMemberId) {
       const mySplit = splits.find((s) => s.member_id === currentMemberId);
@@ -1123,7 +1100,8 @@
   let expenseRows = $derived.by(() =>
     expenses.map((expense, idx) => {
       const isItemized = expense.split_type === 'itemized';
-      const pendingItemized = isPendingItemized(expense);
+      const hasUnclaimed =
+        isItemized && Boolean(expense.unclaimed_minor && expense.unclaimed_minor > 0);
       const hasSettledSplits = expenseHasSettledSplits(expense);
       const hasFxDiff = expense.paid_currency !== expense.settle_currency;
       const isEditingRow = editingCell?.expenseId === expense.id;
@@ -1145,7 +1123,7 @@
         isFocused: idx === focusedIndex,
         isInspected: expense.id === inspectedExpenseId,
         isItemized,
-        pendingItemized,
+        hasUnclaimed,
         isEditingTitle: isEditingRow && editingCell?.field === 'title',
         isEditingDate: isEditingRow && editingCell?.field === 'date',
         isEditingSplit: isEditingRow && editingCell?.field === 'split',
@@ -1506,7 +1484,7 @@
                 aria-label={row.splitAriaLabel}
                 title={row.isItemized ? row.splitTooltip : undefined}
                 onpointerenter={(e) => {
-                  if (e.pointerType !== 'touch' && !row.pendingItemized) {
+                  if (e.pointerType !== 'touch') {
                     scheduleSplitHoverCard(row.expense.id, e.currentTarget);
                   }
                 }}
@@ -1548,11 +1526,15 @@
                   <kbd class="et-kbd et-pill-kbd" aria-hidden="true">T</kbd>
                 {/if}
               </button>
-              {#if row.pendingItemized}
-                <span class="et-progress-badge pending" title={pendingItemizedLabel(row.expense)}>
-                  {pendingItemizedShortLabel(row.expense)}
-                </span>
-              {:else if row.progress.totalDebtors > 0}
+              {#if row.hasUnclaimed}
+                <span
+                  class="et-unclaimed-dot"
+                  role="img"
+                  aria-label="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.settle_currency)} unclaimed"
+                  title="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.settle_currency)} unclaimed"
+                ></span>
+              {/if}
+              {#if row.progress.totalDebtors > 0}
                 {#if row.progress.allSettled}
                   <span
                     class="et-progress-badge settled"
@@ -1725,8 +1707,6 @@
                   {/if}
                 {:else if row.share.kind === 'settled'}
                   <span class="et-share-settled">Settled ✓</span>
-                {:else if row.share.kind === 'pending'}
-                  <span class="et-share-pending">Pending</span>
                 {:else}
                   <span class="et-share-none">—</span>
                   {#if row.quickSettleMemberId}
@@ -1900,10 +1880,11 @@
                     {formatMinor(row.expense.paid_amount_minor, row.expense.paid_currency)}
                   </span>
                 {/if}
-                {#if row.pendingItemized}
+                {#if row.hasUnclaimed}
                   <span class="et-m-sep">·</span>
-                  <span class="text-warn">{pendingItemizedLabel(row.expense)}</span>
-                {:else if row.progress.allSettled}
+                  <span class="et-m-unclaimed">unclaimed</span>
+                {/if}
+                {#if row.progress.allSettled}
                   <span class="et-m-sep">·</span>
                   <span class="text-pos">Settled ✓</span>
                 {/if}
@@ -1932,8 +1913,6 @@
                   {/if}
                 {:else if row.share.kind === 'settled'}
                   <span class="et-share-settled">Settled ✓</span>
-                {:else if row.share.kind === 'pending'}
-                  <span class="et-share-pending">Pending</span>
                 {:else}
                   <span class="et-share-none">—</span>
                 {/if}
@@ -2555,14 +2534,17 @@
     color: var(--ink-muted);
   }
 
-  .et-progress-badge.pending {
-    color: var(--warn-ink);
-    background: var(--warn-bg);
-    border: 1px solid var(--warn-border);
-    padding: 1px 6px;
-    border-radius: var(--radius-full);
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .et-unclaimed-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn-ink);
+    opacity: 0.72;
+    flex-shrink: 0;
+  }
+
+  .et-m-unclaimed {
+    color: var(--ink-muted);
   }
 
   /* Amount column */
@@ -2755,17 +2737,6 @@
     background: var(--pos-bg);
     padding: 2px 7px;
     border-radius: var(--radius-full);
-  }
-
-  .et-share-pending {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--warn-ink);
-    background: var(--warn-bg);
-    border: 1px solid var(--warn-border);
-    padding: 1px 7px;
-    border-radius: var(--radius-full);
-    white-space: nowrap;
   }
 
   .et-share-none {

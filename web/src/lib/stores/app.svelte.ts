@@ -581,7 +581,8 @@ export class AppStore {
       await this.selectGroup(result.group.id, { force: true });
       await this.syncGroupsQuietly();
     }
-    this.inspectExpense(result.expense.id);
+    this.inspectExpense(result.detail.expense.id);
+    this.setFocusedExpenseById(result.detail.expense.id);
   }
 
   async createExpense(payload: CreateExpensePayload, groupId?: string): Promise<Expense> {

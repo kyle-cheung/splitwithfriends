@@ -46,7 +46,7 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		t.Errorf("expected busy_timeout=5000, got %d", busyTimeout)
 	}
 
-	// Verify all required tables exist.
+	// Verify all required tables exist (exact 16 tables in v2 schema).
 	expectedTables := []string{
 		"schema_migrations",
 		"users",
@@ -61,10 +61,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"settlement_splits",
 		"fx_rates",
 		"expense_items",
-		"expense_item_allocations",
-		"expense_item_allocation_members",
+		"expense_item_claims",
 		"expense_receipts",
-		"expense_share_links",
 		"expense_share_grants",
 	}
 	for _, tbl := range expectedTables {
@@ -81,6 +79,30 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		}
 	}
 
+	var totalUserTables int
+	if err := s.DB().QueryRow(
+		`SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
+	).Scan(&totalUserTables); err != nil {
+		t.Fatalf("count user tables: %v", err)
+	}
+	if totalUserTables != len(expectedTables) {
+		t.Errorf("expected %d tables, got %d", len(expectedTables), totalUserTables)
+	}
+
+	// Verify removed v1 tables do not exist.
+	for _, removed := range []string{"expense_item_allocations", "expense_item_allocation_members", "expense_share_links"} {
+		var count int
+		if err := s.DB().QueryRow(
+			`SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+			removed,
+		).Scan(&count); err != nil {
+			t.Fatalf("check removed table %s: %v", removed, err)
+		}
+		if count != 0 {
+			t.Errorf("expected v1 table %s to be removed", removed)
+		}
+	}
+
 	// Verify all required indexes exist.
 	expectedIndexes := []string{
 		"idx_group_members_group_id",
@@ -91,12 +113,9 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"idx_sessions_user_id",
 		"idx_fx_rates_pair_date",
 		"idx_expense_items_expense_pos",
-		"idx_expense_item_allocations_expense_id",
-		"idx_expense_item_allocations_item_id",
-		"idx_expense_item_allocation_members_member_id",
+		"idx_expense_item_claims_member_id",
 		"idx_expense_receipts_expense_id",
 		"idx_expense_receipts_group_id",
-		"idx_expense_share_links_expense_id",
 		"idx_expense_share_grants_member_id",
 	}
 	for _, idx := range expectedIndexes {

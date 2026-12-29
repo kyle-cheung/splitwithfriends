@@ -746,20 +746,20 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, memberID string) erro
 		return ErrMemberHasActivity
 	}
 
-	var allocationCount int
+	var claimCount int
 	if err := tx.QueryRowContext(
 		ctx,
 		`SELECT COUNT(1)
-		 FROM expense_item_allocation_members eiam
-		 INNER JOIN expense_item_allocations eia ON eia.id = eiam.allocation_id
-		 INNER JOIN expenses e ON e.id = eia.expense_id
-		 WHERE e.group_id = ? AND e.deleted_at IS NULL AND eiam.member_id = ?`,
+		 FROM expense_item_claims eic
+		 INNER JOIN expense_items ei ON ei.id = eic.item_id
+		 INNER JOIN expenses e ON e.id = ei.expense_id
+		 WHERE e.group_id = ? AND e.deleted_at IS NULL AND eic.member_id = ?`,
 		groupID,
 		memberID,
-	).Scan(&allocationCount); err != nil {
-		return fmt.Errorf("check member item allocations: %w", err)
+	).Scan(&claimCount); err != nil {
+		return fmt.Errorf("check member item claims: %w", err)
 	}
-	if allocationCount > 0 {
+	if claimCount > 0 {
 		return ErrMemberHasActivity
 	}
 
@@ -820,14 +820,14 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, memberID string) erro
 	return nil
 }
 
-// GetTotalSpendByCurrency returns total non-deleted, finalized expense settle_amount_minor
-// grouped by settle_currency for the specified group (excluding pending itemized expenses).
+// GetTotalSpendByCurrency returns total non-deleted expense settle_amount_minor
+// grouped by settle_currency for the specified group.
 func (s *Store) GetTotalSpendByCurrency(ctx context.Context, groupID string) (map[string]int64, error) {
 	rows, err := s.db.QueryContext(
 		ctx,
 		`SELECT settle_currency, COALESCE(SUM(settle_amount_minor), 0)
 		 FROM expenses
-		 WHERE group_id = ? AND deleted_at IS NULL AND allocation_status = 'finalized'
+		 WHERE group_id = ? AND deleted_at IS NULL
 		 GROUP BY settle_currency`,
 		strings.TrimSpace(groupID),
 	)

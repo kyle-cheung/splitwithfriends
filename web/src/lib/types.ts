@@ -1,10 +1,7 @@
 export type DefaultSplitType = 'equal' | 'exact' | 'percentage';
 export type SplitType = DefaultSplitType | 'itemized';
 export type SplitScope = 'all_group' | 'selected_members';
-export type AllocationStatus = 'pending' | 'finalized';
-export type ExtraChargeMode = 'proportional' | 'equal';
 export type MemberAccessScope = 'group' | 'expense_only';
-export type ResolveUnallocatedStrategy = 'none' | 'assign_to_member' | 'split_equally';
 export type MemberRole = 'owner' | 'member';
 export type SettlementMode = 'expense_split' | 'balance_total' | 'partial';
 export type FxSource = 'manual' | 'auto' | null;
@@ -80,15 +77,14 @@ export interface Expense {
   paid_by_member_id: string;
   split_type: SplitType;
   split_scope: SplitScope;
-  allocation_status?: AllocationStatus;
   subtotal_minor?: number;
   tax_minor?: number;
   tip_minor?: number;
   fee_minor?: number;
   discount_minor?: number;
-  extra_charge_mode?: ExtraChargeMode;
   item_count?: number;
-  unallocated_item_count?: number;
+  unclaimed_minor?: number;
+  has_share_token?: boolean;
   receipt_id?: string | null;
   expense_date: string;
   created_by: string;
@@ -477,7 +473,7 @@ export interface APIErrorEnvelope {
   };
 }
 
-/* Itemized Expenses, Receipt Scanning & Collaborative Claiming */
+/* Itemized Expenses, Receipt Scanning & Shared Links (v2) */
 
 export interface ReceiptDiscrepancy {
   code: string;
@@ -487,9 +483,15 @@ export interface ReceiptDiscrepancy {
   details?: Record<string, unknown>;
 }
 
+/**
+ * Receipt line item returned by POST /api/v1/receipts/scan.
+ * `internal/receipt` emits fixed-point `quantity_milli` (1000 = 1 unit); itemized
+ * expense items convert this to a discrete integer `quantity` (>= 1).
+ */
 export interface ValidatedReceiptItem {
   description: string;
-  quantity_milli: number;
+  quantity?: number;
+  quantity_milli?: number;
   unit_price_minor?: number | null;
   amount_minor: number;
 }
@@ -522,182 +524,144 @@ export interface ReceiptScanResponse {
   discrepancies: ReceiptDiscrepancy[];
 }
 
-export interface ItemAllocationResponse {
-  id: string;
+export interface ExpenseItemClaim {
   item_id: string;
-  quantity_milli: number;
-  amount_minor: number;
-  member_ids: string[];
-  member_names: string[];
+  unit_index: number;
+  member_id: string;
 }
 
-export interface ExpenseItemResponse {
+export interface ExpenseItem {
   id: string;
+  expense_id: string;
   position: number;
   description: string;
-  quantity_milli: number;
+  quantity: number;
   unit_price_minor?: number | null;
   amount_minor: number;
-  allocated_quantity_milli: number;
-  remaining_quantity_milli: number;
-  allocated_amount_minor: number;
-  unallocated_amount_minor: number;
-  allocations: ItemAllocationResponse[];
-}
-
-export interface ItemizedMemberShareResponse {
-  member_id: string;
-  member_name: string;
-  subtotal_minor: number;
-  tax_minor: number;
-  tip_minor: number;
-  fee_minor: number;
-  discount_minor: number;
-  total_minor: number;
-}
-
-export interface ItemizedProgressResponse {
-  total_items: number;
-  unallocated_items: number;
-  allocated_subtotal_minor: number;
-  unallocated_subtotal_minor: number;
-  unallocated_total_minor: number;
-  is_complete: boolean;
-}
-
-export interface ItemizedDetailResponse {
-  expense: Expense;
-  allocation_status: AllocationStatus;
-  extra_charge_mode: ExtraChargeMode;
-  subtotal_minor: number;
-  tax_minor: number;
-  tip_minor: number;
-  fee_minor: number;
-  discount_minor: number;
-  total_minor: number;
-  items: ExpenseItemResponse[];
-  member_shares: ItemizedMemberShareResponse[];
-  progress: ItemizedProgressResponse;
-  receipt_id?: string | null;
-  receipt_image_url?: string;
-  active_share_link_count: number;
-}
-
-export interface ExpenseShareLink {
-  id: string;
-  token: string;
-  share_url: string;
-  created_by: string;
-  expires_at?: string | null;
-  revoked_at?: string | null;
   created_at: string;
-  active: boolean;
+  updated_at: string;
+  claims?: ExpenseItemClaim[];
 }
 
-export interface ShareLinksListResponse {
-  expense_id: string;
-  share_links: ExpenseShareLink[];
+export interface ItemizedMemberBreakdown {
+  member_id: string;
+  item_subtotal_minor: number;
+  extras_minor: number;
+  total_minor: number;
+  settle_minor: number;
 }
 
-export interface ClaimShareLinkInfo {
-  id: string;
-  expires_at?: string | null;
-}
-
-export interface ClaimParticipant {
-  id: string;
-  display_name: string;
-  is_claimed: boolean;
-  is_payer: boolean;
-}
-
-export interface ClaimUnclaimedMember {
-  id: string;
-  display_name: string;
-}
-
-export interface ClaimPayerPayment {
-  payment_method: PaymentMethod;
-  payment_handle: string;
-}
-
-export interface ClaimExpenseSummary {
-  id: string;
-  title: string;
-  expense_date: string;
-  paid_currency: string;
-  settle_currency: string;
-  settle_amount_minor: number;
-  paid_by_member_id: string;
-  paid_by_name: string;
-  allocation_status: AllocationStatus;
-  extra_charge_mode: ExtraChargeMode;
-  subtotal_minor: number;
+export interface ItemizedSummary {
+  items_subtotal_minor: number;
+  unclaimed_minor: number;
+  unclaimed_with_extras_minor: number;
   tax_minor: number;
   tip_minor: number;
   fee_minor: number;
   discount_minor: number;
+  extras_net_minor: number;
+  total_minor: number;
+  settle_total_minor: number;
+  members: ItemizedMemberBreakdown[];
+  splits: ExpenseSplit[];
 }
 
-export interface ClaimViewResponse {
-  share_link: ClaimShareLinkInfo;
+export interface ItemizedExpenseDetail {
+  expense: Expense;
+  items: ExpenseItem[];
+  members: GroupMember[];
+  summary: ItemizedSummary;
+  has_receipt: boolean;
+  receipt_id?: string | null;
+  viewer_member_id?: string | null;
+  can_assign_others: boolean;
+}
+
+export interface SharedExpenseResponse extends ItemizedExpenseDetail {
+  group_id: string;
   group_name: string;
-  group_id?: string;
-  expense: ClaimExpenseSummary;
-  payer_payment?: ClaimPayerPayment | null;
-  receipt_image_url?: string;
-  items: ExpenseItemResponse[];
-  member_shares: ItemizedMemberShareResponse[];
-  progress: ItemizedProgressResponse;
-  participants: ClaimParticipant[];
-  unclaimed_members: ClaimUnclaimedMember[];
   authenticated: boolean;
-  current_member_id?: string;
-  is_full_group_member: boolean;
-  can_finalize: boolean;
+  is_group_member: boolean;
 }
 
-export interface ClaimIdentifyResponse {
-  member: GroupMember;
-  is_full_group_member: boolean;
+export interface ExpenseShareLinkResponse {
+  share_token: string;
+  share_path: string;
+  share_url?: string;
 }
 
 export interface CreateReceiptFirstResponse {
   group: Group;
-  created_group: boolean;
-  expense: Expense;
-  itemization: ItemizedDetailResponse;
-  share_link?: ExpenseShareLink | null;
+  members?: GroupMember[];
+  created_group?: boolean;
+  detail: ItemizedExpenseDetail;
+  share_token?: string;
+  share_path?: string;
+  share_url?: string;
 }
 
-/* Itemized & Claim Request Payloads */
+/* Itemized & Shared Expense Request Payloads (v2) */
 
-export interface ItemAllocationInput {
-  quantity_milli: number;
-  member_ids: string[];
-}
-
-export interface CreateItemPayload {
+export interface ExpenseItemInput {
   description: string;
-  quantity_milli: number;
+  quantity?: number;
   unit_price_minor?: number | null;
   amount_minor: number;
-  allocations?: ItemAllocationInput[];
+  unit_claimants?: Record<number, string[]>;
+  member_ids?: string[];
 }
 
-export interface UpdateItemPayload {
+export interface CreateItemizedExpenseInput {
+  title: string;
+  paid_currency?: string;
+  settle_currency?: string;
+  fx_rate_micros?: number | null;
+  fx_source?: FxSource;
+  paid_amount_minor?: number | null;
+  settle_amount_minor?: number | null;
+  paid_by_member_id: string;
+  expense_date?: string;
+  tax_minor?: number;
+  tip_minor?: number;
+  fee_minor?: number;
+  discount_minor?: number;
+  items: ExpenseItemInput[];
+  receipt_id?: string | null;
+}
+
+export interface UpdateItemizedExpenseInput {
+  title?: string;
+  expense_date?: string;
+  paid_by_member_id?: string;
+  tax_minor?: number;
+  tip_minor?: number;
+  fee_minor?: number;
+  discount_minor?: number;
+  items?: ExpenseItemInput[];
+  receipt_id?: string | null;
+}
+
+export interface UpdateExpenseItemInput {
   description?: string;
-  quantity_milli?: number;
+  quantity?: number;
   unit_price_minor?: number | null;
   clear_unit_price?: boolean;
   amount_minor?: number;
   position?: number;
 }
 
-export interface CreateReceiptFirstPayload {
+export interface SetItemClaimsInput {
+  unit_index?: number | null;
+  member_id?: string;
+  on?: boolean;
+  member_ids?: string[];
+}
+
+export interface CreateReceiptFirstExpenseInput {
   group_id?: string;
   group_name?: string;
   initial_members?: string[];
+  initial_member_names?: string[];
   title: string;
   expense_date?: string;
   currency?: string;
@@ -705,59 +669,15 @@ export interface CreateReceiptFirstPayload {
   settle_currency?: string;
   paid_by_member_id?: string;
   receipt_id?: string | null;
-  extra_charge_mode?: ExtraChargeMode;
   tax_minor?: number;
   tip_minor?: number;
   fee_minor?: number;
   discount_minor?: number;
-  items: CreateItemPayload[];
-  finalize?: boolean;
-  create_share_link?: boolean;
-  share_link_expires_in_hours?: number | null;
+  items: ExpenseItemInput[];
+  create_share_token?: boolean;
 }
 
-export interface UpdateItemizationPayload {
-  tax_minor?: number;
-  tip_minor?: number;
-  fee_minor?: number;
-  discount_minor?: number;
-  extra_charge_mode?: ExtraChargeMode;
-  items?: CreateItemPayload[];
-  receipt_id?: string | null;
-}
-
-export interface CreateAllocationPayload {
-  quantity_milli: number;
-  member_ids: string[];
-}
-
-export interface UpdateAllocationPayload {
-  quantity_milli?: number;
-  member_ids?: string[];
-}
-
-export interface FinalizeItemizedPayload {
-  resolve_unallocated?: ResolveUnallocatedStrategy;
-  fallback_member_id?: string;
-  fallback_member_ids?: string[];
-}
-
-export interface ClaimIdentifyPayload {
-  claim_member_id?: string;
+export interface JoinSharedExpenseInput {
+  member_id?: string;
   display_name?: string;
-  payment_method?: PaymentMethod;
-  payment_handle?: string;
-}
-
-export interface ClaimAllocationPayload {
-  action?: 'toggle_self' | '';
-  item_id: string;
-  quantity_milli?: number;
-  member_ids?: string[];
-}
-
-export interface ClaimUpdateAllocationPayload {
-  action?: 'join' | 'leave' | '';
-  quantity_milli?: number;
-  member_ids?: string[];
 }

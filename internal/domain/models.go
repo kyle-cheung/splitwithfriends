@@ -32,43 +32,6 @@ func (s SplitType) IsValidGroupDefault() bool {
 	}
 }
 
-// AllocationStatus tracks whether an itemized expense's line items are still being claimed
-// ("pending") or have been compiled into canonical expense_splits ("finalized").
-type AllocationStatus string
-
-const (
-	AllocationStatusPending   AllocationStatus = "pending"
-	AllocationStatusFinalized AllocationStatus = "finalized"
-)
-
-// IsValid reports whether s is a supported AllocationStatus.
-func (s AllocationStatus) IsValid() bool {
-	switch s {
-	case AllocationStatusPending, AllocationStatusFinalized:
-		return true
-	default:
-		return false
-	}
-}
-
-// ExtraChargeMode controls how tax, tip, fees, and discounts are distributed on itemized expenses.
-type ExtraChargeMode string
-
-const (
-	ExtraChargeModeProportional ExtraChargeMode = "proportional"
-	ExtraChargeModeEqual        ExtraChargeMode = "equal"
-)
-
-// IsValid reports whether m is a supported ExtraChargeMode.
-func (m ExtraChargeMode) IsValid() bool {
-	switch m {
-	case ExtraChargeModeProportional, ExtraChargeModeEqual:
-		return true
-	default:
-		return false
-	}
-}
-
 // MemberAccessScope isolates expense-only share-link claimers from full group access.
 type MemberAccessScope string
 
@@ -86,9 +49,6 @@ func (s MemberAccessScope) IsValid() bool {
 		return false
 	}
 }
-
-// QuantityScale represents 1 whole unit in integer milli-units (e.g., 1 = 1000, 4 pitchers = 4000, 0.5 = 500).
-const QuantityScale int64 = 1000
 
 // SplitScope determines whether an expense applies to all group members or a selected subset.
 type SplitScope string
@@ -227,39 +187,33 @@ type GroupMember struct {
 
 // Expense represents a single group expense entry.
 type Expense struct {
-	ID                   string           `json:"id"`
-	GroupID              string           `json:"group_id"`
-	Title                string           `json:"title"`
-	PaidCurrency         string           `json:"paid_currency"`
-	PaidAmountMinor      int64            `json:"paid_amount_minor"`
-	SettleCurrency       string           `json:"settle_currency"`
-	SettleAmountMinor    int64            `json:"settle_amount_minor"`
-	FXRateMicros         *int64           `json:"fx_rate_micros,omitempty"`
-	FXSource             *FXSource        `json:"fx_source,omitempty"`
-	PaidByMemberID       string           `json:"paid_by_member_id"`
-	SplitType            SplitType        `json:"split_type"`
-	SplitScope           SplitScope       `json:"split_scope"`
-	AllocationStatus     AllocationStatus `json:"allocation_status"`
-	SubtotalMinor        int64            `json:"subtotal_minor,omitempty"`
-	TaxMinor             int64            `json:"tax_minor,omitempty"`
-	TipMinor             int64            `json:"tip_minor,omitempty"`
-	FeeMinor             int64            `json:"fee_minor,omitempty"`
-	DiscountMinor        int64            `json:"discount_minor,omitempty"`
-	ExtraChargeMode      ExtraChargeMode  `json:"extra_charge_mode,omitempty"`
-	ItemCount            int              `json:"item_count,omitempty"`
-	UnallocatedItemCount int              `json:"unallocated_item_count,omitempty"`
-	ReceiptID            *string          `json:"receipt_id,omitempty"`
-	ExpenseDate          string           `json:"expense_date"`
-	CreatedBy            string           `json:"created_by"`
-	CreatedAt            time.Time        `json:"created_at"`
-	UpdatedAt            time.Time        `json:"updated_at"`
-	DeletedAt            *time.Time       `json:"deleted_at,omitempty"`
-	Splits               []ExpenseSplit   `json:"splits,omitempty"`
-}
-
-// IsPending reports whether e is an itemized expense awaiting allocation finalization.
-func (e Expense) IsPending() bool {
-	return e.SplitType == SplitTypeItemized && e.AllocationStatus == AllocationStatusPending
+	ID                string         `json:"id"`
+	GroupID           string         `json:"group_id"`
+	Title             string         `json:"title"`
+	PaidCurrency      string         `json:"paid_currency"`
+	PaidAmountMinor   int64          `json:"paid_amount_minor"`
+	SettleCurrency    string         `json:"settle_currency"`
+	SettleAmountMinor int64          `json:"settle_amount_minor"`
+	FXRateMicros      *int64         `json:"fx_rate_micros,omitempty"`
+	FXSource          *FXSource      `json:"fx_source,omitempty"`
+	PaidByMemberID    string         `json:"paid_by_member_id"`
+	SplitType         SplitType      `json:"split_type"`
+	SplitScope        SplitScope     `json:"split_scope"`
+	SubtotalMinor     int64          `json:"subtotal_minor,omitempty"`
+	TaxMinor          int64          `json:"tax_minor,omitempty"`
+	TipMinor          int64          `json:"tip_minor,omitempty"`
+	FeeMinor          int64          `json:"fee_minor,omitempty"`
+	DiscountMinor     int64          `json:"discount_minor,omitempty"`
+	ItemCount         int            `json:"item_count,omitempty"`
+	UnclaimedMinor    int64          `json:"unclaimed_minor,omitempty"`
+	HasShareToken     bool           `json:"has_share_token,omitempty"`
+	ReceiptID         *string        `json:"receipt_id,omitempty"`
+	ExpenseDate       string         `json:"expense_date"`
+	CreatedBy         string         `json:"created_by"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	DeletedAt         *time.Time     `json:"deleted_at,omitempty"`
+	Splits            []ExpenseSplit `json:"splits,omitempty"`
 }
 
 // ExpenseSplit represents one member's share of an expense and how much has been settled.
@@ -299,28 +253,23 @@ type SettlementSplit struct {
 
 // ExpenseItem represents a single line item on an itemized expense.
 type ExpenseItem struct {
-	ID             string                  `json:"id"`
-	ExpenseID      string                  `json:"expense_id"`
-	Position       int                     `json:"position"`
-	Description    string                  `json:"description"`
-	QuantityMilli  int64                   `json:"quantity_milli"`
-	UnitPriceMinor *int64                  `json:"unit_price_minor,omitempty"`
-	AmountMinor    int64                   `json:"amount_minor"`
-	CreatedAt      time.Time               `json:"created_at"`
-	UpdatedAt      time.Time               `json:"updated_at"`
-	Allocations    []ExpenseItemAllocation `json:"allocations,omitempty"`
+	ID             string             `json:"id"`
+	ExpenseID      string             `json:"expense_id"`
+	Position       int                `json:"position"`
+	Description    string             `json:"description"`
+	Quantity       int                `json:"quantity"`
+	UnitPriceMinor *int64             `json:"unit_price_minor,omitempty"`
+	AmountMinor    int64              `json:"amount_minor"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
+	Claims         []ExpenseItemClaim `json:"claims,omitempty"`
 }
 
-// ExpenseItemAllocation assigns a quantity slice of an ExpenseItem to one or more group members.
-type ExpenseItemAllocation struct {
-	ID            string    `json:"id"`
-	ExpenseID     string    `json:"expense_id"`
-	ItemID        string    `json:"item_id"`
-	QuantityMilli int64     `json:"quantity_milli"`
-	MemberIDs     []string  `json:"member_ids"`
-	CreatedBy     *string   `json:"created_by,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+// ExpenseItemClaim assigns one discrete unit (1..Quantity) of an ExpenseItem to a member.
+type ExpenseItemClaim struct {
+	ItemID    string `json:"item_id"`
+	UnitIndex int    `json:"unit_index"`
+	MemberID  string `json:"member_id"`
 }
 
 // ExpenseReceipt stores a receipt image blob and optional AI extraction JSON.
@@ -336,54 +285,9 @@ type ExpenseReceipt struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-// ExpenseShareLink represents a scoped shareable claim link for a single itemized expense.
-type ExpenseShareLink struct {
-	ID        string     `json:"id"`
-	ExpenseID string     `json:"expense_id"`
-	Token     string     `json:"-"`
-	CreatedBy string     `json:"created_by"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-}
-
-// ItemizedMemberShare summarizes one member's itemized subtotal, extra charges, and net total.
-type ItemizedMemberShare struct {
-	MemberID      string `json:"member_id"`
-	SubtotalMinor int64  `json:"subtotal_minor"`
-	TaxMinor      int64  `json:"tax_minor"`
-	TipMinor      int64  `json:"tip_minor"`
-	FeeMinor      int64  `json:"fee_minor"`
-	DiscountMinor int64  `json:"discount_minor"`
-	TotalMinor    int64  `json:"total_minor"`
-}
-
-// ItemAllocationSummary reports allocated vs remaining quantities and minor-unit amounts for one item.
-type ItemAllocationSummary struct {
-	ItemID                 string           `json:"item_id"`
-	QuantityMilli          int64            `json:"quantity_milli"`
-	AllocatedQuantityMilli int64            `json:"allocated_quantity_milli"`
-	RemainingQuantityMilli int64            `json:"remaining_quantity_milli"`
-	AllocatedAmountMinor   int64            `json:"allocated_amount_minor"`
-	UnallocatedAmountMinor int64            `json:"unallocated_amount_minor"`
-	AllocationAmounts      map[string]int64 `json:"allocation_amounts"`
-}
-
-// ItemizedCalculation holds the deterministic breakdown of an itemized expense.
-type ItemizedCalculation struct {
-	ItemsSubtotalMinor       int64                            `json:"items_subtotal_minor"`
-	AllocatedSubtotalMinor   int64                            `json:"allocated_subtotal_minor"`
-	UnallocatedSubtotalMinor int64                            `json:"unallocated_subtotal_minor"`
-	TaxMinor                 int64                            `json:"tax_minor"`
-	TipMinor                 int64                            `json:"tip_minor"`
-	FeeMinor                 int64                            `json:"fee_minor"`
-	DiscountMinor            int64                            `json:"discount_minor"`
-	TotalMinor               int64                            `json:"total_minor"`
-	UnallocatedTotalMinor    int64                            `json:"unallocated_total_minor"`
-	TotalItems               int                              `json:"total_items"`
-	UnallocatedItems         int                              `json:"unallocated_items"`
-	IsComplete               bool                             `json:"is_complete"`
-	ItemSummaries            map[string]ItemAllocationSummary `json:"item_summaries"`
-	MemberShares             []ItemizedMemberShare            `json:"member_shares"`
-	Splits                   []ExpenseSplit                   `json:"splits,omitempty"`
+// ExpenseShareGrant records expense-scoped access granted to a member via an expense share token.
+type ExpenseShareGrant struct {
+	ExpenseID string    `json:"expense_id"`
+	MemberID  string    `json:"member_id"`
+	GrantedAt time.Time `json:"granted_at"`
 }

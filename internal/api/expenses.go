@@ -64,9 +64,7 @@ type createExpenseRequest struct {
 	TipMinor          int64                      `json:"tip_minor"`
 	FeeMinor          int64                      `json:"fee_minor"`
 	DiscountMinor     int64                      `json:"discount_minor"`
-	ExtraChargeMode   string                     `json:"extra_charge_mode"`
 	ReceiptID         *string                    `json:"receipt_id"`
-	Finalize          bool                       `json:"finalize"`
 }
 
 type updateExpenseRequest struct {
@@ -108,33 +106,32 @@ type expenseSplitResponse struct {
 }
 
 type expenseResponse struct {
-	ID                   string                  `json:"id"`
-	GroupID              string                  `json:"group_id"`
-	Title                string                  `json:"title"`
-	PaidCurrency         string                  `json:"paid_currency"`
-	PaidAmountMinor      int64                   `json:"paid_amount_minor"`
-	SettleCurrency       string                  `json:"settle_currency"`
-	SettleAmountMinor    int64                   `json:"settle_amount_minor"`
-	FXRateMicros         *int64                  `json:"fx_rate_micros,omitempty"`
-	FXSource             *domain.FXSource        `json:"fx_source,omitempty"`
-	PaidByMemberID       string                  `json:"paid_by_member_id"`
-	SplitType            domain.SplitType        `json:"split_type"`
-	SplitScope           domain.SplitScope       `json:"split_scope"`
-	AllocationStatus     domain.AllocationStatus `json:"allocation_status"`
-	SubtotalMinor        int64                   `json:"subtotal_minor,omitempty"`
-	TaxMinor             int64                   `json:"tax_minor,omitempty"`
-	TipMinor             int64                   `json:"tip_minor,omitempty"`
-	FeeMinor             int64                   `json:"fee_minor,omitempty"`
-	DiscountMinor        int64                   `json:"discount_minor,omitempty"`
-	ExtraChargeMode      domain.ExtraChargeMode  `json:"extra_charge_mode,omitempty"`
-	ItemCount            int                     `json:"item_count,omitempty"`
-	UnallocatedItemCount int                     `json:"unallocated_item_count,omitempty"`
-	ReceiptID            *string                 `json:"receipt_id,omitempty"`
-	ExpenseDate          string                  `json:"expense_date"`
-	CreatedBy            string                  `json:"created_by"`
-	CreatedAt            time.Time               `json:"created_at"`
-	UpdatedAt            time.Time               `json:"updated_at"`
-	Splits               []expenseSplitResponse  `json:"splits"`
+	ID                string                 `json:"id"`
+	GroupID           string                 `json:"group_id"`
+	Title             string                 `json:"title"`
+	PaidCurrency      string                 `json:"paid_currency"`
+	PaidAmountMinor   int64                  `json:"paid_amount_minor"`
+	SettleCurrency    string                 `json:"settle_currency"`
+	SettleAmountMinor int64                  `json:"settle_amount_minor"`
+	FXRateMicros      *int64                 `json:"fx_rate_micros,omitempty"`
+	FXSource          *domain.FXSource       `json:"fx_source,omitempty"`
+	PaidByMemberID    string                 `json:"paid_by_member_id"`
+	SplitType         domain.SplitType       `json:"split_type"`
+	SplitScope        domain.SplitScope      `json:"split_scope"`
+	SubtotalMinor     int64                  `json:"subtotal_minor,omitempty"`
+	TaxMinor          int64                  `json:"tax_minor,omitempty"`
+	TipMinor          int64                  `json:"tip_minor,omitempty"`
+	FeeMinor          int64                  `json:"fee_minor,omitempty"`
+	DiscountMinor     int64                  `json:"discount_minor,omitempty"`
+	ItemCount         int                    `json:"item_count,omitempty"`
+	UnclaimedMinor    int64                  `json:"unclaimed_minor,omitempty"`
+	HasShareToken     bool                   `json:"has_share_token,omitempty"`
+	ReceiptID         *string                `json:"receipt_id,omitempty"`
+	ExpenseDate       string                 `json:"expense_date"`
+	CreatedBy         string                 `json:"created_by"`
+	CreatedAt         time.Time              `json:"created_at"`
+	UpdatedAt         time.Time              `json:"updated_at"`
+	Splits            []expenseSplitResponse `json:"splits"`
 }
 
 // ListExpenses handles GET /api/v1/groups/{id}/expenses.
@@ -155,8 +152,8 @@ func (h *ExpenseHandlers) ListExpenses(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = strings.ToLower(strings.TrimSpace(q.Get("settled")))
 	}
-	if status != "" && status != "all" && status != "settled" && status != "unsettled" && status != "pending" {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "status must be one of all, settled, unsettled, pending", map[string]any{"field": "status"})
+	if status != "" && status != "all" && status != "settled" && status != "unsettled" {
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "status must be one of all, settled, unsettled", map[string]any{"field": "status"})
 		return
 	}
 
@@ -337,11 +334,6 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if splitType == domain.SplitTypeItemized {
-		extraMode, err := parseExtraChargeMode(req.ExtraChargeMode)
-		if err != nil {
-			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "extra_charge_mode"})
-			return
-		}
 		var paidAmtPtr *int64
 		if req.PaidAmountMinor < 0 || req.PaidAmountMinor > domain.MaxAmountMinor {
 			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "paid_amount_minor must be within supported limits", map[string]any{"field": "paid_amount_minor", "max_amount_minor": domain.MaxAmountMinor})
@@ -351,26 +343,29 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 			v := req.PaidAmountMinor
 			paidAmtPtr = &v
 		}
+		settleAmtPtr, ok := resolveItemizedSettleAmountMinor(w, req.SettleAmountMinor, paidCurrency, settleCurrency, req.FXRateMicros, req.Items, req.TaxMinor, req.TipMinor, req.FeeMinor, req.DiscountMinor)
+		if !ok {
+			return
+		}
 
 		detail, err := h.store.CreateItemizedExpense(r.Context(), store.CreateItemizedExpenseInput{
-			GroupID:         groupID,
-			Title:           title,
-			PaidCurrency:    paidCurrency,
-			SettleCurrency:  settleCurrency,
-			FXRateMicros:    req.FXRateMicros,
-			FXSource:        fxSource,
-			PaidAmountMinor: paidAmtPtr,
-			PaidByMemberID:  paidByMemberID,
-			ExpenseDate:     expenseDate,
-			CreatedBy:       p.User.ID,
-			TaxMinor:        req.TaxMinor,
-			TipMinor:        req.TipMinor,
-			FeeMinor:        req.FeeMinor,
-			DiscountMinor:   req.DiscountMinor,
-			ExtraChargeMode: extraMode,
-			Items:           toStoreExpenseItemInputs(req.Items),
-			ReceiptID:       req.ReceiptID,
-			Finalize:        req.Finalize,
+			GroupID:           groupID,
+			Title:             title,
+			PaidCurrency:      paidCurrency,
+			SettleCurrency:    settleCurrency,
+			FXRateMicros:      req.FXRateMicros,
+			FXSource:          fxSource,
+			PaidAmountMinor:   paidAmtPtr,
+			SettleAmountMinor: settleAmtPtr,
+			PaidByMemberID:    paidByMemberID,
+			ExpenseDate:       expenseDate,
+			CreatedBy:         p.User.ID,
+			TaxMinor:          req.TaxMinor,
+			TipMinor:          req.TipMinor,
+			FeeMinor:          req.FeeMinor,
+			DiscountMinor:     req.DiscountMinor,
+			Items:             toStoreExpenseItemInputs(req.Items),
+			ReceiptID:         req.ReceiptID,
 		})
 		if err != nil {
 			writeItemizedStoreError(w, err)
@@ -549,7 +544,7 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 					return nil, &apiPatchValidationError{
 						status:  http.StatusBadRequest,
 						code:    "VALIDATION_ERROR",
-						message: "Cannot directly patch splits on an itemized expense; use /api/v1/expenses/{id}/itemization endpoints",
+						message: "Cannot directly patch splits on an itemized expense; use /api/v1/expenses/{id}/itemized endpoints",
 						details: map[string]any{"field": "splits"},
 					}
 				}
@@ -1200,10 +1195,6 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 			MemberName:      memberNames[sp.MemberID],
 		}
 	}
-	allocStatus := exp.AllocationStatus
-	if allocStatus == "" {
-		allocStatus = domain.AllocationStatusFinalized
-	}
 	resp := expenseResponse{
 		ID:                exp.ID,
 		GroupID:           exp.GroupID,
@@ -1217,7 +1208,6 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 		PaidByMemberID:    exp.PaidByMemberID,
 		SplitType:         exp.SplitType,
 		SplitScope:        exp.SplitScope,
-		AllocationStatus:  allocStatus,
 		ExpenseDate:       exp.ExpenseDate,
 		CreatedBy:         exp.CreatedBy,
 		CreatedAt:         exp.CreatedAt,
@@ -1230,9 +1220,9 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 		resp.TipMinor = exp.TipMinor
 		resp.FeeMinor = exp.FeeMinor
 		resp.DiscountMinor = exp.DiscountMinor
-		resp.ExtraChargeMode = exp.ExtraChargeMode
 		resp.ItemCount = exp.ItemCount
-		resp.UnallocatedItemCount = exp.UnallocatedItemCount
+		resp.UnclaimedMinor = exp.UnclaimedMinor
+		resp.HasShareToken = exp.HasShareToken
 		resp.ReceiptID = exp.ReceiptID
 	}
 	return resp

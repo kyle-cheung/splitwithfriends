@@ -4,7 +4,6 @@
   import AuthView from './lib/components/AuthView.svelte';
   import BalancesPanel from './lib/components/BalancesPanel.svelte';
   import BulkActionBar from './lib/components/BulkActionBar.svelte';
-  import ClaimView from './lib/components/ClaimView.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import CreateGroupModal from './lib/components/CreateGroupModal.svelte';
   import ExpenseInspector from './lib/components/ExpenseInspector.svelte';
@@ -19,6 +18,7 @@
   } from './lib/components/ScanReceiptModal.svelte';
   import SettleModal, { type SettleContext } from './lib/components/SettleModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
+  import SharedExpenseView from './lib/components/SharedExpenseView.svelte';
   import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import ToastHost from './lib/components/ToastHost.svelte';
@@ -32,6 +32,7 @@
     Settlement,
     SuggestedTransfer,
     UpdateExpensePayload,
+    User,
   } from './lib/types';
 
   // Client-side route state
@@ -49,8 +50,8 @@
     }
   });
 
-  let claimToken = $derived.by<string | null>(() => {
-    const match = pathname.match(/^\/claim\/([^/?#]+)\/?$/);
+  let sharedToken = $derived.by<string | null>(() => {
+    const match = pathname.match(/^\/(?:e|claim)\/([^/?#]+)\/?$/);
     if (!match) return null;
     try {
       return decodeURIComponent(match[1]);
@@ -389,7 +390,17 @@
     }
   }
 
-  async function handleOpenClaimInGroup(
+  async function handleSharedAuthenticated(user: User): Promise<void> {
+    appState.user = user;
+    appState.authChecked = true;
+    try {
+      await appState.loadGroups();
+    } catch {
+      // User may only have expense_only access; ignore if groups list fails.
+    }
+  }
+
+  async function handleEnterGroupExpense(
     groupId: string,
     expenseId: string,
   ): Promise<void> {
@@ -405,6 +416,7 @@
       await appState.refreshActiveGroup();
     }
     appState.inspectExpense(expenseId);
+    appState.setFocusedExpenseById(expenseId);
     if (isMobileViewport()) {
       mobileRightPanelOpen = true;
     }
@@ -499,7 +511,7 @@
 
   function canRunBackgroundSync(): boolean {
     if (!appState.authChecked || !appState.user || !appState.activeGroupId) return false;
-    if (joinToken !== null || claimToken !== null) return false;
+    if (joinToken !== null || sharedToken !== null) return false;
     if (
       appState.loadingGroup ||
       creatingExpense ||
@@ -726,11 +738,16 @@
     }
   }
 
-  function handleQuickSettleSplit(expense: Expense, memberId: string): void {
+  function handleQuickSettleSplit(
+    expense: Expense,
+    memberId: string,
+    amountMinorOverride?: number,
+  ): void {
     if (memberId === expense.paid_by_member_id) return;
     const sp = expense.splits.find((s) => s.member_id === memberId);
-    if (!sp) return;
-    const remaining = Math.max(0, sp.share_minor - sp.settled_minor);
+    const remaining = sp
+      ? Math.max(0, sp.share_minor - sp.settled_minor)
+      : Math.max(0, amountMinorOverride ?? 0);
     if (remaining <= 0) {
       toast.info('This share is already settled');
       return;
@@ -818,10 +835,6 @@
 
   function settleExpenseShortcut(target: Expense): void {
     if (!activeGroup) return;
-    if (target.split_type === 'itemized' && target.allocation_status === 'pending') {
-      toast.info('Finalize this itemized expense before settling');
-      return;
-    }
 
     // Prefer current user's own unsettled share; otherwise first unsettled debtor split
     if (currentMemberId && target.paid_by_member_id !== currentMemberId) {
@@ -899,13 +912,13 @@
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .gh-popover, .esp-popover, .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
+        '.ps-menu, .sp-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
 
   $effect(() => {
-    if (!appState.authChecked || !appState.user || joinToken !== null || claimToken !== null) return;
+    if (!appState.authChecked || !appState.user || joinToken !== null || sharedToken !== null) return;
 
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
@@ -1337,11 +1350,13 @@
     onJoined={(gid) => void handleJoinComplete(gid)}
     onNavigateHome={handleNavigateHome}
   />
-{:else if claimToken !== null}
-  <ClaimView
-    token={claimToken}
-    onNavigateHome={handleNavigateHome}
-    onOpenInGroup={(gid, eid) => void handleOpenClaimInGroup(gid, eid)}
+{:else if sharedToken !== null}
+  <SharedExpenseView
+    token={sharedToken}
+    currentUser={appState.user}
+    onAuthenticated={handleSharedAuthenticated}
+    onEnterGroupExpense={(gid: string, eid: string) => void handleEnterGroupExpense(gid, eid)}
+    onGoHome={handleNavigateHome}
   />
 {:else if !appState.user}
   <AuthView />
@@ -1562,7 +1577,7 @@
               onDeleteExpense={handleDeleteExpense}
               onSettleSplit={handleQuickSettleSplit}
               onVoidSettlement={handleVoidSettlement}
-              onRefreshGroup={() => appState.refreshActiveGroup()}
+              onRefreshGroup={() => appState.refreshActiveGroup({ silent: true })}
             />
           {:else}
             <BalancesPanel

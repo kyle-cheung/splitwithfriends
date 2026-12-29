@@ -77,7 +77,7 @@
       if (e.key === 'Escape' && closeOnEscape) {
         if (
           e.defaultPrevented ||
-          document.querySelector('.ps-menu, .sp-popover, .esp-popover, .im-backfill-tooltip')
+          document.querySelector('.ps-menu, .sp-popover, .im-backfill-tooltip')
         ) {
           return;
         }

@@ -384,20 +384,20 @@ func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, to
 	}
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT OR IGNORE INTO expense_item_allocation_members (allocation_id, member_id)
-		 SELECT allocation_id, ? FROM expense_item_allocation_members WHERE member_id = ?`,
+		`INSERT OR IGNORE INTO expense_item_claims (item_id, unit_index, member_id)
+		 SELECT item_id, unit_index, ? FROM expense_item_claims WHERE member_id = ?`,
 		toMemberID,
 		fromMemberID,
 	); err != nil {
-		return false, fmt.Errorf("reassign allocation members during seat merge: %w", err)
+		return false, fmt.Errorf("reassign item claims during seat merge: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_item_allocation_members WHERE member_id = ?`, fromMemberID); err != nil {
-		return false, fmt.Errorf("cleanup old allocation members during seat merge: %w", err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_item_claims WHERE member_id = ?`, fromMemberID); err != nil {
+		return false, fmt.Errorf("cleanup old item claims during seat merge: %w", err)
 	}
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT OR IGNORE INTO expense_share_grants (expense_id, member_id, share_link_id, granted_at)
-		 SELECT expense_id, ?, share_link_id, granted_at FROM expense_share_grants WHERE member_id = ?`,
+		`INSERT OR IGNORE INTO expense_share_grants (expense_id, member_id, granted_at)
+		 SELECT expense_id, ?, granted_at FROM expense_share_grants WHERE member_id = ?`,
 		toMemberID,
 		fromMemberID,
 	); err != nil {
@@ -413,7 +413,11 @@ func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, to
 }
 
 func getMemberByIDTx(ctx context.Context, tx *sql.Tx, groupID, memberID string) (*domain.GroupMember, error) {
-	row := tx.QueryRowContext(
+	return getMemberByIDWithExec(ctx, tx, groupID, memberID)
+}
+
+func getMemberByIDWithExec(ctx context.Context, exec queryExecutor, groupID, memberID string) (*domain.GroupMember, error) {
+	row := exec.QueryRowContext(
 		ctx,
 		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),

@@ -8,45 +8,38 @@ import type {
   BalanceSearchResponse,
   BulkDeleteExpensesPayload,
   BulkUpdateExpensesPayload,
-  ClaimAllocationPayload,
-  ClaimIdentifyPayload,
-  ClaimIdentifyResponse,
-  ClaimUpdateAllocationPayload,
-  ClaimViewResponse,
   CreateAPITokenPayload,
   CreateAPITokenResponse,
-  CreateAllocationPayload,
   CreateExpensePayload,
   CreateGroupPayload,
-  CreateItemPayload,
-  CreateReceiptFirstPayload,
+  CreateItemizedExpenseInput,
+  CreateReceiptFirstExpenseInput,
   CreateReceiptFirstResponse,
   CreateSettlementPayload,
   Expense,
-  ExpenseItemResponse,
-  ExpenseShareLink,
-  FinalizeItemizedPayload,
+  ExpenseItemInput,
+  ExpenseShareLinkResponse,
   Group,
   GroupBalancesResponse,
   GroupDigestResponse,
   GroupMember,
   InvitePreviewResponse,
   InviteResponse,
-  ItemAllocationResponse,
-  ItemizedDetailResponse,
+  ItemizedExpenseDetail,
   JoinGroupPayload,
   JoinGroupResponse,
+  JoinSharedExpenseInput,
   ListExpensesParams,
   LoginPayload,
   ReceiptScanResponse,
   RegisterPayload,
+  SetItemClaimsInput,
   Settlement,
-  ShareLinksListResponse,
-  UpdateAllocationPayload,
+  SharedExpenseResponse,
+  UpdateExpenseItemInput,
   UpdateExpensePayload,
   UpdateGroupPayload,
-  UpdateItemPayload,
-  UpdateItemizationPayload,
+  UpdateItemizedExpenseInput,
   UpdateMemberPayload,
   UpdateProfilePayload,
 } from '../types';
@@ -481,46 +474,63 @@ export const api = {
         signal: opts?.signal,
       });
     },
+    getImageUrl(receiptId: string): string {
+      return `${API_BASE}/receipts/${encodeURIComponent(receiptId)}/image`;
+    },
     createExpense(
-      payload: CreateReceiptFirstPayload,
+      input: CreateReceiptFirstExpenseInput,
       idempotencyKey?: string,
     ): Promise<CreateReceiptFirstResponse> {
       return request<CreateReceiptFirstResponse>('/receipts/create-expense', {
         method: 'POST',
-        body: payload,
+        body: input,
         idempotencyKey,
       });
     },
   },
 
   itemized: {
-    get(expenseId: string): Promise<ItemizedDetailResponse> {
-      return request<ItemizedDetailResponse>(
-        `/expenses/${encodeURIComponent(expenseId)}/itemization`,
+    create(
+      groupId: string,
+      input: CreateItemizedExpenseInput,
+      idempotencyKey?: string,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/groups/${encodeURIComponent(groupId)}/expenses/itemized`,
+        {
+          method: 'POST',
+          body: input,
+          idempotencyKey,
+        },
+      );
+    },
+    get(expenseId: string): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/itemized`,
       );
     },
     update(
       expenseId: string,
-      payload: UpdateItemizationPayload,
-    ): Promise<ItemizedDetailResponse> {
-      return request<ItemizedDetailResponse>(
-        `/expenses/${encodeURIComponent(expenseId)}/itemization`,
+      input: UpdateItemizedExpenseInput,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/itemized`,
         {
-          method: 'PUT',
-          body: payload,
+          method: 'PATCH',
+          body: input,
         },
       );
     },
     addItem(
       expenseId: string,
-      payload: CreateItemPayload,
+      input: ExpenseItemInput,
       idempotencyKey?: string,
-    ): Promise<{ item: ExpenseItemResponse; itemization: ItemizedDetailResponse }> {
-      return request<{ item: ExpenseItemResponse; itemization: ItemizedDetailResponse }>(
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
         `/expenses/${encodeURIComponent(expenseId)}/items`,
         {
           method: 'POST',
-          body: payload,
+          body: input,
           idempotencyKey,
         },
       );
@@ -528,193 +538,160 @@ export const api = {
     updateItem(
       expenseId: string,
       itemId: string,
-      payload: UpdateItemPayload,
-    ): Promise<{ item: ExpenseItemResponse; itemization: ItemizedDetailResponse }> {
-      return request<{ item: ExpenseItemResponse; itemization: ItemizedDetailResponse }>(
+      input: UpdateExpenseItemInput,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
         `/expenses/${encodeURIComponent(expenseId)}/items/${encodeURIComponent(itemId)}`,
         {
           method: 'PATCH',
-          body: payload,
+          body: input,
         },
       );
     },
-    deleteItem(expenseId: string, itemId: string): Promise<ItemizedDetailResponse> {
-      return request<ItemizedDetailResponse>(
+    deleteItem(expenseId: string, itemId: string): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
         `/expenses/${encodeURIComponent(expenseId)}/items/${encodeURIComponent(itemId)}`,
         {
           method: 'DELETE',
         },
       );
     },
-    addAllocation(
+    setClaims(
       expenseId: string,
       itemId: string,
-      payload: CreateAllocationPayload,
-    ): Promise<{
-      allocation: ItemAllocationResponse | null;
-      itemization: ItemizedDetailResponse;
-    }> {
-      return request<{
-        allocation: ItemAllocationResponse | null;
-        itemization: ItemizedDetailResponse;
-      }>(
-        `/expenses/${encodeURIComponent(expenseId)}/items/${encodeURIComponent(itemId)}/allocations`,
+      input: SetItemClaimsInput,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/items/${encodeURIComponent(itemId)}/claims`,
+        {
+          method: 'PUT',
+          body: input,
+        },
+      );
+    },
+    getOrCreateShareLink(
+      expenseId: string,
+      opts?: { reset?: boolean },
+    ): Promise<ExpenseShareLinkResponse> {
+      const reset = Boolean(opts?.reset);
+      return request<ExpenseShareLinkResponse>(
+        `/expenses/${encodeURIComponent(expenseId)}/share-link`,
         {
           method: 'POST',
-          body: payload,
-        },
-      );
-    },
-    updateAllocation(
-      expenseId: string,
-      allocationId: string,
-      payload: UpdateAllocationPayload,
-    ): Promise<{
-      allocation: ItemAllocationResponse | null;
-      itemization: ItemizedDetailResponse;
-    }> {
-      return request<{
-        allocation: ItemAllocationResponse | null;
-        itemization: ItemizedDetailResponse;
-      }>(
-        `/expenses/${encodeURIComponent(expenseId)}/allocations/${encodeURIComponent(allocationId)}`,
-        {
-          method: 'PATCH',
-          body: payload,
-        },
-      );
-    },
-    deleteAllocation(
-      expenseId: string,
-      allocationId: string,
-    ): Promise<ItemizedDetailResponse> {
-      return request<ItemizedDetailResponse>(
-        `/expenses/${encodeURIComponent(expenseId)}/allocations/${encodeURIComponent(allocationId)}`,
-        {
-          method: 'DELETE',
-        },
-      );
-    },
-    finalize(
-      expenseId: string,
-      payload?: FinalizeItemizedPayload,
-      idempotencyKey?: string,
-    ): Promise<ItemizedDetailResponse> {
-      return request<ItemizedDetailResponse>(
-        `/expenses/${encodeURIComponent(expenseId)}/finalize`,
-        {
-          method: 'POST',
-          body: payload ?? {},
-          idempotencyKey,
-        },
-      );
-    },
-    unfinalize(expenseId: string): Promise<ItemizedDetailResponse> {
-      return request<ItemizedDetailResponse>(
-        `/expenses/${encodeURIComponent(expenseId)}/unfinalize`,
-        {
-          method: 'POST',
+          query: reset ? { reset: '1' } : undefined,
+          body: reset ? { reset: true } : {},
         },
       );
     },
   },
 
-  shareLinks: {
-    list(expenseId: string): Promise<ShareLinksListResponse> {
-      return request<ShareLinksListResponse>(
-        `/expenses/${encodeURIComponent(expenseId)}/share-links`,
+  shared: {
+    get(token: string): Promise<SharedExpenseResponse> {
+      return request<SharedExpenseResponse>(
+        `/shared/${encodeURIComponent(token)}`,
       );
     },
-    create(
-      expenseId: string,
-      expiresInHours?: number | null,
-      idempotencyKey?: string,
-    ): Promise<ExpenseShareLink> {
-      return request<ExpenseShareLink>(
-        `/expenses/${encodeURIComponent(expenseId)}/share-links`,
+    join(
+      token: string,
+      input: JoinSharedExpenseInput,
+    ): Promise<SharedExpenseResponse> {
+      return request<SharedExpenseResponse>(
+        `/shared/${encodeURIComponent(token)}/join`,
         {
           method: 'POST',
-          body:
-            expiresInHours !== undefined && expiresInHours !== null
-              ? { expires_in_hours: expiresInHours }
-              : {},
-          idempotencyKey,
-        },
-      );
-    },
-    revoke(expenseId: string, linkId: string): Promise<void> {
-      return request<void>(
-        `/expenses/${encodeURIComponent(expenseId)}/share-links/${encodeURIComponent(linkId)}`,
-        {
-          method: 'DELETE',
-        },
-      );
-    },
-  },
-
-  claim: {
-    get(token: string): Promise<ClaimViewResponse> {
-      return request<ClaimViewResponse>(`/claim/${encodeURIComponent(token)}`);
-    },
-    identify(
-      token: string,
-      payload: ClaimIdentifyPayload,
-    ): Promise<ClaimIdentifyResponse> {
-      return request<ClaimIdentifyResponse>(
-        `/claim/${encodeURIComponent(token)}/identify`,
-        {
-          method: 'POST',
-          body: payload,
-        },
-      );
-    },
-    allocate(
-      token: string,
-      payload: ClaimAllocationPayload,
-    ): Promise<ClaimViewResponse> {
-      return request<ClaimViewResponse>(
-        `/claim/${encodeURIComponent(token)}/allocations`,
-        {
-          method: 'POST',
-          body: payload,
-        },
-      );
-    },
-    updateAllocation(
-      token: string,
-      allocationId: string,
-      payload: ClaimUpdateAllocationPayload,
-    ): Promise<ClaimViewResponse> {
-      return request<ClaimViewResponse>(
-        `/claim/${encodeURIComponent(token)}/allocations/${encodeURIComponent(allocationId)}`,
-        {
-          method: 'PATCH',
-          body: payload,
-        },
-      );
-    },
-    deleteAllocation(
-      token: string,
-      allocationId: string,
-    ): Promise<ClaimViewResponse> {
-      return request<ClaimViewResponse>(
-        `/claim/${encodeURIComponent(token)}/allocations/${encodeURIComponent(allocationId)}`,
-        {
-          method: 'DELETE',
-        },
-      );
-    },
-    finalize(
-      token: string,
-      payload?: FinalizeItemizedPayload,
-    ): Promise<ClaimViewResponse> {
-      return request<ClaimViewResponse>(
-        `/claim/${encodeURIComponent(token)}/finalize`,
-        {
-          method: 'POST',
-          body: payload ?? {},
+          body: input,
         },
       );
     },
   },
 };
+
+/* Direct named exports for itemized, receipt, and shared-expense endpoints */
+
+export function scanReceipt(
+  file: File,
+  opts?: { group_id?: string; currency?: string; signal?: AbortSignal },
+): Promise<ReceiptScanResponse> {
+  return api.receipts.scan(file, opts);
+}
+
+export function getReceiptImageUrl(receiptId: string): string {
+  return api.receipts.getImageUrl(receiptId);
+}
+
+export function createReceiptFirstExpense(
+  input: CreateReceiptFirstExpenseInput,
+  idempotencyKey?: string,
+): Promise<CreateReceiptFirstResponse> {
+  return api.receipts.createExpense(input, idempotencyKey);
+}
+
+export function createItemizedExpense(
+  groupId: string,
+  input: CreateItemizedExpenseInput,
+  idempotencyKey?: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.create(groupId, input, idempotencyKey);
+}
+
+export function getItemizedExpense(
+  expenseId: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.get(expenseId);
+}
+
+export function updateItemizedExpense(
+  expenseId: string,
+  input: UpdateItemizedExpenseInput,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.update(expenseId, input);
+}
+
+export function addExpenseItem(
+  expenseId: string,
+  input: ExpenseItemInput,
+  idempotencyKey?: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.addItem(expenseId, input, idempotencyKey);
+}
+
+export function updateExpenseItem(
+  expenseId: string,
+  itemId: string,
+  input: UpdateExpenseItemInput,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.updateItem(expenseId, itemId, input);
+}
+
+export function deleteExpenseItem(
+  expenseId: string,
+  itemId: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.deleteItem(expenseId, itemId);
+}
+
+export function setItemClaims(
+  expenseId: string,
+  itemId: string,
+  input: SetItemClaimsInput,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.setClaims(expenseId, itemId, input);
+}
+
+export function getOrCreateExpenseShareLink(
+  expenseId: string,
+  opts?: { reset?: boolean },
+): Promise<ExpenseShareLinkResponse> {
+  return api.itemized.getOrCreateShareLink(expenseId, opts);
+}
+
+export function getSharedExpense(token: string): Promise<SharedExpenseResponse> {
+  return api.shared.get(token);
+}
+
+export function joinSharedExpense(
+  token: string,
+  input: JoinSharedExpenseInput,
+): Promise<SharedExpenseResponse> {
+  return api.shared.join(token, input);
+}

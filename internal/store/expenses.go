@@ -339,7 +339,7 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 	if filter.MemberID != "" {
 		where = append(where, `(e.paid_by_member_id = ?
 			OR EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id = ?)
-			OR EXISTS (SELECT 1 FROM expense_item_allocations eia JOIN expense_item_allocation_members eiam ON eiam.allocation_id = eia.id WHERE eia.expense_id = e.id AND eiam.member_id = ?))`)
+			OR EXISTS (SELECT 1 FROM expense_item_claims eic JOIN expense_items ei ON ei.id = eic.item_id WHERE ei.expense_id = e.id AND eic.member_id = ?))`)
 		args = append(args, filter.MemberID, filter.MemberID, filter.MemberID)
 	}
 	if filter.PaidByMemberID != "" {
@@ -353,11 +353,9 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 	}
 	switch strings.ToLower(strings.TrimSpace(filter.Status)) {
 	case "unsettled":
-		where = append(where, `e.allocation_status = 'finalized' AND EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
+		where = append(where, `EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
 	case "settled":
-		where = append(where, `e.allocation_status = 'finalized' AND NOT EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
-	case "pending":
-		where = append(where, `e.split_type = 'itemized' AND e.allocation_status = 'pending'`)
+		where = append(where, `NOT EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
 	}
 	if filter.FromDate != "" {
 		where = append(where, "e.expense_date >= ?")
@@ -375,8 +373,9 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 	query := `SELECT e.id, e.group_id, e.title, e.paid_currency, e.paid_amount_minor,
 	                 e.settle_currency, e.settle_amount_minor, e.fx_rate_micros, e.fx_source,
 	                 e.paid_by_member_id, e.split_type, e.split_scope,
-	                 e.allocation_status, e.subtotal_minor, e.tax_minor, e.tip_minor,
-	                 e.fee_minor, e.discount_minor, e.extra_charge_mode,
+	                 e.subtotal_minor, e.tax_minor, e.tip_minor,
+	                 e.fee_minor, e.discount_minor,
+	                 CASE WHEN e.share_token IS NOT NULL AND e.share_token != '' THEN 1 ELSE 0 END,
 	                 e.expense_date, e.created_by, e.created_at, e.updated_at, e.deleted_at
 	          FROM expenses e
 	          WHERE ` + strings.Join(where, " AND ") + `
@@ -442,8 +441,9 @@ func getExpenseWithExec(ctx context.Context, exec queryExecutor, expenseID strin
 	query := `SELECT id, group_id, title, paid_currency, paid_amount_minor,
 	                 settle_currency, settle_amount_minor, fx_rate_micros, fx_source,
 	                 paid_by_member_id, split_type, split_scope,
-	                 allocation_status, subtotal_minor, tax_minor, tip_minor,
-	                 fee_minor, discount_minor, extra_charge_mode,
+	                 subtotal_minor, tax_minor, tip_minor,
+	                 fee_minor, discount_minor,
+	                 CASE WHEN share_token IS NOT NULL AND share_token != '' THEN 1 ELSE 0 END,
 	                 expense_date, created_by, created_at, updated_at, deleted_at
 	          FROM expenses
 	          WHERE id = ?`
@@ -514,25 +514,16 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		fxSource = string(*exp.FXSource)
 	}
 
-	allocStatus := exp.AllocationStatus
-	if allocStatus == "" {
-		allocStatus = domain.AllocationStatusFinalized
-	}
-	extraMode := exp.ExtraChargeMode
-	if extraMode == "" {
-		extraMode = domain.ExtraChargeModeProportional
-	}
-
 	if _, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO expenses (
 			id, group_id, title, paid_currency, paid_amount_minor,
 			settle_currency, settle_amount_minor, fx_rate_micros, fx_source,
 			paid_by_member_id, split_type, split_scope,
-			allocation_status, subtotal_minor, tax_minor, tip_minor,
-			fee_minor, discount_minor, extra_charge_mode,
+			subtotal_minor, tax_minor, tip_minor,
+			fee_minor, discount_minor,
 			expense_date, created_by, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		exp.ID,
 		exp.GroupID,
 		exp.Title,
@@ -545,13 +536,11 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		exp.PaidByMemberID,
 		string(exp.SplitType),
 		string(exp.SplitScope),
-		string(allocStatus),
 		exp.SubtotalMinor,
 		exp.TaxMinor,
 		exp.TipMinor,
 		exp.FeeMinor,
 		exp.DiscountMinor,
-		string(extraMode),
 		exp.ExpenseDate,
 		exp.CreatedBy,
 		formatStoreTime(exp.CreatedAt),
@@ -751,22 +740,6 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		fxSource = string(*exp.FXSource)
 	}
 
-	allocStatus := exp.AllocationStatus
-	if allocStatus == "" {
-		if existing.AllocationStatus != "" {
-			allocStatus = existing.AllocationStatus
-		} else {
-			allocStatus = domain.AllocationStatusFinalized
-		}
-	}
-	extraMode := exp.ExtraChargeMode
-	if extraMode == "" {
-		if existing.ExtraChargeMode != "" {
-			extraMode = existing.ExtraChargeMode
-		} else {
-			extraMode = domain.ExtraChargeModeProportional
-		}
-	}
 	subtotalMinor := exp.SubtotalMinor
 	taxMinor := exp.TaxMinor
 	tipMinor := exp.TipMinor
@@ -788,8 +761,8 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		     settle_currency = ?, settle_amount_minor = ?,
 		     fx_rate_micros = ?, fx_source = ?,
 		     paid_by_member_id = ?, split_type = ?, split_scope = ?,
-		     allocation_status = ?, subtotal_minor = ?, tax_minor = ?, tip_minor = ?,
-		     fee_minor = ?, discount_minor = ?, extra_charge_mode = ?,
+		     subtotal_minor = ?, tax_minor = ?, tip_minor = ?,
+		     fee_minor = ?, discount_minor = ?,
 		     expense_date = ?, updated_at = ?
 		 WHERE id = ? AND deleted_at IS NULL`,
 		exp.Title,
@@ -802,13 +775,11 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		exp.PaidByMemberID,
 		string(exp.SplitType),
 		string(exp.SplitScope),
-		string(allocStatus),
 		subtotalMinor,
 		taxMinor,
 		tipMinor,
 		feeMinor,
 		discountMinor,
-		string(extraMode),
 		exp.ExpenseDate,
 		formatStoreTime(now),
 		exp.ID,
@@ -1235,16 +1206,15 @@ type expenseScanner interface {
 
 func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 	var (
-		exp              domain.Expense
-		fxRate           sql.NullInt64
-		fxSource         sql.NullString
-		splitType        string
-		splitScope       string
-		allocationStatus string
-		extraChargeMode  string
-		createdAtRaw     any
-		updatedAtRaw     any
-		deletedAtRaw     any
+		exp          domain.Expense
+		fxRate       sql.NullInt64
+		fxSource     sql.NullString
+		splitType    string
+		splitScope   string
+		hasShareInt  int
+		createdAtRaw any
+		updatedAtRaw any
+		deletedAtRaw any
 	)
 	if err := scanner.Scan(
 		&exp.ID,
@@ -1259,13 +1229,12 @@ func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 		&exp.PaidByMemberID,
 		&splitType,
 		&splitScope,
-		&allocationStatus,
 		&exp.SubtotalMinor,
 		&exp.TaxMinor,
 		&exp.TipMinor,
 		&exp.FeeMinor,
 		&exp.DiscountMinor,
-		&extraChargeMode,
+		&hasShareInt,
 		&exp.ExpenseDate,
 		&exp.CreatedBy,
 		&createdAtRaw,
@@ -1284,8 +1253,7 @@ func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 	}
 	exp.SplitType = domain.SplitType(splitType)
 	exp.SplitScope = domain.SplitScope(splitScope)
-	exp.AllocationStatus = domain.AllocationStatus(allocationStatus)
-	exp.ExtraChargeMode = domain.ExtraChargeMode(extraChargeMode)
+	exp.HasShareToken = hasShareInt != 0
 
 	var err error
 	exp.CreatedAt, err = parseStoreTime(createdAtRaw)
@@ -1303,7 +1271,7 @@ func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 	return exp, nil
 }
 
-// enrichItemizedExpenseSummaries batch-populates ItemCount, UnallocatedItemCount,
+// enrichItemizedExpenseSummaries batch-populates ItemCount, UnclaimedMinor,
 // and ReceiptID on a slice of expenses without N+1 queries.
 func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, expenses []domain.Expense) error {
 	if len(expenses) == 0 {
@@ -1319,12 +1287,15 @@ func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, exp
 		}
 	}
 
-	// 1. Batch-load item & unallocated-item counts for itemized expenses.
-	type itemCounts struct {
-		total       int
-		unallocated int
+	// 1. Batch-load item counts and exact unclaimed item amounts for itemized expenses.
+	type itemMeta struct {
+		id          string
+		expenseID   string
+		quantity    int
+		amountMinor int64
 	}
-	countsByExp := make(map[string]itemCounts, len(itemizedIDs))
+	itemCountByExp := make(map[string]int, len(itemizedIDs))
+	unclaimedByExp := make(map[string]int64, len(itemizedIDs))
 	if len(itemizedIDs) > 0 {
 		placeholders := make([]string, len(itemizedIDs))
 		args := make([]any, len(itemizedIDs))
@@ -1332,35 +1303,85 @@ func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, exp
 			placeholders[i] = "?"
 			args[i] = id
 		}
-		q := `SELECT ei.expense_id,
-		             COUNT(ei.id),
-		             SUM(CASE WHEN COALESCE(alloc.allocated_milli, 0) < ei.quantity_milli THEN 1 ELSE 0 END)
-		      FROM expense_items ei
-		      LEFT JOIN (
-		          SELECT item_id, SUM(quantity_milli) AS allocated_milli
-		          FROM expense_item_allocations
-		          GROUP BY item_id
-		      ) alloc ON alloc.item_id = ei.id
-		      WHERE ei.expense_id IN (` + strings.Join(placeholders, ",") + `)
-		      GROUP BY ei.expense_id`
-		rows, err := exec.QueryContext(ctx, q, args...)
+
+		itemsQuery := `SELECT id, expense_id, quantity, amount_minor
+		               FROM expense_items
+		               WHERE expense_id IN (` + strings.Join(placeholders, ",") + `)`
+		itemRows, err := exec.QueryContext(ctx, itemsQuery, args...)
 		if err != nil {
-			return fmt.Errorf("batch load itemized counts: %w", err)
+			return fmt.Errorf("batch load itemized items: %w", err)
 		}
-		for rows.Next() {
-			var expID string
-			var total, unalloc int
-			if err := rows.Scan(&expID, &total, &unalloc); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("scan itemized counts: %w", err)
+		items := make([]itemMeta, 0)
+		for itemRows.Next() {
+			var it itemMeta
+			if err := itemRows.Scan(&it.id, &it.expenseID, &it.quantity, &it.amountMinor); err != nil {
+				_ = itemRows.Close()
+				return fmt.Errorf("scan itemized item meta: %w", err)
 			}
-			countsByExp[expID] = itemCounts{total: total, unallocated: unalloc}
+			items = append(items, it)
+			itemCountByExp[it.expenseID]++
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("iterate itemized counts: %w", err)
+		if err := itemRows.Err(); err != nil {
+			_ = itemRows.Close()
+			return fmt.Errorf("iterate itemized items: %w", err)
 		}
-		_ = rows.Close()
+		_ = itemRows.Close()
+
+		if len(items) > 0 {
+			claimsQuery := `SELECT DISTINCT c.item_id, c.unit_index
+			                FROM expense_item_claims c
+			                JOIN expense_items i ON i.id = c.item_id
+			                WHERE i.expense_id IN (` + strings.Join(placeholders, ",") + `)`
+			claimRows, err := exec.QueryContext(ctx, claimsQuery, args...)
+			if err != nil {
+				return fmt.Errorf("batch load claimed units: %w", err)
+			}
+			claimedUnits := make(map[string]map[int]struct{})
+			for claimRows.Next() {
+				var itemID string
+				var unitIdx int
+				if err := claimRows.Scan(&itemID, &unitIdx); err != nil {
+					_ = claimRows.Close()
+					return fmt.Errorf("scan claimed unit: %w", err)
+				}
+				if claimedUnits[itemID] == nil {
+					claimedUnits[itemID] = make(map[int]struct{})
+				}
+				claimedUnits[itemID][unitIdx] = struct{}{}
+			}
+			if err := claimRows.Err(); err != nil {
+				_ = claimRows.Close()
+				return fmt.Errorf("iterate claimed units: %w", err)
+			}
+			_ = claimRows.Close()
+
+			for _, it := range items {
+				if it.quantity < 1 || it.amountMinor <= 0 {
+					continue
+				}
+				claimed := claimedUnits[it.id]
+				if len(claimed) == 0 {
+					unclaimedByExp[it.expenseID] += it.amountMinor
+					continue
+				}
+				if len(claimed) >= it.quantity {
+					continue
+				}
+				qty := int64(it.quantity)
+				base := it.amountMinor / qty
+				rem := it.amountMinor % qty
+				for u := 1; u <= it.quantity; u++ {
+					if _, ok := claimed[u]; ok {
+						continue
+					}
+					unitMinor := base
+					if int64(u) <= rem {
+						unitMinor++
+					}
+					unclaimedByExp[it.expenseID] += unitMinor
+				}
+			}
+		}
 	}
 
 	// 2. Batch-load latest receipt_id attached to any expense.
@@ -1398,9 +1419,11 @@ func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, exp
 	}
 
 	for i := range expenses {
-		if c, ok := countsByExp[expenses[i].ID]; ok {
-			expenses[i].ItemCount = c.total
-			expenses[i].UnallocatedItemCount = c.unallocated
+		if c, ok := itemCountByExp[expenses[i].ID]; ok {
+			expenses[i].ItemCount = c
+		}
+		if u, ok := unclaimedByExp[expenses[i].ID]; ok {
+			expenses[i].UnclaimedMinor = u
 		}
 		if rcpID, ok := receiptByExp[expenses[i].ID]; ok {
 			v := rcpID

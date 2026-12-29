@@ -276,7 +276,7 @@ func routeRateLimitMiddlewareWithScan(authLimiter, joinLimiter, scanLimiter *ipR
 		switch {
 		case r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/signup" || r.URL.Path == "/api/v1/auth/register":
 			limiter = authLimiter
-		case strings.HasPrefix(r.URL.Path, "/api/v1/join/") || strings.HasPrefix(r.URL.Path, "/api/v1/claim/"):
+		case strings.HasPrefix(r.URL.Path, "/api/v1/join/") || strings.HasPrefix(r.URL.Path, "/api/v1/claim/") || strings.HasPrefix(r.URL.Path, "/api/v1/shared/"):
 			limiter = joinLimiter
 		case r.URL.Path == "/api/v1/receipts/scan":
 			limiter = scanLimiter
@@ -333,10 +333,10 @@ func clientIP(r *http.Request) string {
 }
 
 // redactLogPath replaces any secret token segment following /join/, /api/v1/join/,
-// /claim/, or /api/v1/claim/ with [redacted] so invite and share-link tokens are never
-// written to access or panic logs.
+// /claim/, /api/v1/claim/, /shared/, /api/v1/shared/, or /e/ with [redacted] so
+// invite and share-link tokens are never written to access or panic logs.
 func redactLogPath(path string) string {
-	for _, prefix := range []string{"/api/v1/join/", "/join/", "/api/v1/claim/", "/claim/"} {
+	for _, prefix := range []string{"/api/v1/join/", "/join/", "/api/v1/claim/", "/claim/", "/api/v1/shared/", "/e/"} {
 		if strings.HasPrefix(path, prefix) {
 			rest := strings.TrimLeft(path[len(prefix):], "/")
 			if rest == "" {

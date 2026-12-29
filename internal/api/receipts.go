@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
@@ -15,13 +14,11 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
-const (
-	defaultShareLinkExpiresInHours = 336 // 14 days
-	multipartOverheadBytes         = 65536
-)
+const multipartOverheadBytes = 65536
 
 func (h *ItemizedHandlers) registerReceiptRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/receipts/scan", RequireAuth(auth.ScopeWriteExpenses, h.ScanReceipt))
+	mux.HandleFunc("GET /api/v1/receipts/{receiptId}", RequireAuth(auth.ScopeReadGroups, h.GetReceiptImage))
 	mux.HandleFunc("GET /api/v1/receipts/{receiptId}/image", RequireAuth(auth.ScopeReadGroups, h.GetReceiptImage))
 	mux.HandleFunc("POST /api/v1/receipts/create-expense", RequireAuth(auth.ScopeWriteExpenses, WithIdempotency(h.store, h.CreateReceiptFirstExpense)))
 }
@@ -35,34 +32,33 @@ type scanReceiptResponse struct {
 }
 
 type createReceiptFirstExpenseRequest struct {
-	GroupID                 string             `json:"group_id"`
-	GroupName               string             `json:"group_name"`
-	InitialMembers          []string           `json:"initial_members"`
-	InitialMemberNames      []string           `json:"initial_member_names"`
-	Title                   string             `json:"title"`
-	ExpenseDate             string             `json:"expense_date"`
-	Currency                string             `json:"currency"`
-	PaidCurrency            string             `json:"paid_currency"`
-	SettleCurrency          string             `json:"settle_currency"`
-	PaidByMemberID          string             `json:"paid_by_member_id"`
-	ReceiptID               *string            `json:"receipt_id"`
-	ExtraChargeMode         string             `json:"extra_charge_mode"`
-	TaxMinor                int64              `json:"tax_minor"`
-	TipMinor                int64              `json:"tip_minor"`
-	FeeMinor                int64              `json:"fee_minor"`
-	DiscountMinor           int64              `json:"discount_minor"`
-	Items                   []itemInputRequest `json:"items"`
-	Finalize                bool               `json:"finalize"`
-	CreateShareLink         bool               `json:"create_share_link"`
-	ShareLinkExpiresInHours *int               `json:"share_link_expires_in_hours"`
+	GroupID            string             `json:"group_id"`
+	GroupName          string             `json:"group_name"`
+	InitialMembers     []string           `json:"initial_members"`
+	InitialMemberNames []string           `json:"initial_member_names"`
+	Title              string             `json:"title"`
+	ExpenseDate        string             `json:"expense_date"`
+	Currency           string             `json:"currency"`
+	PaidCurrency       string             `json:"paid_currency"`
+	SettleCurrency     string             `json:"settle_currency"`
+	PaidByMemberID     string             `json:"paid_by_member_id"`
+	ReceiptID          *string            `json:"receipt_id"`
+	TaxMinor           int64              `json:"tax_minor"`
+	TipMinor           int64              `json:"tip_minor"`
+	FeeMinor           int64              `json:"fee_minor"`
+	DiscountMinor      int64              `json:"discount_minor"`
+	Items              []itemInputRequest `json:"items"`
+	CreateShareToken   bool               `json:"create_share_token"`
 }
 
 type createReceiptFirstExpenseResponse struct {
 	Group        groupDTO               `json:"group"`
 	CreatedGroup bool                   `json:"created_group"`
-	Expense      expenseResponse        `json:"expense"`
-	Itemization  itemizedDetailResponse `json:"itemization"`
-	ShareLink    *shareLinkDTO          `json:"share_link,omitempty"`
+	Members      []groupMemberDTO       `json:"members"`
+	Detail       itemizedDetailResponse `json:"detail"`
+	ShareToken   string                 `json:"share_token,omitempty"`
+	SharePath    string                 `json:"share_path,omitempty"`
+	ShareURL     string                 `json:"share_url,omitempty"`
 }
 
 // ScanReceipt handles POST /api/v1/receipts/scan.
@@ -193,7 +189,9 @@ func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetReceiptImage handles GET /api/v1/receipts/{receiptId}/image.
+// GetReceiptImage handles GET /api/v1/receipts/{receiptId} and GET /api/v1/receipts/{receiptId}/image.
+// Authorizes via CanUserAccessExpense when linked to an expense (preserving expense_only grant access),
+// or via uploader / full group membership when unlinked.
 func (h *ItemizedHandlers) GetReceiptImage(w http.ResponseWriter, r *http.Request) {
 	receiptID := strings.TrimSpace(r.PathValue("receiptId"))
 	p := PrincipalFromContext(r.Context())
@@ -210,14 +208,15 @@ func (h *ItemizedHandlers) GetReceiptImage(w http.ResponseWriter, r *http.Reques
 
 	allowed := rcp.UploadedBy == p.User.ID
 	if !allowed && rcp.ExpenseID != nil && strings.TrimSpace(*rcp.ExpenseID) != "" {
-		_, _, granted, grantErr := h.store.HasExpenseShareGrant(r.Context(), *rcp.ExpenseID, p.User.ID)
-		if grantErr != nil {
+		_, _, accessErr := h.store.CanUserAccessExpense(r.Context(), *rcp.ExpenseID, p.User.ID)
+		if accessErr == nil {
+			allowed = true
+		} else if !errors.Is(accessErr, store.ErrForbidden) && !errors.Is(accessErr, store.ErrExpenseNotFound) {
 			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to authorize receipt access", nil)
 			return
 		}
-		allowed = granted
 	}
-	if !allowed && rcp.GroupID != nil && strings.TrimSpace(*rcp.GroupID) != "" {
+	if !allowed && (rcp.ExpenseID == nil || strings.TrimSpace(*rcp.ExpenseID) == "") && rcp.GroupID != nil && strings.TrimSpace(*rcp.GroupID) != "" {
 		if _, memErr := h.store.LookupMemberIDByUser(r.Context(), *rcp.GroupID, p.User.ID); memErr == nil {
 			allowed = true
 		} else if !errors.Is(memErr, sql.ErrNoRows) {
@@ -297,28 +296,6 @@ func (h *ItemizedHandlers) CreateReceiptFirstExpense(w http.ResponseWriter, r *h
 		return
 	}
 
-	extraMode, err := parseExtraChargeMode(req.ExtraChargeMode)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "extra_charge_mode"})
-		return
-	}
-
-	var shareLinkExpiresAt *time.Time
-	if req.CreateShareLink {
-		hours := defaultShareLinkExpiresInHours
-		if req.ShareLinkExpiresInHours != nil {
-			if *req.ShareLinkExpiresInHours < 0 {
-				WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "share_link_expires_in_hours must be >= 0", map[string]any{"field": "share_link_expires_in_hours"})
-				return
-			}
-			hours = *req.ShareLinkExpiresInHours
-		}
-		if hours > 0 {
-			exp := time.Now().UTC().Truncate(time.Second).Add(time.Duration(hours) * time.Hour)
-			shareLinkExpiresAt = &exp
-		}
-	}
-
 	initialMembers := req.InitialMembers
 	if len(initialMembers) == 0 && len(req.InitialMemberNames) > 0 {
 		initialMembers = req.InitialMemberNames
@@ -338,12 +315,9 @@ func (h *ItemizedHandlers) CreateReceiptFirstExpense(w http.ResponseWriter, r *h
 		TipMinor:           req.TipMinor,
 		FeeMinor:           req.FeeMinor,
 		DiscountMinor:      req.DiscountMinor,
-		ExtraChargeMode:    extraMode,
 		Items:              toStoreExpenseItemInputs(req.Items),
 		ReceiptID:          req.ReceiptID,
-		Finalize:           req.Finalize,
-		CreateShareLink:    req.CreateShareLink,
-		ShareLinkExpiresAt: shareLinkExpiresAt,
+		CreateShareToken:   req.CreateShareToken,
 	})
 	if err != nil {
 		writeItemizedStoreError(w, err)
@@ -359,23 +333,31 @@ func (h *ItemizedHandlers) CreateReceiptFirstExpense(w http.ResponseWriter, r *h
 		spend = map[string]int64{}
 	}
 
-	detailResp, err := h.buildItemizedDetailResponse(r.Context(), res.Detail, res.Members)
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to build itemization response", nil)
-		return
+	var viewerMemberID *string
+	memberDTOs := make([]groupMemberDTO, len(groupMembers))
+	for i, m := range groupMembers {
+		memberDTOs[i] = toGroupMemberDTO(m)
+		if m.UserID != nil && *m.UserID == p.User.ID {
+			id := m.ID
+			viewerMemberID = &id
+		}
 	}
 
-	var shareLinkResp *shareLinkDTO
-	if res.ShareLink != nil {
-		dto := h.buildShareLinkDTO(r, *res.ShareLink)
-		shareLinkResp = &dto
+	detailResp := buildItemizedDetailResponse(res.Detail, viewerMemberID, true)
+
+	var sharePath, shareURL string
+	if res.ShareToken != "" {
+		sharePath = "/e/" + res.ShareToken
+		shareURL = h.buildSharedExpenseURL(r, res.ShareToken)
 	}
 
 	WriteJSON(w, http.StatusCreated, createReceiptFirstExpenseResponse{
 		Group:        toGroupDTO(*res.Group, groupMembers, spend),
 		CreatedGroup: createdGroup,
-		Expense:      detailResp.Expense,
-		Itemization:  detailResp,
-		ShareLink:    shareLinkResp,
+		Members:      memberDTOs,
+		Detail:       detailResp,
+		ShareToken:   res.ShareToken,
+		SharePath:    sharePath,
+		ShareURL:     shareURL,
 	})
 }

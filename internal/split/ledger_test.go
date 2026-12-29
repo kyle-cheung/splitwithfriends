@@ -7,7 +7,7 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
-func TestLedgerExcludesPendingItemizedAndIncludesFinalizedItemized(t *testing.T) {
+func TestLedgerIncludesLiveItemizedExpenses(t *testing.T) {
 	members := []domain.GroupMember{
 		{ID: "alice", DisplayName: "Alice"},
 		{ID: "bob", DisplayName: "Bob"},
@@ -18,37 +18,33 @@ func TestLedgerExcludesPendingItemizedAndIncludesFinalizedItemized(t *testing.T)
 	t2 := time.Date(2026, 4, 2, 12, 0, 0, 0, time.UTC)
 
 	expenses := []domain.Expense{
-		// Pending itemized expense: MUST be completely ignored by balances, spend, and FIFO allocation
-		// even if it somehow had splits attached in memory.
+		// Live itemized expense with unclaimed items absorbed by payer (alice)
 		{
-			ID:                "exp_pending",
+			ID:                "exp_itemized_unclaimed",
 			SettleCurrency:    "USD",
 			SettleAmountMinor: 9000,
 			PaidByMemberID:    "alice",
 			SplitType:         domain.SplitTypeItemized,
-			AllocationStatus:  domain.AllocationStatusPending,
+			UnclaimedMinor:    9000,
 			ExpenseDate:       "2026-04-01",
 			CreatedAt:         t1,
 			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_pending", MemberID: "alice", ShareMinor: 3000},
-				{ExpenseID: "exp_pending", MemberID: "bob", ShareMinor: 3000},
-				{ExpenseID: "exp_pending", MemberID: "charlie", ShareMinor: 3000},
+				{ExpenseID: "exp_itemized_unclaimed", MemberID: "alice", ShareMinor: 9000},
 			},
 		},
-		// Finalized itemized expense: MUST participate identically to standard expenses
+		// Live itemized expense with claimed items across alice, bob, charlie
 		{
-			ID:                "exp_finalized",
+			ID:                "exp_itemized_claimed",
 			SettleCurrency:    "USD",
 			SettleAmountMinor: 6000,
 			PaidByMemberID:    "alice",
 			SplitType:         domain.SplitTypeItemized,
-			AllocationStatus:  domain.AllocationStatusFinalized,
 			ExpenseDate:       "2026-04-02",
 			CreatedAt:         t2,
 			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_finalized", MemberID: "alice", ShareMinor: 1500},
-				{ExpenseID: "exp_finalized", MemberID: "bob", ShareMinor: 2500},
-				{ExpenseID: "exp_finalized", MemberID: "charlie", ShareMinor: 2000},
+				{ExpenseID: "exp_itemized_claimed", MemberID: "alice", ShareMinor: 1500},
+				{ExpenseID: "exp_itemized_claimed", MemberID: "bob", ShareMinor: 2500},
+				{ExpenseID: "exp_itemized_claimed", MemberID: "charlie", ShareMinor: 2000},
 			},
 		},
 	}
@@ -59,20 +55,21 @@ func TestLedgerExcludesPendingItemizedAndIncludesFinalizedItemized(t *testing.T)
 		t.Fatalf("expected USD balance summary")
 	}
 
-	if usd.TotalSpendMinor != 6000 {
-		t.Errorf("TotalSpendMinor = %d, want 6000 (pending must be excluded)", usd.TotalSpendMinor)
+	if usd.TotalSpendMinor != 15000 {
+		t.Errorf("TotalSpendMinor = %d, want 15000", usd.TotalSpendMinor)
 	}
 	assertNetSumZero(t, usd.NetByMember)
+	// On exp_itemized_unclaimed, alice paid 9000 and owes 9000 -> net 0.
+	// On exp_itemized_claimed, alice paid 6000 and owes 1500 -> +4500; bob -2500; charlie -2000.
 	if usd.NetByMember["alice"] != 4500 || usd.NetByMember["bob"] != -2500 || usd.NetByMember["charlie"] != -2000 {
 		t.Errorf("unexpected NetByMember: %+v", usd.NetByMember)
 	}
 
-	// FIFO pairwise settlement allocation must skip exp_pending and allocate only to exp_finalized
 	allocs := AllocatePairwiseSettlement(expenses, "bob", "alice", "USD", 5000)
 	if len(allocs) != 1 {
-		t.Fatalf("expected 1 allocation (skipping pending), got %+v", allocs)
+		t.Fatalf("expected 1 allocation, got %+v", allocs)
 	}
-	if allocs[0] != (Allocation{ExpenseID: "exp_finalized", MemberID: "bob", AmountMinor: 2500}) {
+	if allocs[0] != (Allocation{ExpenseID: "exp_itemized_claimed", MemberID: "bob", AmountMinor: 2500}) {
 		t.Errorf("unexpected allocation: %+v", allocs[0])
 	}
 }

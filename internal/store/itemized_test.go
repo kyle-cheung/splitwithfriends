@@ -1,661 +1,601 @@
 package store
 
 import (
-	"bytes"
 	"context"
-	"database/sql"
+	"encoding/json"
 	"errors"
-	"io/fs"
-	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 	"github.com/kyle-cheung/splitwithfriends/internal/split"
 )
 
-func seedTestUser(t *testing.T, s *Store, name, email string) string {
+type itemizedTestEnv struct {
+	s           *Store
+	aliceUserID string
+	bobUserID   string
+	guestUserID string
+	groupID     string
+	kyleMemID   string
+	aliceMemID  string
+	joshMemID   string
+	bobMemID    string // unclaimed placeholder
+}
+
+func setupItemizedTestEnv(t *testing.T) *itemizedTestEnv {
 	t.Helper()
-	id := NewID("usr")
-	if _, err := s.DB().Exec(
-		`INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, 'hash')`,
-		id, name, email,
+	ctx := context.Background()
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open memory DB failed: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	aliceUserID := NewID("usr")
+	bobUserID := NewID("usr")
+	guestUserID := NewID("usr")
+
+	insertUser := func(id, name, email string) {
+		if _, err := s.DB().ExecContext(
+			ctx,
+			`INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, 'hashed')`,
+			id, name, email,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", name, err)
+		}
+	}
+	insertUser(aliceUserID, "Kyle", "kyle@example.com")
+	insertUser(bobUserID, "Alice", "alice@example.com")
+	insertUser(guestUserID, "Guest Dave", "dave@example.com")
+
+	groupID := NewID("grp")
+	if _, err := s.DB().ExecContext(
+		ctx,
+		`INSERT INTO groups (id, name, default_currency, available_currencies, invite_token, created_by)
+		 VALUES (?, 'Downtown Night', 'USD', '["USD","EUR","JPY"]', 'inv_secret_token_999', ?)`,
+		groupID, aliceUserID,
 	); err != nil {
-		t.Fatalf("seed user %s: %v", name, err)
-	}
-	return id
-}
-
-func TestMigration001To002PreservesExistingDataAndFKs(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "upgrade.db")
-
-	// Manually create a v1 database running only 001_init.sql and seed live data.
-	rawDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open raw sqlite: %v", err)
-	}
-	rawDB.SetMaxOpenConns(1)
-	if _, err := rawDB.Exec(`PRAGMA foreign_keys=ON;`); err != nil {
-		t.Fatalf("pragma fk: %v", err)
-	}
-	if _, err := rawDB.Exec(`CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);`); err != nil {
-		t.Fatalf("create schema_migrations: %v", err)
-	}
-	sql001, err := fs.ReadFile(migrationsFS, "migrations/001_init.sql")
-	if err != nil {
-		t.Fatalf("read 001_init.sql: %v", err)
-	}
-	if _, err := rawDB.Exec(string(sql001)); err != nil {
-		t.Fatalf("apply 001_init.sql: %v", err)
-	}
-	if _, err := rawDB.Exec(`INSERT INTO schema_migrations (version) VALUES ('001_init.sql')`); err != nil {
-		t.Fatalf("record 001: %v", err)
+		t.Fatalf("insert group: %v", err)
 	}
 
-	// Seed user, group, members, expense, splits, settlement, settlement_splits
-	if _, err := rawDB.Exec(`INSERT INTO users (id, name, email, password_hash) VALUES ('usr_1', 'Alice', 'alice@test.com', 'h')`); err != nil {
-		t.Fatalf("seed user: %v", err)
+	kyleMemID := NewID("mem")
+	aliceMemID := NewID("mem")
+	joshMemID := NewID("mem")
+	bobMemID := NewID("mem")
+
+	if _, err := s.DB().ExecContext(
+		ctx,
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope) VALUES (?, ?, ?, 'Kyle', 'owner', 'group')`,
+		kyleMemID, groupID, aliceUserID,
+	); err != nil {
+		t.Fatalf("insert kyle member: %v", err)
 	}
-	if _, err := rawDB.Exec(`INSERT INTO groups (id, name, invite_token, created_by) VALUES ('grp_1', 'Trip', 'inv_1', 'usr_1')`); err != nil {
-		t.Fatalf("seed group: %v", err)
+	if _, err := s.DB().ExecContext(
+		ctx,
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope) VALUES (?, ?, ?, 'Alice', 'member', 'group')`,
+		aliceMemID, groupID, bobUserID,
+	); err != nil {
+		t.Fatalf("insert alice member: %v", err)
 	}
-	if _, err := rawDB.Exec(`INSERT INTO group_members (id, group_id, user_id, display_name, role) VALUES ('mem_1', 'grp_1', 'usr_1', 'Alice', 'owner')`); err != nil {
-		t.Fatalf("seed mem_1: %v", err)
+	if _, err := s.DB().ExecContext(
+		ctx,
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope) VALUES (?, ?, NULL, 'Josh', 'member', 'group')`,
+		joshMemID, groupID,
+	); err != nil {
+		t.Fatalf("insert josh placeholder: %v", err)
 	}
-	if _, err := rawDB.Exec(`INSERT INTO group_members (id, group_id, user_id, display_name, role) VALUES ('mem_2', 'grp_1', NULL, 'Bob', 'member')`); err != nil {
-		t.Fatalf("seed mem_2: %v", err)
-	}
-	if _, err := rawDB.Exec(`
-		INSERT INTO expenses (id, group_id, title, paid_currency, paid_amount_minor, settle_currency, settle_amount_minor, paid_by_member_id, split_type, split_scope, expense_date, created_by)
-		VALUES ('exp_1', 'grp_1', 'Hotel', 'USD', 20000, 'USD', 20000, 'mem_1', 'equal', 'all_group', '2026-04-01', 'usr_1')
-	`); err != nil {
-		t.Fatalf("seed expense: %v", err)
-	}
-	if _, err := rawDB.Exec(`INSERT INTO expense_splits (expense_id, member_id, share_minor, settled_minor) VALUES ('exp_1', 'mem_1', 10000, 0), ('exp_1', 'mem_2', 10000, 5000)`); err != nil {
-		t.Fatalf("seed splits: %v", err)
-	}
-	if _, err := rawDB.Exec(`
-		INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, mode, created_by)
-		VALUES ('stl_1', 'grp_1', 'mem_2', 'mem_1', 'USD', 5000, 'expense_split', 'usr_1')
-	`); err != nil {
-		t.Fatalf("seed settlement: %v", err)
-	}
-	if _, err := rawDB.Exec(`INSERT INTO settlement_splits (settlement_id, expense_id, member_id, amount_minor) VALUES ('stl_1', 'exp_1', 'mem_2', 5000)`); err != nil {
-		t.Fatalf("seed settlement_splits: %v", err)
-	}
-	if err := rawDB.Close(); err != nil {
-		t.Fatalf("close rawDB: %v", err)
+	if _, err := s.DB().ExecContext(
+		ctx,
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope) VALUES (?, ?, NULL, 'Bob', 'member', 'group')`,
+		bobMemID, groupID,
+	); err != nil {
+		t.Fatalf("insert bob placeholder: %v", err)
 	}
 
-	// Open with Store.Open -> must apply 003_itemized_expenses.sql cleanly and pass PRAGMA foreign_key_check.
-	s, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("Store.Open upgrade failed: %v", err)
-	}
-	defer s.Close()
-
-	ctx := context.Background()
-	exp, err := s.GetExpense(ctx, "exp_1", false)
-	if err != nil {
-		t.Fatalf("GetExpense after upgrade: %v", err)
-	}
-	if exp.Title != "Hotel" || exp.AllocationStatus != domain.AllocationStatusFinalized || exp.ExtraChargeMode != domain.ExtraChargeModeProportional {
-		t.Errorf("unexpected upgraded expense: %+v", exp)
-	}
-	if len(exp.Splits) != 2 {
-		t.Errorf("expected 2 preserved splits, got %d", len(exp.Splits))
-	}
-	m1, err := s.GetMemberByUserID(ctx, "grp_1", "usr_1")
-	if err != nil {
-		t.Fatalf("GetMemberByUserID after upgrade: %v", err)
-	}
-	if m1.AccessScope != domain.MemberAccessScopeGroup {
-		t.Errorf("expected default access_scope=group, got %q", m1.AccessScope)
+	return &itemizedTestEnv{
+		s:           s,
+		aliceUserID: aliceUserID,
+		bobUserID:   bobUserID,
+		guestUserID: guestUserID,
+		groupID:     groupID,
+		kyleMemID:   kyleMemID,
+		aliceMemID:  aliceMemID,
+		joshMemID:   joshMemID,
+		bobMemID:    bobMemID,
 	}
 }
 
-func TestItemizedLifecycleAllocationsSettlementGuardsAndBatchList(t *testing.T) {
+func splitMap(splits []domain.ExpenseSplit) map[string]domain.ExpenseSplit {
+	m := make(map[string]domain.ExpenseSplit, len(splits))
+	for _, sp := range splits {
+		m[sp.MemberID] = sp
+	}
+	return m
+}
+
+func boolPtr(v bool) *bool   { return &v }
+func intPtr(v int) *int      { return &v }
+func int64Ptr(v int64) *int64 { return &v }
+func strPtr(v string) *string { return &v }
+
+func TestItemizedLiveCreationAndUnclaimedDefaultsToPayer(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(":memory:")
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer s.Close()
+	env := setupItemizedTestEnv(t)
 
-	aliceUID := seedTestUser(t, s, "Alice", "alice@example.com")
-	group, members, err := s.CreateGroup(ctx, aliceUID, "Alice", "Pub Night", "USD", []string{"USD"}, domain.SplitTypeEqual, true, []string{"Bob", "Charlie", "Dan"})
-	if err != nil {
-		t.Fatalf("CreateGroup: %v", err)
-	}
-	aliceMem := members[0].ID
-	bobMem := members[1].ID
-	charlieMem := members[2].ID
-	danMem := members[3].ID
-
-	// Group default split type must reject 'itemized'
-	if _, _, err := s.CreateGroup(ctx, aliceUID, "Alice", "Bad", "USD", []string{"USD"}, domain.SplitTypeItemized, true, nil); !errors.Is(err, ErrInvalidSplitType) {
-		t.Fatalf("expected ErrInvalidSplitType for CreateGroup with itemized default, got %v", err)
-	}
-	itemizedType := domain.SplitTypeItemized
-	if _, err := s.UpdateGroup(ctx, group.ID, GroupPatch{DefaultSplitType: &itemizedType}); !errors.Is(err, ErrInvalidSplitType) {
-		t.Fatalf("expected ErrInvalidSplitType for UpdateGroup with itemized default, got %v", err)
-	}
-
-	// Upload a receipt first
-	rcp, err := s.SaveReceipt(ctx, &domain.ExpenseReceipt{
-		UploadedBy:  aliceUID,
-		ContentType: "image/jpeg",
-		ImageData:   []byte("fake-jpeg-bytes"),
-	})
-	if err != nil {
-		t.Fatalf("SaveReceipt: %v", err)
-	}
-
-	// Create pending itemized expense (4 pitchers + nachos + tax + tip)
-	detail, err := s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
-		GroupID:         group.ID,
-		Title:           "Bar Tab",
-		PaidCurrency:    "USD",
-		SettleCurrency:  "USD",
-		PaidByMemberID:  aliceMem,
-		ExpenseDate:     "2026-04-10",
-		CreatedBy:       aliceUID,
-		TaxMinor:        800,
-		TipMinor:        1800,
-		ExtraChargeMode: domain.ExtraChargeModeProportional,
-		ReceiptID:       &rcp.ID,
+	detail, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Korean BBQ",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-29",
+		CreatedBy:      env.aliceUserID,
+		TaxMinor:       450,
+		TipMinor:       900,
 		Items: []ExpenseItemInput{
-			{Description: "Pitcher of Beer", QuantityMilli: 4000, AmountMinor: 8000},
-			{Description: "Loaded Nachos", QuantityMilli: 1000, AmountMinor: 1600},
+			{Description: "Army stew", Quantity: 1, AmountMinor: 2899},
+			{Description: "Chicken cartilage", Quantity: 1, AmountMinor: 1899},
 		},
-		Finalize: false,
 	})
 	if err != nil {
-		t.Fatalf("CreateItemizedExpense: %v", err)
-	}
-	expID := detail.Expense.ID
-	pitcherItemID := detail.Items[0].ID
-	nachosItemID := detail.Items[1].ID
-
-	if !detail.Expense.IsPending() || detail.Expense.SettleAmountMinor != 12200 || detail.Expense.SubtotalMinor != 9600 {
-		t.Fatalf("unexpected pending itemized expense: %+v", detail.Expense)
-	}
-	if detail.ReceiptID == nil || *detail.ReceiptID != rcp.ID {
-		t.Fatalf("expected receipt %s attached, got %v", rcp.ID, detail.ReceiptID)
-	}
-	if len(detail.Expense.Splits) != 0 {
-		t.Fatalf("pending expense must have 0 splits, got %d", len(detail.Expense.Splits))
+		t.Fatalf("CreateItemizedExpense failed: %v", err)
 	}
 
-	// Pending expense must be excluded from total spend and settlements
-	spend, err := s.GetTotalSpendByCurrency(ctx, group.ID)
+	// Live immediately: total = 2899 + 1899 + 450 + 900 = 6148, 100% on payer Kyle!
+	if detail.Expense.SettleAmountMinor != 6148 {
+		t.Fatalf("SettleAmountMinor = %d, want 6148", detail.Expense.SettleAmountMinor)
+	}
+	if detail.Expense.UnclaimedMinor != 4798 {
+		t.Fatalf("UnclaimedMinor = %d, want 4798", detail.Expense.UnclaimedMinor)
+	}
+	if detail.Expense.ItemCount != 2 {
+		t.Fatalf("ItemCount = %d, want 2", detail.Expense.ItemCount)
+	}
+	if detail.Expense.HasShareToken {
+		t.Fatalf("expected HasShareToken=false initially")
+	}
+	if len(detail.Expense.Splits) != 1 || detail.Expense.Splits[0].MemberID != env.kyleMemID || detail.Expense.Splits[0].ShareMinor != 6148 {
+		t.Fatalf("expected live split 100%% on payer Kyle (6148), got %+v", detail.Expense.Splits)
+	}
+
+	// ListExpenses must also report ItemCount=2, UnclaimedMinor=4798, and live splits.
+	listed, err := env.s.ListExpenses(ctx, env.groupID, ExpenseFilter{})
 	if err != nil {
-		t.Fatalf("GetTotalSpendByCurrency: %v", err)
+		t.Fatalf("ListExpenses failed: %v", err)
 	}
-	if spend["USD"] != 0 {
-		t.Errorf("expected 0 spend while itemized expense is pending, got %d", spend["USD"])
-	}
-	if _, _, err := s.CreateExpenseSplitSettlement(ctx, CreateExpenseSplitSettlementInput{
-		GroupID:       group.ID,
-		ExpenseID:     expID,
-		FromMemberID:  bobMem,
-		PaymentMethod: domain.PaymentMethodCash,
-		CreatedBy:     aliceUID,
-	}); !errors.Is(err, ErrExpensePendingAllocation) {
-		t.Fatalf("expected ErrExpensePendingAllocation, got %v", err)
+	if len(listed) != 1 || listed[0].ItemCount != 2 || listed[0].UnclaimedMinor != 4798 {
+		t.Fatalf("unexpected ListExpenses enrichment: %+v", listed)
 	}
 
-	// BulkUpdateExpenses must reject split_type change on itemized expenses
-	eqType := domain.SplitTypeEqual
-	if _, err := s.BulkUpdateExpenses(ctx, group.ID, BulkUpdateExpensePatch{
-		ExpenseIDs: []string{expID},
-		SplitType:  &eqType,
-	}); !errors.Is(err, ErrCannotBulkConvertItemized) {
-		t.Fatalf("expected ErrCannotBulkConvertItemized, got %v", err)
-	}
-
-	// ListExpenses batch enrichment & status filtering
-	pendingList, err := s.ListExpenses(ctx, group.ID, ExpenseFilter{Status: "pending"})
-	if err != nil || len(pendingList) != 1 {
-		t.Fatalf("expected 1 pending expense, got %d (err=%v)", len(pendingList), err)
-	}
-	if pendingList[0].ItemCount != 2 || pendingList[0].UnallocatedItemCount != 2 || pendingList[0].ReceiptID == nil || *pendingList[0].ReceiptID != rcp.ID {
-		t.Errorf("unexpected batch summary on ListExpenses: %+v", pendingList[0])
-	}
-	if settledList, err := s.ListExpenses(ctx, group.ID, ExpenseFilter{Status: "settled"}); err != nil || len(settledList) != 0 {
-		t.Errorf("pending expense must not appear in status=settled, got %d (err=%v)", len(settledList), err)
-	}
-
-	// Allocate 3 pitchers to all 4 members, then attempt to over-allocate 2 more pitchers -> ErrOverAllocated
-	alloc1, _, err := s.CreateItemAllocation(ctx, expID, pitcherItemID, 3000, []string{aliceMem, bobMem, charlieMem, danMem}, aliceUID)
+	// TotalSpendByCurrency must include live itemized expense immediately.
+	spend, err := env.s.GetTotalSpendByCurrency(ctx, env.groupID)
 	if err != nil {
-		t.Fatalf("CreateItemAllocation 3 pitchers: %v", err)
+		t.Fatalf("GetTotalSpendByCurrency failed: %v", err)
 	}
-	_, _, err = s.CreateItemAllocation(ctx, expID, pitcherItemID, 2000, []string{bobMem}, aliceUID)
-	var overErr *OverAllocatedError
-	if !errors.As(err, &overErr) || !errors.Is(err, ErrOverAllocated) {
-		t.Fatalf("expected OverAllocatedError, got %v", err)
+	if spend["USD"] != 6148 {
+		t.Fatalf("GetTotalSpendByCurrency[USD] = %d, want 6148", spend["USD"])
 	}
-	if overErr.RemainingQuantityMilli != 1000 || overErr.RequestedQuantityMilli != 2000 {
-		t.Errorf("unexpected OverAllocatedError details: %+v", overErr)
-	}
+}
 
-	// RemoveMember must reject a member who has an item allocation
-	if err := s.RemoveMember(ctx, group.ID, danMem); !errors.Is(err, ErrMemberHasActivity) {
-		t.Fatalf("expected ErrMemberHasActivity for member with item allocation, got %v", err)
-	}
+func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
+	ctx := context.Background()
+	env := setupItemizedTestEnv(t)
 
-	// Allocate remaining 1 pitcher to Bob, Charlie, Dan
-	if _, _, err := s.CreateItemAllocation(ctx, expID, pitcherItemID, 1000, []string{bobMem, charlieMem, danMem}, aliceUID); err != nil {
-		t.Fatalf("CreateItemAllocation 1 pitcher: %v", err)
-	}
-
-	// Finalize with strategy=none while nachos are still unallocated -> ErrUnallocatedItemsRemain
-	if _, err := s.FinalizeItemizedExpense(ctx, expID, ResolveStrategyNone, "", nil, aliceUID); !errors.Is(err, ErrUnallocatedItemsRemain) {
-		t.Fatalf("expected ErrUnallocatedItemsRemain, got %v", err)
-	}
-
-	// ToggleSelfClaim on nachos: Bob claims -> Charlie joins -> Bob leaves -> Bob rejoins
-	d, err := s.ToggleSelfClaim(ctx, expID, nachosItemID, bobMem, aliceUID)
+	detail, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Izakaya",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-29",
+		CreatedBy:      env.aliceUserID,
+		Items: []ExpenseItemInput{
+			{Description: "Sapporo pitcher", Quantity: 4, AmountMinor: 4800},
+		},
+	})
 	if err != nil {
-		t.Fatalf("ToggleSelfClaim bob claim: %v", err)
+		t.Fatalf("CreateItemizedExpense failed: %v", err)
 	}
-	if d.Calculation.UnallocatedItems != 0 || !d.Calculation.IsComplete {
-		t.Fatalf("expected complete after nachos claimed, got %+v", d.Calculation)
-	}
-	d, err = s.ToggleSelfClaim(ctx, expID, nachosItemID, charlieMem, aliceUID)
-	if err != nil {
-		t.Fatalf("ToggleSelfClaim charlie share: %v", err)
-	}
-	if len(d.Items[1].Allocations) != 1 || len(d.Items[1].Allocations[0].MemberIDs) != 2 {
-		t.Fatalf("expected nachos shared by 2 members, got %+v", d.Items[1].Allocations)
-	}
-	d, err = s.ToggleSelfClaim(ctx, expID, nachosItemID, bobMem, aliceUID)
-	if err != nil {
-		t.Fatalf("ToggleSelfClaim bob leave: %v", err)
-	}
-	if len(d.Items[1].Allocations[0].MemberIDs) != 1 || d.Items[1].Allocations[0].MemberIDs[0] != charlieMem {
-		t.Fatalf("expected only charlie remaining on nachos, got %+v", d.Items[1].Allocations)
-	}
+	pitcherID := detail.Items[0].ID
 
-	// Finalize expense -> compiles exact splits summing to 12200
-	finalized, err := s.FinalizeItemizedExpense(ctx, expID, ResolveStrategyNone, "", nil, aliceUID)
+	// 1. Batch "All" across all 4 pitchers (UnitIndex == nil, MemberID == "")
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+		MemberIDs: []string{env.kyleMemID, env.aliceMemID, env.joshMemID, env.bobMemID},
+	})
 	if err != nil {
-		t.Fatalf("FinalizeItemizedExpense: %v", err)
+		t.Fatalf("SetItemClaims All failed: %v", err)
 	}
-	if finalized.Expense.IsPending() || finalized.Expense.AllocationStatus != domain.AllocationStatusFinalized {
-		t.Fatalf("expected finalized status, got %q", finalized.Expense.AllocationStatus)
-	}
-	var splitSum int64
-	bobShare := int64(0)
-	for _, sp := range finalized.Expense.Splits {
-		splitSum += sp.ShareMinor
-		if sp.MemberID == bobMem {
-			bobShare = sp.ShareMinor
+	sp := splitMap(detail.Expense.Splits)
+	for _, id := range []string{env.kyleMemID, env.aliceMemID, env.joshMemID, env.bobMemID} {
+		if sp[id].ShareMinor != 1200 {
+			t.Fatalf("after All, member %s share = %d, want 1200", id, sp[id].ShareMinor)
 		}
 	}
-	if splitSum != 12200 {
-		t.Fatalf("compiled splits sum = %d, want 12200", splitSum)
+
+	// 2. Toggle Kyle OFF unit #4 (Kyle skipped the 4th pitcher)
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+		UnitIndex: intPtr(4),
+		MemberID:  env.kyleMemID,
+		On:        boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("SetItemClaims unit 4 toggle off failed: %v", err)
+	}
+	sp = splitMap(detail.Expense.Splits)
+	if sp[env.kyleMemID].ShareMinor != 900 ||
+		sp[env.aliceMemID].ShareMinor != 1300 ||
+		sp[env.joshMemID].ShareMinor != 1300 ||
+		sp[env.bobMemID].ShareMinor != 1300 {
+		t.Fatalf("unexpected 4-pitcher shares: kyle=%d alice=%d josh=%d bob=%d",
+			sp[env.kyleMemID].ShareMinor, sp[env.aliceMemID].ShareMinor, sp[env.joshMemID].ShareMinor, sp[env.bobMemID].ShareMinor)
 	}
 
-	// Now TotalSpendByCurrency includes the finalized expense
-	spend, err = s.GetTotalSpendByCurrency(ctx, group.ID)
-	if err != nil || spend["USD"] != 12200 {
-		t.Fatalf("expected USD spend 12200 after finalize, got %+v (err=%v)", spend, err)
+	// 3. Smart toggle (On == nil) on all units for Kyle: currently 3/4 -> should expand to 4/4!
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+		MemberID: env.kyleMemID,
+	})
+	if err != nil {
+		t.Fatalf("smart toggle 3/4 -> 4/4 failed: %v", err)
+	}
+	sp = splitMap(detail.Expense.Splits)
+	if sp[env.kyleMemID].ShareMinor != 1200 {
+		t.Fatalf("expected kyle back at 1200, got %d", sp[env.kyleMemID].ShareMinor)
 	}
 
-	// Record a settlement for Bob's full share
-	stl, _, err := s.CreateExpenseSplitSettlement(ctx, CreateExpenseSplitSettlementInput{
-		GroupID:       group.ID,
-		ExpenseID:     expID,
-		FromMemberID:  bobMem,
+	// 4. Smart toggle again (4/4 -> 0/4): removes Kyle from all 4 pitchers!
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+		MemberID: env.kyleMemID,
+	})
+	if err != nil {
+		t.Fatalf("smart toggle 4/4 -> 0/4 failed: %v", err)
+	}
+	sp = splitMap(detail.Expense.Splits)
+	if _, hasKyle := sp[env.kyleMemID]; hasKyle {
+		t.Fatalf("expected kyle split to be 0/omitted, got %+v", sp[env.kyleMemID])
+	}
+	if sp[env.aliceMemID].ShareMinor != 1600 || sp[env.joshMemID].ShareMinor != 1600 || sp[env.bobMemID].ShareMinor != 1600 {
+		t.Fatalf("expected 1600 each for alice/josh/bob, got %+v", sp)
+	}
+
+	// 5. Batch "All except Bob" on unit #1 only, then Clear all units!
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+		UnitIndex: intPtr(1),
+		MemberIDs: []string{env.kyleMemID, env.aliceMemID, env.joshMemID},
+	})
+	if err != nil {
+		t.Fatalf("batch replace unit 1 failed: %v", err)
+	}
+	sp = splitMap(detail.Expense.Splits)
+	if sp[env.kyleMemID].ShareMinor != 400 || sp[env.bobMemID].ShareMinor != 1200 {
+		t.Fatalf("unexpected after unit 1 replace: kyle=%d bob=%d", sp[env.kyleMemID].ShareMinor, sp[env.bobMemID].ShareMinor)
+	}
+
+	// Clear all units -> reverts to 100% unclaimed on payer Kyle!
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+		MemberIDs: []string{},
+	})
+	if err != nil {
+		t.Fatalf("batch clear failed: %v", err)
+	}
+	if detail.Expense.UnclaimedMinor != 4800 {
+		t.Fatalf("UnclaimedMinor after clear = %d, want 4800", detail.Expense.UnclaimedMinor)
+	}
+	if len(detail.Expense.Splits) != 1 || detail.Expense.Splits[0].MemberID != env.kyleMemID || detail.Expense.Splits[0].ShareMinor != 4800 {
+		t.Fatalf("expected payer kyle=4800 after clear, got %+v", detail.Expense.Splits)
+	}
+}
+
+func TestItemizedSettlementGuardAndStability(t *testing.T) {
+	ctx := context.Background()
+	env := setupItemizedTestEnv(t)
+
+	detail, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Dinner",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-29",
+		CreatedBy:      env.aliceUserID,
+		TaxMinor:       543,
+		TipMinor:       1100,
+		Items: []ExpenseItemInput{
+			{Description: "Salmon", Quantity: 1, AmountMinor: 1999, MemberIDs: []string{env.aliceMemID}},
+			{Description: "Steak", Quantity: 1, AmountMinor: 2345}, // unclaimed
+			{Description: "Ramen", Quantity: 1, AmountMinor: 1567, MemberIDs: []string{env.kyleMemID}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateItemizedExpense failed: %v", err)
+	}
+
+	salmonID := detail.Items[0].ID
+	steakID := detail.Items[1].ID
+	aliceShareBefore := splitMap(detail.Expense.Splits)[env.aliceMemID].ShareMinor
+	if aliceShareBefore <= 0 {
+		t.Fatalf("expected positive share for Alice, got %d", aliceShareBefore)
+	}
+
+	// Alice settles her exact share immediately!
+	_, _, err = env.s.CreateExpenseSplitSettlement(ctx, CreateExpenseSplitSettlementInput{
+		GroupID:       env.groupID,
+		ExpenseID:     detail.Expense.ID,
+		FromMemberID:  env.aliceMemID,
 		PaymentMethod: domain.PaymentMethodVenmo,
-		CreatedBy:     aliceUID,
+		CreatedBy:     env.bobUserID,
 	})
 	if err != nil {
-		t.Fatalf("CreateExpenseSplitSettlement on finalized itemized: %v", err)
-	}
-	if stl.AmountMinor != bobShare {
-		t.Fatalf("settlement amount = %d, want %d", stl.AmountMinor, bobShare)
+		t.Fatalf("CreateExpenseSplitSettlement for Alice failed: %v", err)
 	}
 
-	// Active-settlement guards:
-	// 1. Unfinalize must fail with ErrExpenseHasSettlements
-	if _, err := s.UnfinalizeItemizedExpense(ctx, expID); !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements on Unfinalize, got %v", err)
-	}
-	// 2. Removing Bob from alloc1 (lowering Bob's share below settled_minor) must fail with ErrExpenseHasSettlements
-	if _, _, err := s.UpdateItemAllocation(ctx, expID, alloc1.ID, 3000, []string{aliceMem, charlieMem, danMem}); !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements when lowering settled member share, got %v", err)
-	}
-	// 3. Reducing tax to 0 (lowering Bob's share below settled_minor) must fail with ErrExpenseHasSettlements
-	zero := int64(0)
-	if _, err := s.UpdateItemization(ctx, expID, ItemizationPatch{TaxMinor: &zero, ActorUserID: aliceUID}); !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements when lowering tax on settled expense, got %v", err)
-	}
-	// 4. Increasing tip (raising everyone's share >= settled_minor) MUST succeed while preserving settled_minor!
-	higherTip := int64(2400)
-	raised, err := s.UpdateItemization(ctx, expID, ItemizationPatch{TipMinor: &higherTip, ActorUserID: aliceUID})
+	// 1. Bob claims the UNRELATED unclaimed Steak -> MUST SUCCEED without disturbing Alice's settled share!
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, steakID, SetItemClaimsInput{
+		MemberID: env.bobMemID,
+		On:       boolPtr(true),
+	})
 	if err != nil {
-		t.Fatalf("increasing tip on settled itemized expense should succeed: %v", err)
+		t.Fatalf("Bob claiming unrelated item must succeed, got: %v", err)
 	}
-	for _, sp := range raised.Expense.Splits {
-		if sp.MemberID == bobMem && sp.SettledMinor != bobShare {
-			t.Errorf("expected Bob's settled_minor %d preserved, got %d", bobShare, sp.SettledMinor)
-		}
-	}
-
-	// Void settlement -> now Unfinalize succeeds cleanly
-	if _, err := s.VoidSettlement(ctx, stl.ID); err != nil {
-		t.Fatalf("VoidSettlement: %v", err)
-	}
-	unfin, err := s.UnfinalizeItemizedExpense(ctx, expID)
-	if err != nil {
-		t.Fatalf("UnfinalizeItemizedExpense after void: %v", err)
-	}
-	if !unfin.Expense.IsPending() || len(unfin.Expense.Splits) != 0 {
-		t.Fatalf("expected pending with 0 splits after unfinalize, got %+v", unfin.Expense)
+	aliceSplitAfter := splitMap(detail.Expense.Splits)[env.aliceMemID]
+	if aliceSplitAfter.ShareMinor != aliceShareBefore || aliceSplitAfter.SettledMinor != aliceShareBefore {
+		t.Fatalf("Alice's settled split changed: got share=%d settled=%d, want %d",
+			aliceSplitAfter.ShareMinor, aliceSplitAfter.SettledMinor, aliceShareBefore)
 	}
 
-	// Test DeleteGroup cascades itemized tables cleanly with FK enforcement ON
-	if err := s.DeleteGroup(ctx, group.ID); err != nil {
-		t.Fatalf("DeleteGroup with itemized data: %v", err)
+	// 2. Trying to unclaim Alice from Salmon MUST fail with ErrExpenseHasSettlements (409)!
+	_, err = env.s.SetItemClaims(ctx, detail.Expense.ID, salmonID, SetItemClaimsInput{
+		MemberID: env.aliceMemID,
+		On:       boolPtr(false),
+	})
+	if !errors.Is(err, ErrExpenseHasSettlements) {
+		t.Fatalf("expected ErrExpenseHasSettlements when unclaiming settled Alice, got %v", err)
+	}
+
+	// 3. Trying to split Alice's Salmon with Josh (lowering Alice's share) MUST fail with ErrExpenseHasSettlements!
+	_, err = env.s.SetItemClaims(ctx, detail.Expense.ID, salmonID, SetItemClaimsInput{
+		MemberID: env.joshMemID,
+		On:       boolPtr(true),
+	})
+	if !errors.Is(err, ErrExpenseHasSettlements) {
+		t.Fatalf("expected ErrExpenseHasSettlements when diluting settled Alice's item, got %v", err)
+	}
+
+	// 4. Trying to change payer while settlements exist MUST fail with ErrExpenseHasSettlements!
+	_, err = env.s.UpdateItemizedExpense(ctx, detail.Expense.ID, UpdateItemizedExpenseInput{
+		PaidByMemberID: strPtr(env.joshMemID),
+	})
+	if !errors.Is(err, ErrExpenseHasSettlements) {
+		t.Fatalf("expected ErrExpenseHasSettlements when changing payer on settled expense, got %v", err)
+	}
+
+	// 5. Trying to delete Alice's settled item MUST fail with ErrExpenseHasSettlements!
+	_, err = env.s.DeleteExpenseItem(ctx, detail.Expense.ID, salmonID)
+	if !errors.Is(err, ErrExpenseHasSettlements) {
+		t.Fatalf("expected ErrExpenseHasSettlements when deleting settled member's item, got %v", err)
 	}
 }
 
-func TestFinalizeResolveStrategiesAndItemCRUD(t *testing.T) {
+func TestItemCRUD_AddUpdateShrinkQuantityAndDelete(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(":memory:")
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer s.Close()
+	env := setupItemizedTestEnv(t)
 
-	aliceUID := seedTestUser(t, s, "Alice", "alice@example.com")
-	group, members, err := s.CreateGroup(ctx, aliceUID, "Alice", "Dinner", "USD", []string{"USD"}, domain.SplitTypeEqual, true, []string{"Bob"})
-	if err != nil {
-		t.Fatalf("CreateGroup: %v", err)
-	}
-	aliceMem, bobMem := members[0].ID, members[1].ID
-
-	detail, err := s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
-		GroupID:        group.ID,
-		Title:          "Tacos",
+	detail, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Tapas",
 		PaidCurrency:   "USD",
 		SettleCurrency: "USD",
-		PaidByMemberID: aliceMem,
-		ExpenseDate:    "2026-04-11",
-		CreatedBy:      aliceUID,
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-29",
+		CreatedBy:      env.aliceUserID,
 		Items: []ExpenseItemInput{
-			{Description: "Guac", QuantityMilli: 1000, AmountMinor: 1000},
+			{Description: "Patatas", Quantity: 1, AmountMinor: 1000, MemberIDs: []string{env.aliceMemID}},
 		},
 	})
 	if err != nil {
-		t.Fatalf("CreateItemizedExpense: %v", err)
-	}
-	expID := detail.Expense.ID
-
-	// Add second item, update it, delete original item
-	added, d2, err := s.AddExpenseItem(ctx, expID, ExpenseItemInput{
-		Description:   "Tacos",
-		QuantityMilli: 2000,
-		AmountMinor:   2000,
-	}, aliceUID)
-	if err != nil || added == nil || len(d2.Items) != 2 {
-		t.Fatalf("AddExpenseItem failed: added=%v err=%v", added, err)
-	}
-	newAmt := int64(2400)
-	updated, d3, err := s.UpdateExpenseItem(ctx, expID, added.ID, ExpenseItemPatch{AmountMinor: &newAmt})
-	if err != nil || updated.AmountMinor != 2400 || d3.Expense.SettleAmountMinor != 3400 {
-		t.Fatalf("UpdateExpenseItem failed: updated=%+v err=%v", updated, err)
+		t.Fatalf("create failed: %v", err)
 	}
 
-	// Cannot delete all items (deleting last remaining item must fail NO_ITEMS)
-	if _, err := s.DeleteExpenseItem(ctx, expID, detail.Items[0].ID); err != nil {
-		t.Fatalf("DeleteExpenseItem first: %v", err)
-	}
-	_, err = s.DeleteExpenseItem(ctx, expID, added.ID)
-	var ve *split.ValidationError
-	if !errors.As(err, &ve) || ve.Code != split.ErrCodeNoItems {
-		t.Fatalf("expected NO_ITEMS when deleting last item, got %v", err)
-	}
-
-	// Finalize with split_equally across group members
-	fin, err := s.FinalizeItemizedExpense(ctx, expID, ResolveStrategySplitEqually, "", nil, aliceUID)
-	if err != nil {
-		t.Fatalf("FinalizeItemizedExpense split_equally: %v", err)
-	}
-	if len(fin.Expense.Splits) != 2 || fin.Expense.Splits[0].ShareMinor != 1200 || fin.Expense.Splits[1].ShareMinor != 1200 {
-		t.Fatalf("expected 1200/1200 splits, got %+v", fin.Expense.Splits)
-	}
-
-	// Test assign_to_member on another expense
-	dAssign, err := s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
-		GroupID:        group.ID,
-		Title:          "Coffee",
-		PaidCurrency:   "USD",
-		SettleCurrency: "USD",
-		PaidByMemberID: aliceMem,
-		ExpenseDate:    "2026-04-11",
-		CreatedBy:      aliceUID,
-		Items: []ExpenseItemInput{
-			{Description: "Latte", QuantityMilli: 1000, AmountMinor: 600},
-		},
+	// Add 3x Sangria ($30.00) claimed by Alice on all 3 units
+	added, detail, err := env.s.AddExpenseItem(ctx, detail.Expense.ID, ExpenseItemInput{
+		Description: "Sangria",
+		Quantity:    3,
+		AmountMinor: 3000,
+		MemberIDs:   []string{env.aliceMemID},
 	})
 	if err != nil {
-		t.Fatalf("CreateItemizedExpense coffee: %v", err)
+		t.Fatalf("AddExpenseItem failed: %v", err)
 	}
-	finAssign, err := s.FinalizeItemizedExpense(ctx, dAssign.Expense.ID, ResolveStrategyAssignToMember, bobMem, nil, aliceUID)
+	if added == nil || added.Quantity != 3 || len(added.Claims) != 3 {
+		t.Fatalf("unexpected added item: %+v", added)
+	}
+	if detail.Expense.SettleAmountMinor != 4000 {
+		t.Fatalf("SettleAmountMinor = %d, want 4000", detail.Expense.SettleAmountMinor)
+	}
+
+	// Shrink quantity 3 -> 1 and amount 3000 -> 1000: claims on units 2 & 3 must be pruned!
+	updated, detail, err := env.s.UpdateExpenseItem(ctx, detail.Expense.ID, added.ID, UpdateExpenseItemInput{
+		Quantity:    intPtr(1),
+		AmountMinor: int64Ptr(1000),
+	})
 	if err != nil {
-		t.Fatalf("FinalizeItemizedExpense assign_to_member: %v", err)
+		t.Fatalf("UpdateExpenseItem shrink failed: %v", err)
 	}
-	if len(finAssign.Expense.Splits) != 1 || finAssign.Expense.Splits[0].MemberID != bobMem || finAssign.Expense.Splits[0].ShareMinor != 600 {
-		t.Fatalf("expected Bob assigned 600, got %+v", finAssign.Expense.Splits)
+	if updated.Quantity != 1 || len(updated.Claims) != 1 || updated.Claims[0].UnitIndex != 1 {
+		t.Fatalf("expected pruned claims on unit 1 only, got %+v", updated.Claims)
+	}
+	if detail.Expense.SettleAmountMinor != 2000 {
+		t.Fatalf("SettleAmountMinor = %d, want 2000", detail.Expense.SettleAmountMinor)
+	}
+
+	// Delete Sangria -> leaves Patatas ($10.00)
+	detail, err = env.s.DeleteExpenseItem(ctx, detail.Expense.ID, added.ID)
+	if err != nil {
+		t.Fatalf("DeleteExpenseItem failed: %v", err)
+	}
+	if len(detail.Items) != 1 || detail.Expense.SettleAmountMinor != 1000 {
+		t.Fatalf("unexpected state after delete: items=%d total=%d", len(detail.Items), detail.Expense.SettleAmountMinor)
+	}
+
+	// Deleting the LAST item must fail with split.ErrCodeNoItems and preserve the item!
+	_, err = env.s.DeleteExpenseItem(ctx, detail.Expense.ID, detail.Items[0].ID)
+	var vErr *split.ValidationError
+	if !errors.As(err, &vErr) || vErr.Code != split.ErrCodeNoItems {
+		t.Fatalf("expected NO_ITEMS validation error, got %v", err)
 	}
 }
 
-func TestReceiptFirstExpenseReceiptsAndShareLinkAccessIsolation(t *testing.T) {
+func TestDurableShareTokenResetAndExpenseOnlyIsolation(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(":memory:")
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer s.Close()
+	env := setupItemizedTestEnv(t)
 
-	aliceUID := seedTestUser(t, s, "Alice", "alice@example.com")
-	guestUID := seedTestUser(t, s, "Guest", "guest@example.com")
-	placeholderGuestUID := seedTestUser(t, s, "Sam", "sam@example.com")
-	fullMemberUID := seedTestUser(t, s, "Dana", "dana@example.com")
-
-	// Receipt size limit check
-	tooBig := make([]byte, MaxReceiptSizeBytes+1)
-	if _, err := s.SaveReceipt(ctx, &domain.ExpenseReceipt{
-		UploadedBy:  aliceUID,
-		ContentType: "image/jpeg",
-		ImageData:   tooBig,
-	}); !errors.Is(err, ErrReceiptTooLarge) {
-		t.Fatalf("expected ErrReceiptTooLarge, got %v", err)
-	}
-
-	imgBytes := []byte("receipt-png-data")
-	rcp, err := s.SaveReceipt(ctx, &domain.ExpenseReceipt{
-		UploadedBy:  aliceUID,
-		ContentType: "image/png",
-		ImageData:   imgBytes,
-	})
-	if err != nil {
-		t.Fatalf("SaveReceipt: %v", err)
-	}
-	gotImg, gotCT, err := s.GetReceiptImage(ctx, rcp.ID)
-	if err != nil || !bytes.Equal(gotImg, imgBytes) || gotCT != "image/png" {
-		t.Fatalf("GetReceiptImage mismatch: ct=%q err=%v", gotCT, err)
-	}
-
-	// Receipt-First flow: auto-create group + placeholders + itemized expense + receipt + share link
-	res, err := s.CreateReceiptFirstExpense(ctx, CreateReceiptFirstExpenseInput{
-		GroupName:          "Friday Sushi",
-		UserID:             aliceUID,
-		UserName:           "Alice",
-		InitialMemberNames: []string{"Sam"},
-		Title:              "Sushi Bar",
-		Currency:           "USD",
-		ExpenseDate:        "2026-04-12",
-		TaxMinor:           400,
+	exp1Detail, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Shared Sushi",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-29",
+		CreatedBy:      env.aliceUserID,
 		Items: []ExpenseItemInput{
-			{Description: "Salmon Roll", QuantityMilli: 1000, AmountMinor: 1600},
-			{Description: "Tuna Roll", QuantityMilli: 1000, AmountMinor: 1800},
-		},
-		ReceiptID:       &rcp.ID,
-		CreateShareLink: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateReceiptFirstExpense: %v", err)
-	}
-	if res.Group == nil || len(res.Members) != 2 || res.ShareLink == nil || res.ShareLink.Token == "" {
-		t.Fatalf("unexpected ReceiptFirstExpenseResult: %+v", res)
-	}
-	groupID := res.Group.ID
-	expID := res.Detail.Expense.ID
-	samPlaceholderID := res.Members[1].ID
-	shareToken := res.ShareLink.Token
-
-	// Cross-user receipt theft guard
-	if err := s.AttachReceiptToExpense(ctx, rcp.ID, expID, groupID, guestUID); err != nil {
-		// Same expense is already attached; verify attaching to a DIFFERENT expense fails ErrReceiptAlreadyAttached
-		t.Fatalf("idempotent same-expense attach failed unexpectedly: %v", err)
-	}
-	// Another receipt uploaded by Alice cannot be attached by guestUID to a different expense
-	rcp2, _ := s.SaveReceipt(ctx, &domain.ExpenseReceipt{UploadedBy: aliceUID, ContentType: "image/jpeg", ImageData: []byte("abc")})
-	if err := s.AttachReceiptToExpense(ctx, rcp2.ID, expID, groupID, guestUID); !errors.Is(err, ErrReceiptForbidden) {
-		t.Fatalf("expected ErrReceiptForbidden when non-uploader attaches receipt, got %v", err)
-	}
-
-	// Create a SECOND unrelated expense in the same group
-	otherExp, err := s.CreateExpense(ctx, &domain.Expense{
-		GroupID:           groupID,
-		Title:             "Private Taxi",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   2000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 2000,
-		PaidByMemberID:    res.Members[0].ID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-04-12",
-		CreatedBy:         aliceUID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: res.Members[0].ID, ShareMinor: 2000},
+			{Description: "Omakase", Quantity: 1, AmountMinor: 8000},
 		},
 	})
 	if err != nil {
-		t.Fatalf("CreateExpense otherExp: %v", err)
+		t.Fatalf("create exp1 failed: %v", err)
 	}
 
-	// Dana joins full group via group invite token
-	_, danaMem, _, err := s.JoinGroupAsNewMember(ctx, res.Group.InviteToken, fullMemberUID, "Dana", false)
+	// Create a second private expense in the same group
+	exp2Detail, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Private Hotel",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-28",
+		CreatedBy:      env.aliceUserID,
+		Items: []ExpenseItemInput{
+			{Description: "Room", Quantity: 1, AmountMinor: 25000},
+		},
+	})
 	if err != nil {
-		t.Fatalf("JoinGroupAsNewMember Dana: %v", err)
+		t.Fatalf("create exp2 failed: %v", err)
 	}
 
-	// 1. Guest identifies via share link as a NEW expense_only member
-	guestMem, _, err := s.IdentifyViaShareLink(ctx, shareToken, guestUID, "", "Guest User", domain.PaymentMethodVenmo, "@guest")
+	// 1. Lazy create durable share token
+	tok1, err := env.s.GetOrCreateExpenseShareToken(ctx, exp1Detail.Expense.ID, false)
 	if err != nil {
-		t.Fatalf("IdentifyViaShareLink guest: %v", err)
+		t.Fatalf("GetOrCreateExpenseShareToken failed: %v", err)
 	}
-	if guestMem.AccessScope != domain.MemberAccessScopeExpenseOnly || guestMem.PaymentMethod != domain.PaymentMethodVenmo {
-		t.Errorf("unexpected guest member: %+v", guestMem)
+	if len(tok1) < 32 {
+		t.Fatalf("expected >= 32 char base64url token, got %q", tok1)
 	}
 
-	// 2. Sam identifies via share link by claiming the placeholder seat -> gets access_scope='expense_only'
-	samMem, _, err := s.IdentifyViaShareLink(ctx, shareToken, placeholderGuestUID, samPlaceholderID, "", "", "")
+	// Calling again without reset returns the exact same durable token!
+	tok1Again, err := env.s.GetOrCreateExpenseShareToken(ctx, exp1Detail.Expense.ID, false)
+	if err != nil || tok1Again != tok1 {
+		t.Fatalf("expected same token %q, got %q (err=%v)", tok1, tok1Again, err)
+	}
+
+	// General Expense DTO MUST report HasShareToken=true and MUST NEVER serialize raw share_token!
+	loadedExp, err := env.s.GetExpense(ctx, exp1Detail.Expense.ID, false)
 	if err != nil {
-		t.Fatalf("IdentifyViaShareLink Sam placeholder: %v", err)
+		t.Fatalf("GetExpense failed: %v", err)
 	}
-	if samMem.ID != samPlaceholderID || samMem.AccessScope != domain.MemberAccessScopeExpenseOnly {
-		t.Errorf("unexpected sam member: %+v", samMem)
+	if !loadedExp.HasShareToken {
+		t.Fatalf("expected HasShareToken=true")
 	}
-
-	// 3. Dana (existing full group member) identifies via share link -> MUST keep access_scope='group'
-	danaIdentified, _, err := s.IdentifyViaShareLink(ctx, shareToken, fullMemberUID, "", "", "", "")
+	rawJSON, err := json.Marshal(loadedExp)
 	if err != nil {
-		t.Fatalf("IdentifyViaShareLink Dana: %v", err)
+		t.Fatalf("marshal expense: %v", err)
 	}
-	if danaIdentified.ID != danaMem.ID || danaIdentified.AccessScope != domain.MemberAccessScopeGroup {
-		t.Errorf("expected Dana to preserve access_scope=group, got %+v", danaIdentified)
-	}
-
-	// ACCESS SCOPE ISOLATION CHECKS:
-	// Guest (expense_only) MUST NOT be visible to full group endpoints
-	if _, err := s.LookupMemberIDByUser(ctx, groupID, guestUID); !errors.Is(err, sql.ErrNoRows) {
-		t.Errorf("expense_only user must not pass LookupMemberIDByUser, got err=%v", err)
-	}
-	if _, err := s.GetMemberByUserID(ctx, groupID, guestUID); !errors.Is(err, ErrNotFound) {
-		t.Errorf("expense_only user must not pass GetMemberByUserID, got err=%v", err)
-	}
-	if groups, err := s.ListGroupsForUser(ctx, guestUID); err != nil || len(groups) != 0 {
-		t.Errorf("expense_only user must see 0 groups in ListGroupsForUser, got %d (err=%v)", len(groups), err)
-	}
-	if groups, err := s.LoadUserGroups(ctx, guestUID); err != nil || len(groups) != 0 {
-		t.Errorf("expense_only user must see 0 groups in LoadUserGroups, got %d (err=%v)", len(groups), err)
+	if strings.Contains(string(rawJSON), tok1) {
+		t.Fatalf("SECURITY VIOLATION: raw share_token leaked in Expense JSON: %s", string(rawJSON))
 	}
 
-	// LookupAnyMemberIDByUser & HasExpenseShareGrant MUST allow guest ONLY on shared expense
-	anyID, anyScope, err := s.LookupAnyMemberIDByUser(ctx, groupID, guestUID)
-	if err != nil || anyID != guestMem.ID || anyScope != domain.MemberAccessScopeExpenseOnly {
-		t.Errorf("unexpected LookupAnyMemberIDByUser: id=%s scope=%s err=%v", anyID, anyScope, err)
-	}
-	grantMemID, grantScope, ok, err := s.HasExpenseShareGrant(ctx, expID, guestUID)
-	if err != nil || !ok || grantMemID != guestMem.ID || grantScope != domain.MemberAccessScopeExpenseOnly {
-		t.Errorf("expected share grant on shared expense, got ok=%v id=%s scope=%s err=%v", ok, grantMemID, grantScope, err)
-	}
-	if _, _, ok, err := s.HasExpenseShareGrant(ctx, otherExp.ID, guestUID); err != nil || ok {
-		t.Errorf("expense_only guest MUST NOT have access to unrelated expense in same group: ok=%v err=%v", ok, err)
-	}
-	// Full member Dana has access to both expenses via group scope
-	if _, scope, ok, err := s.HasExpenseShareGrant(ctx, otherExp.ID, fullMemberUID); err != nil || !ok || scope != domain.MemberAccessScopeGroup {
-		t.Errorf("full group member should have access to otherExp: ok=%v scope=%s err=%v", ok, scope, err)
-	}
-
-	// UPGRADE PATH: Guest joins full group via group invite token -> upgrades expense_only -> group cleanly!
-	_, upgradedGuest, _, err := s.JoinGroupAsNewMember(ctx, res.Group.InviteToken, guestUID, "Guest Upgraded", false)
+	// 2. Preview via token returns group name + detail without leaking invite_token or share_token
+	preview, err := env.s.GetSharedExpensePreview(ctx, tok1)
 	if err != nil {
-		t.Fatalf("JoinGroupAsNewMember upgrade failed: %v", err)
+		t.Fatalf("GetSharedExpensePreview failed: %v", err)
 	}
-	if upgradedGuest.ID != guestMem.ID || upgradedGuest.AccessScope != domain.MemberAccessScopeGroup {
-		t.Errorf("expected same member upgraded to group scope, got %+v", upgradedGuest)
+	if preview.GroupName != "Downtown Night" || preview.Detail.Expense.ID != exp1Detail.Expense.ID {
+		t.Fatalf("unexpected preview: %+v", preview)
 	}
-	if _, err := s.LookupMemberIDByUser(ctx, groupID, guestUID); err != nil {
-		t.Errorf("upgraded guest should now pass LookupMemberIDByUser, got err=%v", err)
+	previewJSON, _ := json.Marshal(preview)
+	if strings.Contains(string(previewJSON), "inv_secret_token_999") || strings.Contains(string(previewJSON), tok1) {
+		t.Fatalf("SECURITY VIOLATION: sensitive token leaked in SharedExpensePreview JSON")
 	}
 
-	// UPGRADE PATH via JoinGroupClaimSeat: Sam (expense_only) claims own seat via full group invite -> upgrades to group!
-	_, upgradedSam, err := s.JoinGroupClaimSeat(ctx, res.Group.InviteToken, placeholderGuestUID, samPlaceholderID)
+	// 3. Reset token invalidates old token and generates a new one
+	tok2, err := env.s.GetOrCreateExpenseShareToken(ctx, exp1Detail.Expense.ID, true)
 	if err != nil {
-		t.Fatalf("JoinGroupClaimSeat upgrade failed: %v", err)
+		t.Fatalf("reset share token failed: %v", err)
 	}
-	if upgradedSam.ID != samPlaceholderID || upgradedSam.AccessScope != domain.MemberAccessScopeGroup {
-		t.Errorf("expected Sam upgraded to group scope, got %+v", upgradedSam)
+	if tok2 == tok1 {
+		t.Fatalf("expected reset to generate a new token")
+	}
+	if _, _, err := env.s.GetExpenseIDByShareToken(ctx, tok1); !errors.Is(err, ErrShareLinkNotFound) {
+		t.Fatalf("expected old token to return ErrShareLinkNotFound, got %v", err)
 	}
 
-	// Share link expiration & revocation checks
-	past := time.Now().UTC().Add(-1 * time.Hour)
-	expiredLink, err := s.CreateExpenseShareLink(ctx, expID, aliceUID, &past)
+	// 4. Full group member (Alice) calling GrantExpenseShareAccess keeps access_scope='group'
+	aliceMem, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok2, env.bobUserID, "", "")
 	if err != nil {
-		t.Fatalf("CreateExpenseShareLink expired: %v", err)
+		t.Fatalf("GrantExpenseShareAccess for full member failed: %v", err)
 	}
-	if _, _, err := s.GetActiveShareLinkByToken(ctx, expiredLink.Token); !errors.Is(err, ErrShareLinkExpired) {
-		t.Fatalf("expected ErrShareLinkExpired, got %v", err)
-	}
-
-	links, err := s.ListExpenseShareLinks(ctx, expID)
-	if err != nil || len(links) != 2 {
-		t.Fatalf("expected 2 share links, got %d (err=%v)", len(links), err)
+	if aliceMem.ID != env.aliceMemID || aliceMem.AccessScope != domain.MemberAccessScopeGroup {
+		t.Fatalf("full group member should not be downgraded: %+v", aliceMem)
 	}
 
-	if err := s.RevokeExpenseShareLink(ctx, expID, res.ShareLink.ID); err != nil {
-		t.Fatalf("RevokeExpenseShareLink: %v", err)
+	// 5. External guest claims placeholder Bob via share token -> access_scope='expense_only'
+	guestMem, gotExpID, gotGroupID, err := env.s.GrantExpenseShareAccess(ctx, tok2, env.guestUserID, env.bobMemID, "")
+	if err != nil {
+		t.Fatalf("GrantExpenseShareAccess for guest failed: %v", err)
 	}
-	if _, _, err := s.GetActiveShareLinkByToken(ctx, shareToken); !errors.Is(err, ErrShareLinkRevoked) {
-		t.Fatalf("expected ErrShareLinkRevoked, got %v", err)
+	if gotExpID != exp1Detail.Expense.ID || gotGroupID != env.groupID {
+		t.Fatalf("unexpected ids: exp=%s group=%s", gotExpID, gotGroupID)
+	}
+	if guestMem.ID != env.bobMemID || guestMem.AccessScope != domain.MemberAccessScopeExpenseOnly {
+		t.Fatalf("expected guest to claim bobMemID with expense_only scope, got %+v", guestMem)
+	}
+
+	// 6. Access boundary check:
+	// - Guest CAN access exp1 (isFullGroupMember == false)
+	m, isFull, err := env.s.CanUserAccessExpense(ctx, exp1Detail.Expense.ID, env.guestUserID)
+	if err != nil || isFull || m == nil || m.ID != env.bobMemID {
+		t.Fatalf("expected guest access to exp1 (isFull=false), got member=%+v isFull=%v err=%v", m, isFull, err)
+	}
+
+	// - Guest CANNOT access exp2 (other private expense in the same group!) -> ErrForbidden
+	_, _, err = env.s.CanUserAccessExpense(ctx, exp2Detail.Expense.ID, env.guestUserID)
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("SECURITY VIOLATION: expected ErrForbidden for expense_only user on exp2, got %v", err)
+	}
+
+	// - Guest does NOT see the group in LoadUserGroups!
+	guestGroups, err := env.s.LoadUserGroups(ctx, env.guestUserID)
+	if err != nil {
+		t.Fatalf("LoadUserGroups failed: %v", err)
+	}
+	if len(guestGroups) != 0 {
+		t.Fatalf("SECURITY VIOLATION: expense_only user saw %d groups in LoadUserGroups", len(guestGroups))
+	}
+
+	// - Full group member (Alice) CAN access both exp1 and exp2 with isFullGroupMember == true
+	mFull, isFull, err := env.s.CanUserAccessExpense(ctx, exp2Detail.Expense.ID, env.bobUserID)
+	if err != nil || !isFull || mFull.ID != env.aliceMemID {
+		t.Fatalf("expected full member access to exp2, got member=%+v isFull=%v err=%v", mFull, isFull, err)
+	}
+
+	// - Guest can now claim their item on exp1 and splits update live!
+	updatedExp1, err := env.s.SetItemClaims(ctx, exp1Detail.Expense.ID, exp1Detail.Items[0].ID, SetItemClaimsInput{
+		MemberID: guestMem.ID,
+		On:       boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("guest claiming item on exp1 failed: %v", err)
+	}
+	if sp := splitMap(updatedExp1.Expense.Splits); sp[guestMem.ID].ShareMinor != 8000 {
+		t.Fatalf("expected guest share 8000, got %+v", sp)
 	}
 }

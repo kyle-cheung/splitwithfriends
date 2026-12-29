@@ -11,18 +11,13 @@
     parseToMinor,
   } from '../currency';
   import { compressReceiptImage } from '../imageCompress';
-  import {
-    QUANTITY_SCALE,
-    formatQuantityMilli,
-    parseQuantityToMilli,
-  } from '../itemized';
   import { extractErrorMessage, getGroupColor } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
-    CreateItemPayload,
-    CreateReceiptFirstPayload,
+    CreateItemizedExpenseInput,
+    CreateReceiptFirstExpenseInput,
     CreateReceiptFirstResponse,
-    ExtraChargeMode,
+    ExpenseItemInput,
     Group,
     GroupMember,
     ReceiptDiscrepancy,
@@ -105,10 +100,9 @@
   let tipInput = $state('');
   let feeInput = $state('');
   let discountInput = $state('');
-  let extraChargeMode = $state<ExtraChargeMode>('proportional');
   let items = $state<DraftLineItem[]>([]);
 
-  let submittingMode = $state<'allocate' | 'share' | null>(null);
+  let submitting = $state(false);
   let submitError = $state<string | null>(null);
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -132,6 +126,15 @@
       qty,
       amount,
     };
+  }
+
+  function parseDiscreteQuantity(raw: string): number | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return 1;
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(n) || n < 1 || n > 999) return null;
+    return n;
   }
 
   function todayISO(): string {
@@ -341,9 +344,8 @@
     tipInput = '';
     feeInput = '';
     discountInput = '';
-    extraChargeMode = 'proportional';
     items = [makeItem()];
-    submittingMode = null;
+    submitting = false;
     submitError = null;
   }
 
@@ -494,7 +496,7 @@
 
   // Live exact-integer totals
   let parsedItems = $derived.by(() => {
-    const valid: CreateItemPayload[] = [];
+    const valid: ExpenseItemInput[] = [];
     let subtotal = 0;
     let invalidRowCount = 0;
 
@@ -503,16 +505,16 @@
       const hasAny = desc !== '' || row.amount.trim() !== '';
       if (!hasAny) continue;
 
-      const qtyMilli = parseQuantityToMilli(row.qty);
+      const qty = parseDiscreteQuantity(row.qty);
       const amtMinor = parseToMinor(row.amount, currency);
-      if (!desc || !qtyMilli || amtMinor === null || amtMinor <= 0) {
+      if (!desc || qty === null || amtMinor === null || amtMinor <= 0) {
         invalidRowCount++;
         continue;
       }
       subtotal += amtMinor;
       valid.push({
         description: desc,
-        quantity_milli: qtyMilli,
+        quantity: qty,
         amount_minor: amtMinor,
       });
     }
@@ -555,13 +557,15 @@
   let canSubmit = $derived(
     showReviewForm &&
       !scanning &&
-      submittingMode === null &&
+      !submitting &&
       title.trim().length > 0 &&
       parsedItems.valid.length > 0 &&
       parsedItems.invalidRowCount === 0 &&
       extrasValid &&
       computedTotalMinor > 0 &&
-      (destinationGroupId !== NEW_GROUP_VALUE || newGroupName.trim().length > 0),
+      (destinationGroupId === NEW_GROUP_VALUE
+        ? newGroupName.trim().length > 0
+        : Boolean(paidByMemberId)),
   );
 
   async function processImageFile(rawFile: File): Promise<void> {
@@ -620,13 +624,19 @@
           ext.discount_minor > 0 ? minorToInputString(ext.discount_minor, currency) : '';
 
         if (ext.items && ext.items.length > 0) {
-          items = ext.items.map((it) =>
-            makeItem(
+          items = ext.items.map((it) => {
+            const discreteQty =
+              typeof it.quantity === 'number' &&
+              Number.isFinite(it.quantity) &&
+              it.quantity >= 1
+                ? Math.max(1, Math.round(it.quantity))
+                : Math.max(1, Math.round((it.quantity_milli ?? 1000) / 1000));
+            return makeItem(
               it.description,
-              formatQuantityMilli(it.quantity_milli || QUANTITY_SCALE),
+              String(discreteQty),
               minorToInputString(it.amount_minor, currency),
-            ),
-          );
+            );
+          });
         } else {
           items = [makeItem()];
         }
@@ -693,71 +703,65 @@
     return out;
   }
 
-  async function copyClaimLinkUrl(token: string): Promise<void> {
-    const url = `${window.location.origin}/claim/${token}`;
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = url;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-  }
-
-  async function handleSubmit(createShareLink: boolean): Promise<void> {
+  async function handleSubmit(): Promise<void> {
     if (!canSubmit) return;
-    submittingMode = createShareLink ? 'share' : 'allocate';
+    submitting = true;
     submitError = null;
 
     try {
-      const payload: CreateReceiptFirstPayload = {
-        title: title.trim(),
-        expense_date: expenseDate || undefined,
-        currency,
-        extra_charge_mode: extraChargeMode,
-        tax_minor: parsedTaxMinor,
-        tip_minor: parsedTipMinor,
-        fee_minor: parsedFeeMinor,
-        discount_minor: parsedDiscountMinor,
-        items: parsedItems.valid,
-        receipt_id: receiptId,
-        finalize: false,
-        create_share_link: createShareLink,
-      };
+      let result: CreateReceiptFirstResponse;
 
       if (destinationGroupId === NEW_GROUP_VALUE) {
-        payload.group_name = newGroupName.trim();
+        const payload: CreateReceiptFirstExpenseInput = {
+          group_name: newGroupName.trim(),
+          title: title.trim(),
+          expense_date: expenseDate || undefined,
+          currency,
+          tax_minor: parsedTaxMinor,
+          tip_minor: parsedTipMinor,
+          fee_minor: parsedFeeMinor,
+          discount_minor: parsedDiscountMinor,
+          items: parsedItems.valid,
+          receipt_id: receiptId,
+        };
         const friends = parseFriendNames(friendNamesInput);
         if (friends.length > 0) {
           payload.initial_members = friends;
         }
+        result = await api.receipts.createExpense(payload);
       } else {
-        payload.group_id = destinationGroupId;
-        if (paidByMemberId) {
-          payload.paid_by_member_id = paidByMemberId;
+        const targetGroup = selectedGroup;
+        if (!targetGroup) {
+          throw new Error('Selected group is no longer available');
         }
+        const payload: CreateItemizedExpenseInput = {
+          title: title.trim(),
+          expense_date: expenseDate || undefined,
+          paid_currency: currency,
+          settle_currency: currency,
+          paid_by_member_id: paidByMemberId,
+          tax_minor: parsedTaxMinor,
+          tip_minor: parsedTipMinor,
+          fee_minor: parsedFeeMinor,
+          discount_minor: parsedDiscountMinor,
+          items: parsedItems.valid,
+          receipt_id: receiptId,
+        };
+        const detail = await api.itemized.create(targetGroup.id, payload);
+        result = {
+          group: targetGroup,
+          created_group: false,
+          detail,
+        };
       }
 
-      const result = await api.receipts.createExpense(payload);
-
-      if (createShareLink && result.share_link?.token) {
-        await copyClaimLinkUrl(result.share_link.token);
-        toast.success('Itemized expense created & claim link copied');
-      } else {
-        toast.success(`Created "${result.expense.title}"`);
-      }
-
+      toast.success(`Saved "${result.detail.expense.title}"`);
       await onCreated(result);
       onClose();
     } catch (err) {
-      submitError = extractErrorMessage(err, 'Could not create itemized expense');
+      submitError = extractErrorMessage(err, 'Could not save itemized expense');
     } finally {
-      submittingMode = null;
+      submitting = false;
     }
   }
 </script>
@@ -767,7 +771,7 @@
   {onClose}
   size="lg"
   title="Scan receipt or itemize"
-  subtitle="Extract line items with AI or enter them manually, then allocate or send a claim link."
+  subtitle="Extract line items with AI or enter them manually, then claim items live."
 >
   <div class="srm-root">
     <!-- Top Mode Switcher -->
@@ -1156,11 +1160,11 @@
               />
               <input
                 type="text"
-                inputmode="decimal"
+                inputmode="numeric"
                 class="input mono-num srm-item-qty"
                 bind:value={row.qty}
                 placeholder="1"
-                title="Quantity (e.g. 1, 4, 1.5)"
+                title="Quantity (whole number, e.g. 1, 2, 4)"
                 aria-label="Item {idx + 1} quantity"
               />
               <div class="srm-money-cell">
@@ -1193,7 +1197,7 @@
         </button>
       </div>
 
-      <!-- Tax, Tip, Fee, Discount & Extra Charge Mode -->
+      <!-- Tax, Tip, Fee & Discount -->
       <div class="srm-extras-grid">
         <label class="srm-field">
           <span class="srm-label">Tax</span>
@@ -1252,32 +1256,8 @@
         </label>
       </div>
 
-      <!-- Extra Charge Mode + Live Computed Total Bar -->
+      <!-- Live Computed Total Bar -->
       <div class="srm-summary-bar">
-        <div class="srm-mode-row">
-          <span class="srm-mode-label">Tax &amp; tip split</span>
-          <div class="srm-seg" role="radiogroup" aria-label="Tax and tip split mode">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={extraChargeMode === 'proportional'}
-              class="srm-seg-btn {extraChargeMode === 'proportional' ? 'active' : ''}"
-              onclick={() => (extraChargeMode = 'proportional')}
-            >
-              Proportional
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={extraChargeMode === 'equal'}
-              class="srm-seg-btn {extraChargeMode === 'equal' ? 'active' : ''}"
-              onclick={() => (extraChargeMode = 'equal')}
-            >
-              Equal
-            </button>
-          </div>
-        </div>
-
         <div class="srm-total-row">
           <span class="srm-total-formula mono-num">
             Subtotal {formatMinor(parsedItems.subtotal, currency)}
@@ -1302,7 +1282,7 @@
     <button
       type="button"
       class="btn"
-      disabled={submittingMode !== null}
+      disabled={submitting}
       onclick={onClose}
     >
       Cancel
@@ -1311,22 +1291,11 @@
     {#if showReviewForm}
       <button
         type="button"
-        class="btn"
-        disabled={!canSubmit}
-        onclick={() => void handleSubmit(false)}
-      >
-        {submittingMode === 'allocate' ? 'Creating…' : 'Create & Allocate'}
-      </button>
-      <button
-        type="button"
         class="btn btn-primary"
         disabled={!canSubmit}
-        onclick={() => void handleSubmit(true)}
+        onclick={() => void handleSubmit()}
       >
-        <Icon name="link" size={13} />
-        <span>
-          {submittingMode === 'share' ? 'Creating…' : 'Create & Copy Claim Link'}
-        </span>
+        {submitting ? 'Saving…' : 'Save expense'}
       </button>
     {/if}
   {/snippet}
@@ -1827,46 +1796,6 @@
     border-radius: var(--radius-md);
     border: 1px solid var(--border-hairline);
     background: var(--bg-sidebar);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .srm-mode-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .srm-mode-label {
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-  }
-
-  .srm-seg {
-    display: inline-flex;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-    gap: 2px;
-  }
-
-  .srm-seg-btn {
-    height: 22px;
-    padding: 0 8px;
-    border-radius: var(--radius-xs);
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-  }
-
-  .srm-seg-btn.active {
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
-    box-shadow: var(--shadow-xs);
   }
 
   .srm-total-row {
@@ -1874,8 +1803,6 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 10px;
-    padding-top: 7px;
-    border-top: 1px solid var(--border-subtle);
   }
 
   .srm-total-formula {

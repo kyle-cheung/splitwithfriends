@@ -16,85 +16,50 @@ import (
 
 // Sentinel errors returned by itemized expense store operations.
 var (
-	ErrNotItemizedExpense      = errors.New("expense is not itemized")
-	ErrExpenseItemNotFound     = errors.New("expense item not found")
-	ErrAllocationNotFound      = errors.New("expense item allocation not found")
-	ErrOverAllocated           = errors.New("item allocation exceeds item quantity")
-	ErrUnallocatedItemsRemain  = errors.New("unallocated items remain")
-	ErrInvalidMember           = errors.New("member does not belong to this group")
-	ErrInvalidResolveStrategy  = errors.New("invalid unallocated resolution strategy")
-	ErrInvalidItemDescription  = errors.New("item description must not be empty")
+	ErrForbidden              = errors.New("forbidden")
+	ErrInvalidInput           = errors.New("invalid input")
+	ErrNotItemizedExpense     = errors.New("expense is not itemized")
+	ErrExpenseItemNotFound    = errors.New("expense item not found")
+	ErrInvalidMember          = errors.New("member does not belong to this group")
+	ErrInvalidItemDescription = errors.New("item description must not be empty")
 )
-
-// OverAllocatedError reports an allocation request exceeding an item's remaining quantity.
-type OverAllocatedError struct {
-	ItemID                 string
-	ItemQuantityMilli      int64
-	AllocatedQuantityMilli int64
-	RequestedQuantityMilli int64
-	RemainingQuantityMilli int64
-}
-
-func (e *OverAllocatedError) Error() string {
-	return fmt.Sprintf(
-		"allocation on item %s requests %d milli-units, but only %d of %d remain",
-		e.ItemID, e.RequestedQuantityMilli, e.RemainingQuantityMilli, e.ItemQuantityMilli,
-	)
-}
-
-func (e *OverAllocatedError) Unwrap() error {
-	return ErrOverAllocated
-}
-
-// ResolveUnallocatedStrategy controls how FinalizeItemizedExpense handles remaining
-// unallocated item quantities.
-type ResolveUnallocatedStrategy string
-
-const (
-	ResolveStrategyNone           ResolveUnallocatedStrategy = "none"
-	ResolveStrategyAssignToMember ResolveUnallocatedStrategy = "assign_to_member"
-	ResolveStrategySplitEqually   ResolveUnallocatedStrategy = "split_equally"
-)
-
-// ItemAllocationInput specifies a quantity slice and participating members for an item.
-type ItemAllocationInput struct {
-	QuantityMilli int64
-	MemberIDs     []string
-}
 
 // ExpenseItemInput describes a line item to create on an itemized expense.
 type ExpenseItemInput struct {
 	Description    string
-	QuantityMilli  int64 // defaults to domain.QuantityScale (1000) when 0
+	Quantity       int // defaults to 1 when 0; must be >= 1
 	UnitPriceMinor *int64
 	AmountMinor    int64
-	Allocations    []ItemAllocationInput
+	// Optional initial claims:
+	// - UnitClaimants maps 1-indexed unit_index (1..Quantity) -> member IDs.
+	// - MemberIDs (shorthand when UnitClaimants is nil) applies to all units 1..Quantity.
+	UnitClaimants map[int][]string
+	MemberIDs     []string
 }
 
-// CreateItemizedExpenseInput carries validated parameters to create a new itemized expense.
+// CreateItemizedExpenseInput carries validated parameters to create a live itemized expense.
 type CreateItemizedExpenseInput struct {
-	GroupID         string
-	Title           string
-	PaidCurrency    string
-	SettleCurrency  string
-	FXRateMicros    *int64
-	FXSource        *domain.FXSource
-	PaidAmountMinor *int64
-	PaidByMemberID  string
-	ExpenseDate     string
-	CreatedBy       string
-	TaxMinor        int64
-	TipMinor        int64
-	FeeMinor        int64
-	DiscountMinor   int64
-	ExtraChargeMode domain.ExtraChargeMode
-	Items           []ExpenseItemInput
-	ReceiptID       *string
-	Finalize        bool
+	GroupID           string
+	Title             string
+	PaidCurrency      string
+	SettleCurrency    string
+	FXRateMicros      *int64
+	FXSource          *domain.FXSource
+	PaidAmountMinor   *int64
+	SettleAmountMinor *int64
+	PaidByMemberID    string
+	ExpenseDate       string
+	CreatedBy         string
+	TaxMinor          int64
+	TipMinor          int64
+	FeeMinor          int64
+	DiscountMinor     int64
+	Items             []ExpenseItemInput
+	ReceiptID         *string
 }
 
-// CreateReceiptFirstExpenseInput supports creating an itemized expense (and optionally
-// auto-creating a new group and scoped share link) atomically in a single transaction.
+// CreateReceiptFirstExpenseInput supports creating a live itemized expense (and optionally
+// auto-creating a new group and durable share token) atomically in a single transaction.
 type CreateReceiptFirstExpenseInput struct {
 	GroupID            string
 	GroupName          string
@@ -109,56 +74,69 @@ type CreateReceiptFirstExpenseInput struct {
 	TipMinor           int64
 	FeeMinor           int64
 	DiscountMinor      int64
-	ExtraChargeMode    domain.ExtraChargeMode
 	Items              []ExpenseItemInput
 	ReceiptID          *string
-	Finalize           bool
-	CreateShareLink    bool
-	ShareLinkExpiresAt *time.Time
+	CreateShareToken   bool
 }
 
 // ReceiptFirstExpenseResult returns the created/target group, members, itemized detail,
-// and optional share link produced by CreateReceiptFirstExpense.
+// and optional durable share token produced by CreateReceiptFirstExpense.
 type ReceiptFirstExpenseResult struct {
-	Group     *domain.Group            `json:"group"`
-	Members   []domain.GroupMember     `json:"members"`
-	Detail    *ItemizedExpenseDetail   `json:"detail"`
-	ShareLink *domain.ExpenseShareLink `json:"share_link,omitempty"`
+	Group      *domain.Group          `json:"group"`
+	Members    []domain.GroupMember   `json:"members"`
+	Detail     *ItemizedExpenseDetail `json:"detail"`
+	ShareToken string                 `json:"share_token,omitempty"`
 }
 
-// ItemizedExpenseDetail bundles an itemized expense with its line items, allocations,
-// attached receipt ID, and deterministic integer calculation breakdown.
+// ItemizedExpenseDetail bundles a live itemized expense with its line items, claims,
+// eligible members, deterministic compilation summary, and receipt metadata.
 type ItemizedExpenseDetail struct {
-	Expense     *domain.Expense             `json:"expense"`
-	Items       []domain.ExpenseItem        `json:"items"`
-	ReceiptID   *string                     `json:"receipt_id,omitempty"`
-	Calculation *domain.ItemizedCalculation `json:"calculation"`
+	Expense    *domain.Expense             `json:"expense"`
+	Items      []domain.ExpenseItem        `json:"items"`
+	Members    []domain.GroupMember        `json:"members"`
+	Summary    split.ItemizedCompileResult `json:"summary"`
+	HasReceipt bool                        `json:"has_receipt"`
+	ReceiptID  *string                     `json:"receipt_id,omitempty"`
 }
 
-// ItemizationPatch updates extra charges, extra charge mode, items, and/or receipt link.
-type ItemizationPatch struct {
-	TaxMinor        *int64
-	TipMinor        *int64
-	FeeMinor        *int64
-	DiscountMinor   *int64
-	ExtraChargeMode *domain.ExtraChargeMode
-	Items           *[]ExpenseItemInput
-	ReceiptID       *string
-	ActorUserID     string
+// UpdateItemizedExpenseInput updates metadata, extra charges, and/or replaces items on an itemized expense.
+type UpdateItemizedExpenseInput struct {
+	Title          *string
+	ExpenseDate    *string
+	PaidByMemberID *string
+	TaxMinor       *int64
+	TipMinor       *int64
+	FeeMinor       *int64
+	DiscountMinor  *int64
+	Items          *[]ExpenseItemInput
+	ReceiptID      *string
+	ActorUserID    string
 }
 
-// ExpenseItemPatch updates mutable fields on a single line item.
-type ExpenseItemPatch struct {
+// UpdateExpenseItemInput updates mutable fields on a single line item.
+type UpdateExpenseItemInput struct {
 	Description    *string
-	QuantityMilli  *int64
+	Quantity       *int
 	UnitPriceMinor *int64
 	ClearUnitPrice bool
 	AmountMinor    *int64
 	Position       *int
 }
 
-// CreateItemizedExpense atomically creates an itemized expense, its items, optional
-// initial allocations, optional receipt link, and (when Finalize is true) compiled splits.
+// SetItemClaimsInput updates claims on all units (UnitIndex == nil) or a specific unit (1..Quantity).
+type SetItemClaimsInput struct {
+	// UnitIndex nil means apply to ALL units 1..item.Quantity; non-nil (1..Quantity) applies to that single unit.
+	UnitIndex *int
+	// Mode A: toggle a single member on/off. When On is nil, toggles based on current state.
+	MemberID string
+	On       *bool
+	// Mode B: replace the exact set of claimants (for 1-tap All, Clear, + picker).
+	// Used when MemberID == "" (MemberIDs may be empty slice to clear all claims on target unit(s)).
+	MemberIDs []string
+}
+
+// CreateItemizedExpense atomically creates a live itemized expense, inserts its items and
+// optional initial claims, links an optional receipt, and immediately compiles expense_splits.
 func (s *Store) CreateItemizedExpense(ctx context.Context, in CreateItemizedExpenseInput) (*ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -177,9 +155,9 @@ func (s *Store) CreateItemizedExpense(ctx context.Context, in CreateItemizedExpe
 	return detail, nil
 }
 
-// CreateReceiptFirstExpense atomically creates an itemized expense, optionally auto-creating
+// CreateReceiptFirstExpense atomically creates a live itemized expense, optionally auto-creating
 // a new group (with owner + placeholder members) when GroupID is empty, linking an optional
-// receipt, and optionally creating a scoped claim share link.
+// receipt, and optionally generating a durable share token on the expense.
 func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptFirstExpenseInput) (*ReceiptFirstExpenseResult, error) {
 	userID := strings.TrimSpace(in.UserID)
 	if userID == "" {
@@ -367,32 +345,31 @@ func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptF
 	}
 
 	detail, err := createItemizedExpenseTx(ctx, tx, CreateItemizedExpenseInput{
-		GroupID:         group.ID,
-		Title:           in.Title,
-		PaidCurrency:    currency,
-		SettleCurrency:  currency,
-		PaidByMemberID:  paidByMemberID,
-		ExpenseDate:     expDate,
-		CreatedBy:       userID,
-		TaxMinor:        in.TaxMinor,
-		TipMinor:        in.TipMinor,
-		FeeMinor:        in.FeeMinor,
-		DiscountMinor:   in.DiscountMinor,
-		ExtraChargeMode: in.ExtraChargeMode,
-		Items:           in.Items,
-		ReceiptID:       in.ReceiptID,
-		Finalize:        in.Finalize,
+		GroupID:        group.ID,
+		Title:          in.Title,
+		PaidCurrency:   currency,
+		SettleCurrency: currency,
+		PaidByMemberID: paidByMemberID,
+		ExpenseDate:    expDate,
+		CreatedBy:      userID,
+		TaxMinor:       in.TaxMinor,
+		TipMinor:       in.TipMinor,
+		FeeMinor:       in.FeeMinor,
+		DiscountMinor:  in.DiscountMinor,
+		Items:          in.Items,
+		ReceiptID:      in.ReceiptID,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	var shareLink *domain.ExpenseShareLink
-	if in.CreateShareLink {
-		shareLink, err = createExpenseShareLinkTx(ctx, tx, detail.Expense.ID, userID, in.ShareLinkExpiresAt)
+	var shareToken string
+	if in.CreateShareToken {
+		shareToken, err = getOrCreateExpenseShareTokenTx(ctx, tx, detail.Expense.ID, false)
 		if err != nil {
 			return nil, err
 		}
+		detail.Expense.HasShareToken = true
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -400,10 +377,10 @@ func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptF
 	}
 
 	return &ReceiptFirstExpenseResult{
-		Group:     group,
-		Members:   members,
-		Detail:    detail,
-		ShareLink: shareLink,
+		Group:      group,
+		Members:    members,
+		Detail:     detail,
+		ShareToken: shareToken,
 	}, nil
 }
 
@@ -433,43 +410,30 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 		return nil, ErrInvalidMember
 	}
 
-	mode := in.ExtraChargeMode
-	if mode == "" {
-		mode = domain.ExtraChargeModeProportional
-	}
-
 	now := time.Now().UTC().Truncate(time.Second)
 	expID := NewID("exp")
-	builtItems, err := buildExpenseItemsFromInputs(expID, in.Items, memberSet, in.CreatedBy, now)
+	builtItems, err := buildExpenseItemsFromInputs(expID, in.Items, memberSet, now)
 	if err != nil {
 		return nil, err
 	}
 
-	calc, err := split.ComputeItemized(split.ItemizedInput{
-		Items:           builtItems,
-		TaxMinor:        in.TaxMinor,
-		TipMinor:        in.TipMinor,
-		FeeMinor:        in.FeeMinor,
-		DiscountMinor:   in.DiscountMinor,
-		ExtraChargeMode: mode,
-	})
+	var targetSettleMinor int64
+	if in.SettleAmountMinor != nil {
+		if *in.SettleAmountMinor <= 0 {
+			return nil, domain.ErrAmountNotPositive
+		}
+		if *in.SettleAmountMinor > domain.MaxAmountMinor {
+			return nil, domain.ErrAmountOverflow
+		}
+		targetSettleMinor = *in.SettleAmountMinor
+	}
+
+	summary, err := compileItemsForExpense(in.PaidByMemberID, builtItems, in.TaxMinor, in.TipMinor, in.FeeMinor, in.DiscountMinor, targetSettleMinor)
 	if err != nil {
 		return nil, err
 	}
-	if calc.TotalMinor > domain.MaxAmountMinor {
-		return nil, domain.ErrAmountOverflow
-	}
-	if in.Finalize && !calc.IsComplete {
-		return nil, ErrUnallocatedItemsRemain
-	}
 
-	allocStatus := domain.AllocationStatusPending
-	if in.Finalize {
-		allocStatus = domain.AllocationStatusFinalized
-	}
-
-	settleAmount := calc.TotalMinor
-	paidAmount := settleAmount
+	paidAmount := summary.TotalMinor
 	if in.PaidAmountMinor != nil {
 		if *in.PaidAmountMinor <= 0 {
 			return nil, domain.ErrAmountNotPositive
@@ -479,6 +443,7 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 		}
 		paidAmount = *in.PaidAmountMinor
 	}
+	settleAmount := summary.SettleTotalMinor
 
 	var fxRateVal, fxSourceVal any
 	if in.FXRateMicros != nil {
@@ -495,10 +460,9 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 			id, group_id, title, paid_currency, paid_amount_minor,
 			settle_currency, settle_amount_minor, fx_rate_micros, fx_source,
 			paid_by_member_id, split_type, split_scope,
-			allocation_status, subtotal_minor, tax_minor, tip_minor,
-			fee_minor, discount_minor, extra_charge_mode,
+			subtotal_minor, tax_minor, tip_minor, fee_minor, discount_minor,
 			expense_date, created_by, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'itemized', 'selected_members', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'itemized', 'selected_members', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		expID,
 		group.ID,
 		strings.TrimSpace(in.Title),
@@ -509,13 +473,11 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 		fxRateVal,
 		fxSourceVal,
 		in.PaidByMemberID,
-		string(allocStatus),
-		calc.ItemsSubtotalMinor,
+		summary.ItemsSubtotalMinor,
 		in.TaxMinor,
 		in.TipMinor,
 		in.FeeMinor,
 		in.DiscountMinor,
-		string(mode),
 		in.ExpenseDate,
 		in.CreatedBy,
 		nowStr,
@@ -534,31 +496,24 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 		}
 	}
 
-	if in.Finalize {
-		for _, sp := range calc.Splits {
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO expense_splits (expense_id, member_id, share_minor, input_value_minor, settled_minor, settled_at)
-				 VALUES (?, ?, ?, NULL, 0, NULL)`,
-				expID,
-				sp.MemberID,
-				sp.ShareMinor,
-			); err != nil {
-				return nil, fmt.Errorf("insert finalized itemized split: %w", err)
-			}
-		}
+	exp, err := getExpenseWithExec(ctx, tx, expID, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
+		return nil, err
 	}
 
-	return getItemizedDetailWithExec(ctx, tx, expID)
+	return getItemizedExpenseDetailWithExec(ctx, tx, expID)
 }
 
-// GetItemizedDetail loads an itemized expense, all of its items and allocations,
-// attached receipt ID, and computes the full deterministic split.ComputeItemized breakdown.
-func (s *Store) GetItemizedDetail(ctx context.Context, expenseID string) (*ItemizedExpenseDetail, error) {
-	return getItemizedDetailWithExec(ctx, s.db, expenseID)
+// GetItemizedExpenseDetail loads a live itemized expense with its items, claims,
+// eligible members, deterministic summary breakdown, and receipt metadata.
+func (s *Store) GetItemizedExpenseDetail(ctx context.Context, expenseID string) (*ItemizedExpenseDetail, error) {
+	return getItemizedExpenseDetailWithExec(ctx, s.db, expenseID)
 }
 
-func getItemizedDetailWithExec(ctx context.Context, exec queryExecutor, expenseID string) (*ItemizedExpenseDetail, error) {
+func getItemizedExpenseDetailWithExec(ctx context.Context, exec queryExecutor, expenseID string) (*ItemizedExpenseDetail, error) {
 	exp, err := getExpenseWithExec(ctx, exec, expenseID, false)
 	if err != nil {
 		return nil, err
@@ -567,38 +522,43 @@ func getItemizedDetailWithExec(ctx context.Context, exec queryExecutor, expenseI
 		return nil, ErrNotItemizedExpense
 	}
 
-	items, err := loadExpenseItemsWithAllocations(ctx, exec, expenseID)
+	items, err := loadExpenseItemsWithClaims(ctx, exec, expenseID)
 	if err != nil {
 		return nil, err
 	}
 
-	calc, err := split.ComputeItemized(split.ItemizedInput{
-		Items:           items,
-		TaxMinor:        exp.TaxMinor,
-		TipMinor:        exp.TipMinor,
-		FeeMinor:        exp.FeeMinor,
-		DiscountMinor:   exp.DiscountMinor,
-		ExtraChargeMode: exp.ExtraChargeMode,
-	})
+	members, err := loadEligibleMembersForExpenseWithExec(ctx, exec, exp.GroupID, exp.ID)
 	if err != nil {
 		return nil, err
 	}
 
+	var settleOverride int64
+	if isFXExpense(exp) {
+		settleOverride = exp.SettleAmountMinor
+	}
+	summary, err := compileItemsForExpense(exp.PaidByMemberID, items, exp.TaxMinor, exp.TipMinor, exp.FeeMinor, exp.DiscountMinor, settleOverride)
+	if err != nil {
+		return nil, err
+	}
+
+	hasReceipt := exp.ReceiptID != nil && strings.TrimSpace(*exp.ReceiptID) != ""
 	return &ItemizedExpenseDetail{
-		Expense:     exp,
-		Items:       items,
-		ReceiptID:   exp.ReceiptID,
-		Calculation: calc,
+		Expense:    exp,
+		Items:      items,
+		Members:    members,
+		Summary:    summary,
+		HasReceipt: hasReceipt,
+		ReceiptID:  exp.ReceiptID,
 	}, nil
 }
 
-// UpdateItemization updates tax/tip/fee/discount, extra_charge_mode, optional full items
-// replacement, and optional receipt attachment on an itemized expense.
-// Enforces active-settlement guards whenever the expense is finalized.
-func (s *Store) UpdateItemization(ctx context.Context, expenseID string, patch ItemizationPatch) (*ItemizedExpenseDetail, error) {
+// UpdateItemizedExpense updates title, date, payer, extra charges, optional items replacement,
+// and/or receipt link on an itemized expense, recompiling live splits atomically while enforcing
+// active-settlement guards.
+func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in UpdateItemizedExpenseInput) (*ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin update itemization tx: %w", err)
+		return nil, fmt.Errorf("begin update itemized expense tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -610,30 +570,61 @@ func (s *Store) UpdateItemization(ctx context.Context, expenseID string, patch I
 		return nil, ErrNotItemizedExpense
 	}
 
-	if patch.TaxMinor != nil {
-		exp.TaxMinor = *patch.TaxMinor
+	if in.Title != nil {
+		trimmed := strings.TrimSpace(*in.Title)
+		if trimmed == "" {
+			return nil, ErrInvalidInput
+		}
+		exp.Title = trimmed
 	}
-	if patch.TipMinor != nil {
-		exp.TipMinor = *patch.TipMinor
+	if in.ExpenseDate != nil {
+		trimmed := strings.TrimSpace(*in.ExpenseDate)
+		if trimmed == "" {
+			return nil, ErrInvalidInput
+		}
+		exp.ExpenseDate = trimmed
 	}
-	if patch.FeeMinor != nil {
-		exp.FeeMinor = *patch.FeeMinor
+	if in.PaidByMemberID != nil {
+		newPayer := strings.TrimSpace(*in.PaidByMemberID)
+		if newPayer != exp.PaidByMemberID {
+			hasSettled, err := expenseHasSettledSplits(ctx, tx, exp.ID, exp.Splits)
+			if err != nil {
+				return nil, err
+			}
+			if hasSettled {
+				return nil, ErrExpenseHasSettlements
+			}
+			eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := eligibleSet[newPayer]; !ok {
+				return nil, ErrInvalidMember
+			}
+			exp.PaidByMemberID = newPayer
+		}
 	}
-	if patch.DiscountMinor != nil {
-		exp.DiscountMinor = *patch.DiscountMinor
+	if in.TaxMinor != nil {
+		exp.TaxMinor = *in.TaxMinor
 	}
-	if patch.ExtraChargeMode != nil {
-		exp.ExtraChargeMode = *patch.ExtraChargeMode
+	if in.TipMinor != nil {
+		exp.TipMinor = *in.TipMinor
+	}
+	if in.FeeMinor != nil {
+		exp.FeeMinor = *in.FeeMinor
+	}
+	if in.DiscountMinor != nil {
+		exp.DiscountMinor = *in.DiscountMinor
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if patch.Items != nil {
-		memberSet, err := loadGroupMemberIDSetTx(ctx, tx, exp.GroupID)
+	if in.Items != nil {
+		eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 		if err != nil {
 			return nil, err
 		}
-		builtItems, err := buildExpenseItemsFromInputs(exp.ID, *patch.Items, memberSet, patch.ActorUserID, now)
+		builtItems, err := buildExpenseItemsFromInputs(exp.ID, *in.Items, eligibleSet, now)
 		if err != nil {
 			return nil, err
 		}
@@ -645,29 +636,30 @@ func (s *Store) UpdateItemization(ctx context.Context, expenseID string, patch I
 		}
 	}
 
-	if patch.ReceiptID != nil && strings.TrimSpace(*patch.ReceiptID) != "" {
-		if err := attachReceiptToExpenseTx(ctx, tx, *patch.ReceiptID, exp.ID, exp.GroupID, patch.ActorUserID); err != nil {
+	if in.ReceiptID != nil && strings.TrimSpace(*in.ReceiptID) != "" {
+		if err := attachReceiptToExpenseTx(ctx, tx, *in.ReceiptID, exp.ID, exp.GroupID, in.ActorUserID); err != nil {
 			return nil, err
 		}
 	}
 
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
 		return nil, err
 	}
 
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
 	if err != nil {
 		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit update itemization tx: %w", err)
+		return nil, fmt.Errorf("commit update itemized expense tx: %w", err)
 	}
 	return detail, nil
 }
 
-// AddExpenseItem appends a new line item (with optional initial allocations) to an itemized expense.
-func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in ExpenseItemInput, actorUserID string) (*domain.ExpenseItem, *ItemizedExpenseDetail, error) {
+// AddExpenseItem appends a new line item (with optional initial claims) to a live itemized
+// expense and recompiles expense_splits in the same transaction.
+func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in ExpenseItemInput) (*domain.ExpenseItem, *ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin add expense item tx: %w", err)
@@ -682,7 +674,7 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 		return nil, nil, ErrNotItemizedExpense
 	}
 
-	memberSet, err := loadGroupMemberIDSetTx(ctx, tx, exp.GroupID)
+	eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -697,7 +689,7 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
-	built, err := buildExpenseItemsFromInputs(exp.ID, []ExpenseItemInput{in}, memberSet, actorUserID, now)
+	built, err := buildExpenseItemsFromInputs(exp.ID, []ExpenseItemInput{in}, eligibleSet, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -707,11 +699,11 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 		return nil, nil, err
 	}
 
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
 		return nil, nil, err
 	}
 
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -732,7 +724,8 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 }
 
 // UpdateExpenseItem updates a line item's description, quantity, unit price, amount, or position.
-func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string, patch ExpenseItemPatch) (*domain.ExpenseItem, *ItemizedExpenseDetail, error) {
+// If quantity shrinks, claims on unit_index > newQuantity are deleted before recompiling live splits.
+func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string, in UpdateExpenseItemInput) (*domain.ExpenseItem, *ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin update expense item tx: %w", err)
@@ -748,20 +741,20 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 	}
 
 	var (
-		desc           string
-		qtyMilli       int64
-		unitPriceNull  sql.NullInt64
-		amountMinor    int64
-		position       int
+		desc          string
+		qty           int
+		unitPriceNull sql.NullInt64
+		amountMinor   int64
+		position      int
 	)
 	err = tx.QueryRowContext(
 		ctx,
-		`SELECT description, quantity_milli, unit_price_minor, amount_minor, position
+		`SELECT description, quantity, unit_price_minor, amount_minor, position
 		 FROM expense_items
 		 WHERE id = ? AND expense_id = ?`,
 		itemID,
 		exp.ID,
-	).Scan(&desc, &qtyMilli, &unitPriceNull, &amountMinor, &position)
+	).Scan(&desc, &qty, &unitPriceNull, &amountMinor, &position)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, ErrExpenseItemNotFound
@@ -769,62 +762,48 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 		return nil, nil, fmt.Errorf("load expense item: %w", err)
 	}
 
-	if patch.Description != nil {
-		trimmed := strings.TrimSpace(*patch.Description)
+	oldQty := qty
+	if in.Description != nil {
+		trimmed := strings.TrimSpace(*in.Description)
 		if trimmed == "" {
 			return nil, nil, ErrInvalidItemDescription
 		}
 		desc = trimmed
 	}
-	if patch.QuantityMilli != nil {
-		if *patch.QuantityMilli <= 0 {
+	if in.Quantity != nil {
+		if *in.Quantity < 1 {
 			return nil, nil, &split.ValidationError{
 				Code:    split.ErrCodeInvalidQuantity,
-				Message: "quantity_milli must be greater than zero",
-				Details: map[string]any{"quantity_milli": *patch.QuantityMilli},
+				Message: "quantity must be at least 1",
+				Details: map[string]any{"quantity": *in.Quantity},
 			}
 		}
-		var allocatedQty int64
-		if err := tx.QueryRowContext(
-			ctx,
-			`SELECT COALESCE(SUM(quantity_milli), 0) FROM expense_item_allocations WHERE item_id = ?`,
-			itemID,
-		).Scan(&allocatedQty); err != nil {
-			return nil, nil, fmt.Errorf("sum allocated qty for item: %w", err)
-		}
-		if *patch.QuantityMilli < allocatedQty {
-			return nil, nil, &OverAllocatedError{
-				ItemID:                 itemID,
-				ItemQuantityMilli:      *patch.QuantityMilli,
-				AllocatedQuantityMilli: allocatedQty,
-				RequestedQuantityMilli: allocatedQty,
-				RemainingQuantityMilli: 0,
-			}
-		}
-		qtyMilli = *patch.QuantityMilli
+		qty = *in.Quantity
 	}
-	if patch.ClearUnitPrice {
+	if in.ClearUnitPrice {
 		unitPriceNull = sql.NullInt64{}
-	} else if patch.UnitPriceMinor != nil {
-		if *patch.UnitPriceMinor < 0 {
+	} else if in.UnitPriceMinor != nil {
+		if *in.UnitPriceMinor < 0 {
 			return nil, nil, &split.ValidationError{
 				Code:    split.ErrCodeInvalidAmount,
 				Message: "unit_price_minor must not be negative",
+				Details: map[string]any{"unit_price_minor": *in.UnitPriceMinor},
 			}
 		}
-		unitPriceNull = sql.NullInt64{Int64: *patch.UnitPriceMinor, Valid: true}
+		unitPriceNull = sql.NullInt64{Int64: *in.UnitPriceMinor, Valid: true}
 	}
-	if patch.AmountMinor != nil {
-		if *patch.AmountMinor < 0 {
+	if in.AmountMinor != nil {
+		if *in.AmountMinor < 0 {
 			return nil, nil, &split.ValidationError{
 				Code:    split.ErrCodeInvalidAmount,
 				Message: "amount_minor must not be negative",
+				Details: map[string]any{"amount_minor": *in.AmountMinor},
 			}
 		}
-		amountMinor = *patch.AmountMinor
+		amountMinor = *in.AmountMinor
 	}
-	if patch.Position != nil {
-		position = *patch.Position
+	if in.Position != nil {
+		position = *in.Position
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -832,13 +811,14 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 	if unitPriceNull.Valid {
 		unitPriceVal = unitPriceNull.Int64
 	}
+
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE expense_items
-		 SET description = ?, quantity_milli = ?, unit_price_minor = ?, amount_minor = ?, position = ?, updated_at = ?
+		 SET description = ?, quantity = ?, unit_price_minor = ?, amount_minor = ?, position = ?, updated_at = ?
 		 WHERE id = ? AND expense_id = ?`,
 		desc,
-		qtyMilli,
+		qty,
 		unitPriceVal,
 		amountMinor,
 		position,
@@ -849,11 +829,22 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 		return nil, nil, fmt.Errorf("update expense item: %w", err)
 	}
 
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
+	if qty < oldQty {
+		if _, err := tx.ExecContext(
+			ctx,
+			`DELETE FROM expense_item_claims WHERE item_id = ? AND unit_index > ?`,
+			itemID,
+			qty,
+		); err != nil {
+			return nil, nil, fmt.Errorf("prune excess unit claims: %w", err)
+		}
+	}
+
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
 		return nil, nil, err
 	}
 
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -873,8 +864,8 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 	return updatedItem, detail, nil
 }
 
-// DeleteExpenseItem removes a line item and its allocations from an itemized expense,
-// enforcing non-empty items and active-settlement guards.
+// DeleteExpenseItem removes a line item and its claims, then recompiles live splits.
+// Rejects cleanly if removing the item leaves 0 items, total <= 0, or lowers any settled member's share.
 func (s *Store) DeleteExpenseItem(ctx context.Context, expenseID, itemID string) (*ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -903,11 +894,11 @@ func (s *Store) DeleteExpenseItem(ctx context.Context, expenseID, itemID string)
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
 		return nil, err
 	}
 
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -918,289 +909,13 @@ func (s *Store) DeleteExpenseItem(ctx context.Context, expenseID, itemID string)
 	return detail, nil
 }
 
-// CreateItemAllocation atomically creates a quantity allocation on itemID inside a write
-// transaction, enforcing SUM(quantity_milli) <= item.QuantityMilli (ErrOverAllocated)
-// and group membership validation, and recompiling splits if finalized.
-func (s *Store) CreateItemAllocation(
-	ctx context.Context,
-	expenseID, itemID string,
-	quantityMilli int64,
-	memberIDs []string,
-	actorUserID string,
-) (*domain.ExpenseItemAllocation, *ItemizedExpenseDetail, error) {
-	if quantityMilli <= 0 {
-		return nil, nil, &split.ValidationError{
-			Code:    split.ErrCodeInvalidQuantity,
-			Message: "quantity_milli must be greater than zero",
-			Details: map[string]any{"quantity_milli": quantityMilli},
-		}
-	}
-
+// SetItemClaims toggles a single member or replaces the claimant set on one unit
+// (UnitIndex != nil) or all units (UnitIndex == nil) of an itemized expense line item,
+// then immediately recompiles live splits inside the same transaction.
+func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in SetItemClaimsInput) (*ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("begin create item allocation tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	if exp.SplitType != domain.SplitTypeItemized {
-		return nil, nil, ErrNotItemizedExpense
-	}
-
-	var itemQtyMilli int64
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT quantity_milli FROM expense_items WHERE id = ? AND expense_id = ?`,
-		itemID,
-		exp.ID,
-	).Scan(&itemQtyMilli); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, ErrExpenseItemNotFound
-		}
-		return nil, nil, fmt.Errorf("load item for allocation: %w", err)
-	}
-
-	memberSet, err := loadGroupMemberIDSetTx(ctx, tx, exp.GroupID)
-	if err != nil {
-		return nil, nil, err
-	}
-	sortedMembers, err := validateAllocationMembers(memberIDs, memberSet)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var allocatedQty int64
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT COALESCE(SUM(quantity_milli), 0) FROM expense_item_allocations WHERE item_id = ?`,
-		itemID,
-	).Scan(&allocatedQty); err != nil {
-		return nil, nil, fmt.Errorf("sum allocated qty: %w", err)
-	}
-
-	if allocatedQty+quantityMilli > itemQtyMilli {
-		return nil, nil, &OverAllocatedError{
-			ItemID:                 itemID,
-			ItemQuantityMilli:      itemQtyMilli,
-			AllocatedQuantityMilli: allocatedQty,
-			RequestedQuantityMilli: quantityMilli,
-			RemainingQuantityMilli: itemQtyMilli - allocatedQty,
-		}
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	nowStr := formatStoreTime(now)
-	allocID := NewID("alc")
-
-	var createdByVal any
-	var createdByPtr *string
-	if trimmed := strings.TrimSpace(actorUserID); trimmed != "" {
-		createdByVal = trimmed
-		createdByPtr = &trimmed
-	}
-
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO expense_item_allocations (id, expense_id, item_id, quantity_milli, created_by, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		allocID,
-		exp.ID,
-		itemID,
-		quantityMilli,
-		createdByVal,
-		nowStr,
-		nowStr,
-	); err != nil {
-		return nil, nil, fmt.Errorf("insert expense item allocation: %w", err)
-	}
-
-	for _, memberID := range sortedMembers {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO expense_item_allocation_members (allocation_id, member_id) VALUES (?, ?)`,
-			allocID,
-			memberID,
-		); err != nil {
-			return nil, nil, fmt.Errorf("insert allocation member: %w", err)
-		}
-	}
-
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
-		return nil, nil, err
-	}
-
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, nil, fmt.Errorf("commit create item allocation tx: %w", err)
-	}
-
-	createdAlloc := &domain.ExpenseItemAllocation{
-		ID:            allocID,
-		ExpenseID:     exp.ID,
-		ItemID:        itemID,
-		QuantityMilli: quantityMilli,
-		MemberIDs:     sortedMembers,
-		CreatedBy:     createdByPtr,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
-	return createdAlloc, detail, nil
-}
-
-// UpdateItemAllocation atomically updates an existing allocation's quantity and/or member list,
-// checking SUM(other_allocs) + quantityMilli <= item.QuantityMilli and active-settlement guards.
-func (s *Store) UpdateItemAllocation(
-	ctx context.Context,
-	expenseID, allocationID string,
-	quantityMilli int64,
-	memberIDs []string,
-) (*domain.ExpenseItemAllocation, *ItemizedExpenseDetail, error) {
-	if quantityMilli <= 0 {
-		return nil, nil, &split.ValidationError{
-			Code:    split.ErrCodeInvalidQuantity,
-			Message: "quantity_milli must be greater than zero",
-			Details: map[string]any{"quantity_milli": quantityMilli},
-		}
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("begin update item allocation tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	if exp.SplitType != domain.SplitTypeItemized {
-		return nil, nil, ErrNotItemizedExpense
-	}
-
-	var (
-		itemID       string
-		itemQtyMilli int64
-		createdBy    sql.NullString
-		createdAtRaw any
-	)
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT a.item_id, i.quantity_milli, a.created_by, a.created_at
-		 FROM expense_item_allocations a
-		 JOIN expense_items i ON i.id = a.item_id
-		 WHERE a.id = ? AND a.expense_id = ?`,
-		allocationID,
-		exp.ID,
-	).Scan(&itemID, &itemQtyMilli, &createdBy, &createdAtRaw)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, ErrAllocationNotFound
-		}
-		return nil, nil, fmt.Errorf("load item allocation: %w", err)
-	}
-
-	memberSet, err := loadGroupMemberIDSetTx(ctx, tx, exp.GroupID)
-	if err != nil {
-		return nil, nil, err
-	}
-	sortedMembers, err := validateAllocationMembers(memberIDs, memberSet)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var otherAllocatedQty int64
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT COALESCE(SUM(quantity_milli), 0)
-		 FROM expense_item_allocations
-		 WHERE item_id = ? AND id != ?`,
-		itemID,
-		allocationID,
-	).Scan(&otherAllocatedQty); err != nil {
-		return nil, nil, fmt.Errorf("sum other allocations: %w", err)
-	}
-
-	if otherAllocatedQty+quantityMilli > itemQtyMilli {
-		return nil, nil, &OverAllocatedError{
-			ItemID:                 itemID,
-			ItemQuantityMilli:      itemQtyMilli,
-			AllocatedQuantityMilli: otherAllocatedQty,
-			RequestedQuantityMilli: quantityMilli,
-			RemainingQuantityMilli: itemQtyMilli - otherAllocatedQty,
-		}
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE expense_item_allocations SET quantity_milli = ?, updated_at = ? WHERE id = ? AND expense_id = ?`,
-		quantityMilli,
-		formatStoreTime(now),
-		allocationID,
-		exp.ID,
-	); err != nil {
-		return nil, nil, fmt.Errorf("update item allocation: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_item_allocation_members WHERE allocation_id = ?`, allocationID); err != nil {
-		return nil, nil, fmt.Errorf("clear allocation members: %w", err)
-	}
-	for _, memberID := range sortedMembers {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO expense_item_allocation_members (allocation_id, member_id) VALUES (?, ?)`,
-			allocationID,
-			memberID,
-		); err != nil {
-			return nil, nil, fmt.Errorf("insert updated allocation member: %w", err)
-		}
-	}
-
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
-		return nil, nil, err
-	}
-
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, nil, fmt.Errorf("commit update item allocation tx: %w", err)
-	}
-
-	createdAt, _ := parseStoreTime(createdAtRaw)
-	var createdByPtr *string
-	if createdBy.Valid {
-		v := createdBy.String
-		createdByPtr = &v
-	}
-
-	updatedAlloc := &domain.ExpenseItemAllocation{
-		ID:            allocationID,
-		ExpenseID:     exp.ID,
-		ItemID:        itemID,
-		QuantityMilli: quantityMilli,
-		MemberIDs:     sortedMembers,
-		CreatedBy:     createdByPtr,
-		CreatedAt:     createdAt,
-		UpdatedAt:     now,
-	}
-	return updatedAlloc, detail, nil
-}
-
-// DeleteItemAllocation removes an allocation from an itemized expense and recomputes totals/splits.
-func (s *Store) DeleteItemAllocation(ctx context.Context, expenseID, allocationID string) (*ItemizedExpenseDetail, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin delete item allocation tx: %w", err)
+		return nil, fmt.Errorf("begin set item claims tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -1212,507 +927,201 @@ func (s *Store) DeleteItemAllocation(ctx context.Context, expenseID, allocationI
 		return nil, ErrNotItemizedExpense
 	}
 
-	res, err := tx.ExecContext(
+	var qty int
+	if err := tx.QueryRowContext(
 		ctx,
-		`DELETE FROM expense_item_allocations WHERE id = ? AND expense_id = ?`,
-		allocationID,
+		`SELECT quantity FROM expense_items WHERE id = ? AND expense_id = ?`,
+		itemID,
 		exp.ID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("delete item allocation: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("check deleted allocation rows: %w", err)
-	}
-	if affected == 0 {
-		return nil, ErrAllocationNotFound
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
-		return nil, err
-	}
-
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit delete item allocation tx: %w", err)
-	}
-	return detail, nil
-}
-
-// ToggleSelfClaim is a transactional 1-tap convenience helper for collaborative claiming:
-//   - If memberID is already on an allocation for itemID, removes them (deleting the allocation if sole member).
-//   - Else if remaining unallocated quantity > 0, claims min(QuantityScale, remainingQty) for memberID.
-//   - Else (item is already fully claimed by others), adds memberID to the first allocation to share it.
-func (s *Store) ToggleSelfClaim(ctx context.Context, expenseID, itemID, memberID, actorUserID string) (*ItemizedExpenseDetail, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin toggle self claim tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
-	if err != nil {
-		return nil, err
-	}
-	if exp.SplitType != domain.SplitTypeItemized {
-		return nil, ErrNotItemizedExpense
-	}
-
-	memberSet, err := loadGroupMemberIDSetTx(ctx, tx, exp.GroupID)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := memberSet[memberID]; !ok {
-		return nil, ErrInvalidMember
-	}
-
-	items, err := loadExpenseItemsWithAllocations(ctx, tx, exp.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	var targetItem *domain.ExpenseItem
-	for i := range items {
-		if items[i].ID == itemID {
-			targetItem = &items[i]
-			break
+	).Scan(&qty); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrExpenseItemNotFound
 		}
-	}
-	if targetItem == nil {
-		return nil, ErrExpenseItemNotFound
+		return nil, fmt.Errorf("load item quantity: %w", err)
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
-	nowStr := formatStoreTime(now)
-
-	// Check if memberID already participates in an allocation on this item (prefer sole-member allocation first).
-	var existingAlloc *domain.ExpenseItemAllocation
-	for i := range targetItem.Allocations {
-		a := &targetItem.Allocations[i]
-		if containsString(a.MemberIDs, memberID) {
-			if len(a.MemberIDs) == 1 {
-				existingAlloc = a
-				break
+	var targetUnits []int
+	if in.UnitIndex != nil {
+		u := *in.UnitIndex
+		if u < 1 || u > qty {
+			return nil, &split.ValidationError{
+				Code:    split.ErrCodeInvalidUnitIndex,
+				Message: fmt.Sprintf("unit_index %d out of range 1..%d", u, qty),
+				Details: map[string]any{"unit_index": u, "quantity": qty},
 			}
-			if existingAlloc == nil {
-				existingAlloc = a
-			}
+		}
+		targetUnits = []int{u}
+	} else {
+		targetUnits = make([]int, qty)
+		for i := 0; i < qty; i++ {
+			targetUnits[i] = i + 1
 		}
 	}
 
-	if existingAlloc != nil {
-		if len(existingAlloc.MemberIDs) <= 1 {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM expense_item_allocations WHERE id = ?`, existingAlloc.ID); err != nil {
-				return nil, fmt.Errorf("delete self-claimed allocation: %w", err)
+	eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	memberID := strings.TrimSpace(in.MemberID)
+	if memberID != "" {
+		// Mode A: toggle a single member on/off.
+		if _, ok := eligibleSet[memberID]; !ok {
+			return nil, ErrInvalidMember
+		}
+
+		turnOn := true
+		if in.On != nil {
+			turnOn = *in.On
+		} else {
+			// Smart toggle: if member is already claimed on all target units, turn off; else turn on.
+			var claimedCount int
+			if in.UnitIndex != nil {
+				if err := tx.QueryRowContext(
+					ctx,
+					`SELECT COUNT(1) FROM expense_item_claims WHERE item_id = ? AND unit_index = ? AND member_id = ?`,
+					itemID,
+					*in.UnitIndex,
+					memberID,
+				).Scan(&claimedCount); err != nil {
+					return nil, fmt.Errorf("check existing unit claim: %w", err)
+				}
+				turnOn = claimedCount == 0
+			} else {
+				if err := tx.QueryRowContext(
+					ctx,
+					`SELECT COUNT(1) FROM expense_item_claims WHERE item_id = ? AND member_id = ?`,
+					itemID,
+					memberID,
+				).Scan(&claimedCount); err != nil {
+					return nil, fmt.Errorf("check existing item claims: %w", err)
+				}
+				turnOn = claimedCount < qty
+			}
+		}
+
+		if turnOn {
+			for _, u := range targetUnits {
+				if _, err := tx.ExecContext(
+					ctx,
+					`INSERT OR IGNORE INTO expense_item_claims (item_id, unit_index, member_id) VALUES (?, ?, ?)`,
+					itemID,
+					u,
+					memberID,
+				); err != nil {
+					return nil, fmt.Errorf("insert item claim: %w", err)
+				}
 			}
 		} else {
-			if _, err := tx.ExecContext(
-				ctx,
-				`DELETE FROM expense_item_allocation_members WHERE allocation_id = ? AND member_id = ?`,
-				existingAlloc.ID,
-				memberID,
-			); err != nil {
-				return nil, fmt.Errorf("leave shared allocation: %w", err)
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`UPDATE expense_item_allocations SET updated_at = ? WHERE id = ?`,
-				nowStr,
-				existingAlloc.ID,
-			); err != nil {
-				return nil, fmt.Errorf("touch shared allocation updated_at: %w", err)
+			for _, u := range targetUnits {
+				if _, err := tx.ExecContext(
+					ctx,
+					`DELETE FROM expense_item_claims WHERE item_id = ? AND unit_index = ? AND member_id = ?`,
+					itemID,
+					u,
+					memberID,
+				); err != nil {
+					return nil, fmt.Errorf("delete item claim: %w", err)
+				}
 			}
 		}
 	} else {
-		var allocatedQty int64
-		for _, a := range targetItem.Allocations {
-			allocatedQty += a.QuantityMilli
+		// Mode B: replace exact set of claimants on target unit(s).
+		uniqueMembers, err := validateClaimMemberIDs(in.MemberIDs, eligibleSet)
+		if err != nil {
+			return nil, err
 		}
-		remainingQty := targetItem.QuantityMilli - allocatedQty
-
-		if remainingQty > 0 {
-			claimQty := remainingQty
-			if claimQty > domain.QuantityScale {
-				claimQty = domain.QuantityScale
-			}
-			allocID := NewID("alc")
-			var createdByVal any
-			if trimmed := strings.TrimSpace(actorUserID); trimmed != "" {
-				createdByVal = trimmed
-			}
+		for _, u := range targetUnits {
 			if _, err := tx.ExecContext(
 				ctx,
-				`INSERT INTO expense_item_allocations (id, expense_id, item_id, quantity_milli, created_by, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				allocID,
-				exp.ID,
-				targetItem.ID,
-				claimQty,
-				createdByVal,
-				nowStr,
-				nowStr,
+				`DELETE FROM expense_item_claims WHERE item_id = ? AND unit_index = ?`,
+				itemID,
+				u,
 			); err != nil {
-				return nil, fmt.Errorf("insert self-claim allocation: %w", err)
+				return nil, fmt.Errorf("clear unit claims: %w", err)
 			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO expense_item_allocation_members (allocation_id, member_id) VALUES (?, ?)`,
-				allocID,
-				memberID,
-			); err != nil {
-				return nil, fmt.Errorf("insert self-claim member: %w", err)
-			}
-		} else if len(targetItem.Allocations) > 0 {
-			// Item is fully claimed by others: join the first allocation to share it.
-			targetAllocID := targetItem.Allocations[0].ID
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT OR IGNORE INTO expense_item_allocation_members (allocation_id, member_id) VALUES (?, ?)`,
-				targetAllocID,
-				memberID,
-			); err != nil {
-				return nil, fmt.Errorf("join shared allocation: %w", err)
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`UPDATE expense_item_allocations SET updated_at = ? WHERE id = ?`,
-				nowStr,
-				targetAllocID,
-			); err != nil {
-				return nil, fmt.Errorf("touch joined allocation updated_at: %w", err)
+			for _, mID := range uniqueMembers {
+				if _, err := tx.ExecContext(
+					ctx,
+					`INSERT INTO expense_item_claims (item_id, unit_index, member_id) VALUES (?, ?, ?)`,
+					itemID,
+					u,
+					mID,
+				); err != nil {
+					return nil, fmt.Errorf("insert replacement unit claim: %w", err)
+				}
 			}
 		}
-	}
-
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
-		return nil, err
-	}
-
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit toggle self claim tx: %w", err)
-	}
-	return detail, nil
-}
-
-// FinalizeItemizedExpense resolves any remaining unallocated item quantities according to
-// resolveStrategy ("none", "assign_to_member", "split_equally"), compiles canonical
-// expense_splits summing strictly to settle_amount_minor, and sets allocation_status='finalized'.
-func (s *Store) FinalizeItemizedExpense(
-	ctx context.Context,
-	expenseID string,
-	resolveStrategy ResolveUnallocatedStrategy,
-	fallbackMemberID string,
-	fallbackMemberIDs []string,
-	actorUserID string,
-) (*ItemizedExpenseDetail, error) {
-	if resolveStrategy == "" {
-		resolveStrategy = ResolveStrategyNone
-	}
-	switch resolveStrategy {
-	case ResolveStrategyNone, ResolveStrategyAssignToMember, ResolveStrategySplitEqually:
-	default:
-		return nil, fmt.Errorf("%w: %q", ErrInvalidResolveStrategy, resolveStrategy)
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin finalize itemized expense tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
-	if err != nil {
-		return nil, err
-	}
-	if exp.SplitType != domain.SplitTypeItemized {
-		return nil, ErrNotItemizedExpense
-	}
-
-	items, err := loadExpenseItemsWithAllocations(ctx, tx, exp.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	memberSet, err := loadGroupMemberIDSetTx(ctx, tx, exp.GroupID)
-	if err != nil {
-		return nil, err
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
-	nowStr := formatStoreTime(now)
-	var createdByVal any
-	if trimmed := strings.TrimSpace(actorUserID); trimmed != "" {
-		createdByVal = trimmed
-	}
-
-	// Find any items with remaining unallocated quantity.
-	type unallocItem struct {
-		itemID       string
-		remainingQty int64
-	}
-	var unallocated []unallocItem
-	for _, it := range items {
-		var allocated int64
-		for _, a := range it.Allocations {
-			allocated += a.QuantityMilli
-		}
-		if allocated < it.QuantityMilli {
-			unallocated = append(unallocated, unallocItem{
-				itemID:       it.ID,
-				remainingQty: it.QuantityMilli - allocated,
-			})
-		}
-	}
-
-	if len(unallocated) > 0 {
-		switch resolveStrategy {
-		case ResolveStrategyNone:
-			return nil, ErrUnallocatedItemsRemain
-
-		case ResolveStrategyAssignToMember:
-			targetID := strings.TrimSpace(fallbackMemberID)
-			if targetID == "" {
-				return nil, ErrInvalidMember
-			}
-			if _, ok := memberSet[targetID]; !ok {
-				return nil, ErrInvalidMember
-			}
-			for _, u := range unallocated {
-				allocID := NewID("alc")
-				if _, err := tx.ExecContext(
-					ctx,
-					`INSERT INTO expense_item_allocations (id, expense_id, item_id, quantity_milli, created_by, created_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-					allocID,
-					exp.ID,
-					u.itemID,
-					u.remainingQty,
-					createdByVal,
-					nowStr,
-					nowStr,
-				); err != nil {
-					return nil, fmt.Errorf("insert assign_to_member fallback allocation: %w", err)
-				}
-				if _, err := tx.ExecContext(
-					ctx,
-					`INSERT INTO expense_item_allocation_members (allocation_id, member_id) VALUES (?, ?)`,
-					allocID,
-					targetID,
-				); err != nil {
-					return nil, fmt.Errorf("insert assign_to_member fallback member: %w", err)
-				}
-			}
-
-		case ResolveStrategySplitEqually:
-			var targetMembers []string
-			if len(fallbackMemberIDs) > 0 {
-				targetMembers, err = validateAllocationMembers(fallbackMemberIDs, memberSet)
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				targetMembers, err = loadEligibleSplitMembersForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if len(targetMembers) == 0 {
-				return nil, &split.ValidationError{
-					Code:    split.ErrCodeNoParticipants,
-					Message: "at least one member is required to split unallocated items",
-				}
-			}
-			for _, u := range unallocated {
-				allocID := NewID("alc")
-				if _, err := tx.ExecContext(
-					ctx,
-					`INSERT INTO expense_item_allocations (id, expense_id, item_id, quantity_milli, created_by, created_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-					allocID,
-					exp.ID,
-					u.itemID,
-					u.remainingQty,
-					createdByVal,
-					nowStr,
-					nowStr,
-				); err != nil {
-					return nil, fmt.Errorf("insert split_equally fallback allocation: %w", err)
-				}
-				for _, mID := range targetMembers {
-					if _, err := tx.ExecContext(
-						ctx,
-						`INSERT INTO expense_item_allocation_members (allocation_id, member_id) VALUES (?, ?)`,
-						allocID,
-						mID,
-					); err != nil {
-						return nil, fmt.Errorf("insert split_equally fallback member: %w", err)
-					}
-				}
-			}
-		}
-	}
-
-	exp.AllocationStatus = domain.AllocationStatusFinalized
-	if err := recomputeItemizedExpenseTx(ctx, tx, exp, now); err != nil {
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
 		return nil, err
 	}
 
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
 	if err != nil {
 		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit finalize itemized expense tx: %w", err)
+		return nil, fmt.Errorf("commit set item claims tx: %w", err)
 	}
 	return detail, nil
 }
 
-// UnfinalizeItemizedExpense reverts a finalized itemized expense back to pending status
-// and clears its compiled expense_splits. Strictly rejects with ErrExpenseHasSettlements
-// if any active settlement or settled_minor > 0 exists on the expense.
-func (s *Store) UnfinalizeItemizedExpense(ctx context.Context, expenseID string) (*ItemizedExpenseDetail, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin unfinalize itemized expense tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
-	if err != nil {
-		return nil, err
-	}
-	if exp.SplitType != domain.SplitTypeItemized {
-		return nil, ErrNotItemizedExpense
-	}
-
-	hasSettled, err := expenseHasSettledSplits(ctx, tx, exp.ID, exp.Splits)
-	if err != nil {
-		return nil, err
-	}
-	if hasSettled {
-		return nil, ErrExpenseHasSettlements
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_splits WHERE expense_id = ?`, exp.ID); err != nil {
-		return nil, fmt.Errorf("clear expense splits on unfinalize: %w", err)
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE expenses SET allocation_status = 'pending', updated_at = ? WHERE id = ?`,
-		formatStoreTime(now),
-		exp.ID,
-	); err != nil {
-		return nil, fmt.Errorf("mark expense pending on unfinalize: %w", err)
-	}
-
-	detail, err := getItemizedDetailWithExec(ctx, tx, exp.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit unfinalize itemized expense tx: %w", err)
-	}
-	return detail, nil
-}
-
-// recomputeItemizedExpenseTx reloads items/allocations, runs split.ComputeItemized,
-// updates expense totals, and (when finalized) reconciles expense_splits in place while
-// strictly enforcing active-settlement guards (never silently clamping settled_minor).
-func recomputeItemizedExpenseTx(ctx context.Context, tx *sql.Tx, exp *domain.Expense, now time.Time) error {
-	items, err := loadExpenseItemsWithAllocations(ctx, tx, exp.ID)
+// recompileItemizedSplitsTx reloads items & claims, runs split.CompileItemized,
+// reconciles expense_splits in place (enforcing active-settlement guards), and updates
+// expense totals inside tx.
+func recompileItemizedSplitsTx(ctx context.Context, tx *sql.Tx, exp *domain.Expense, now time.Time) error {
+	items, err := loadExpenseItemsWithClaims(ctx, tx, exp.ID)
 	if err != nil {
 		return err
 	}
 
-	mode := exp.ExtraChargeMode
-	if mode == "" {
-		mode = domain.ExtraChargeModeProportional
+	var settleOverride int64
+	fx := isFXExpense(exp)
+	if fx {
+		settleOverride = exp.SettleAmountMinor
 	}
 
-	calc, err := split.ComputeItemized(split.ItemizedInput{
-		Items:           items,
-		TaxMinor:        exp.TaxMinor,
-		TipMinor:        exp.TipMinor,
-		FeeMinor:        exp.FeeMinor,
-		DiscountMinor:   exp.DiscountMinor,
-		ExtraChargeMode: mode,
-	})
+	summary, err := compileItemsForExpense(exp.PaidByMemberID, items, exp.TaxMinor, exp.TipMinor, exp.FeeMinor, exp.DiscountMinor, settleOverride)
 	if err != nil {
 		return err
 	}
-	if calc.TotalMinor > domain.MaxAmountMinor {
-		return domain.ErrAmountOverflow
+
+	if err := reconcileItemizedSplitsTx(ctx, tx, exp.ID, summary.Splits, now); err != nil {
+		return err
 	}
 
-	settleAmount := calc.TotalMinor
-	paidAmount := exp.PaidAmountMinor
-	if exp.FXSource == nil && strings.EqualFold(exp.PaidCurrency, exp.SettleCurrency) {
-		paidAmount = settleAmount
-	}
-
-	nextStatus := exp.AllocationStatus
-	if nextStatus == "" {
-		nextStatus = domain.AllocationStatusPending
-	}
-
-	if nextStatus == domain.AllocationStatusFinalized {
-		if !calc.IsComplete {
-			hasSettled, err := expenseHasSettledSplits(ctx, tx, exp.ID, exp.Splits)
-			if err != nil {
-				return err
-			}
-			if hasSettled {
-				return ErrExpenseHasSettlements
-			}
-			// No settlements exist; transition back to pending and clear compiled splits.
-			nextStatus = domain.AllocationStatusPending
-			if _, err := tx.ExecContext(ctx, `DELETE FROM expense_splits WHERE expense_id = ?`, exp.ID); err != nil {
-				return fmt.Errorf("clear splits on incomplete itemized edit: %w", err)
-			}
-		} else {
-			if err := reconcileItemizedSplitsTx(ctx, tx, exp.ID, calc.Splits, now); err != nil {
-				return err
-			}
-		}
-	}
+	paidAmount := summary.TotalMinor
+	settleAmount := summary.SettleTotalMinor
 
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE expenses
-		 SET allocation_status = ?,
+		 SET title = ?,
+		     expense_date = ?,
+		     paid_by_member_id = ?,
 		     subtotal_minor = ?,
 		     tax_minor = ?,
 		     tip_minor = ?,
 		     fee_minor = ?,
 		     discount_minor = ?,
-		     extra_charge_mode = ?,
-		     settle_amount_minor = ?,
 		     paid_amount_minor = ?,
+		     settle_amount_minor = ?,
 		     updated_at = ?
 		 WHERE id = ? AND deleted_at IS NULL`,
-		string(nextStatus),
-		calc.ItemsSubtotalMinor,
+		exp.Title,
+		exp.ExpenseDate,
+		exp.PaidByMemberID,
+		summary.ItemsSubtotalMinor,
 		exp.TaxMinor,
 		exp.TipMinor,
 		exp.FeeMinor,
 		exp.DiscountMinor,
-		string(mode),
-		settleAmount,
 		paidAmount,
+		settleAmount,
 		formatStoreTime(now),
 		exp.ID,
 	); err != nil {
@@ -1805,11 +1214,42 @@ func reconcileItemizedSplitsTx(ctx context.Context, tx *sql.Tx, expenseID string
 	return nil
 }
 
+func compileItemsForExpense(
+	paidByMemberID string,
+	items []domain.ExpenseItem,
+	taxMinor, tipMinor, feeMinor, discountMinor, settleAmountMinor int64,
+) (split.ItemizedCompileResult, error) {
+	inputs := make([]split.ItemizedItemInput, len(items))
+	for i, it := range items {
+		inputs[i] = split.ItemizedItemInput{
+			ID:            it.ID,
+			Quantity:      it.Quantity,
+			AmountMinor:   it.AmountMinor,
+			UnitClaimants: split.BuildUnitClaimants(it.Claims),
+		}
+	}
+	return split.CompileItemized(split.ItemizedCompileInput{
+		PaidByMemberID:    paidByMemberID,
+		Items:             inputs,
+		TaxMinor:          taxMinor,
+		TipMinor:          tipMinor,
+		FeeMinor:          feeMinor,
+		DiscountMinor:     discountMinor,
+		SettleAmountMinor: settleAmountMinor,
+	})
+}
+
+func isFXExpense(exp *domain.Expense) bool {
+	if exp == nil {
+		return false
+	}
+	return exp.FXSource != nil || !strings.EqualFold(strings.TrimSpace(exp.PaidCurrency), strings.TrimSpace(exp.SettleCurrency))
+}
+
 func buildExpenseItemsFromInputs(
 	expenseID string,
 	inputs []ExpenseItemInput,
-	memberSet map[string]struct{},
-	actorUserID string,
+	eligibleMembers map[string]struct{},
 	now time.Time,
 ) ([]domain.ExpenseItem, error) {
 	if len(inputs) == 0 {
@@ -1819,26 +1259,21 @@ func buildExpenseItemsFromInputs(
 		}
 	}
 
-	var createdByPtr *string
-	if trimmed := strings.TrimSpace(actorUserID); trimmed != "" {
-		createdByPtr = &trimmed
-	}
-
 	items := make([]domain.ExpenseItem, len(inputs))
 	for i, in := range inputs {
 		desc := strings.TrimSpace(in.Description)
 		if desc == "" {
 			return nil, ErrInvalidItemDescription
 		}
-		qty := in.QuantityMilli
+		qty := in.Quantity
 		if qty == 0 {
-			qty = domain.QuantityScale
+			qty = 1
 		}
-		if qty < 0 {
+		if qty < 1 {
 			return nil, &split.ValidationError{
 				Code:    split.ErrCodeInvalidQuantity,
-				Message: "quantity_milli must be greater than zero",
-				Details: map[string]any{"quantity_milli": qty},
+				Message: "quantity must be at least 1",
+				Details: map[string]any{"quantity": qty},
 			}
 		}
 		if in.AmountMinor < 0 {
@@ -1862,45 +1297,47 @@ func buildExpenseItemsFromInputs(
 			unitPriceCopy = &v
 		}
 
-		allocs := make([]domain.ExpenseItemAllocation, 0, len(in.Allocations))
-		var allocatedQty int64
-		for _, aIn := range in.Allocations {
-			aQty := aIn.QuantityMilli
-			if aQty == 0 && len(in.Allocations) == 1 {
-				aQty = qty
+		claims := make([]domain.ExpenseItemClaim, 0)
+		if len(in.UnitClaimants) > 0 {
+			units := make([]int, 0, len(in.UnitClaimants))
+			for u := range in.UnitClaimants {
+				if u < 1 || u > qty {
+					return nil, &split.ValidationError{
+						Code:    split.ErrCodeInvalidUnitIndex,
+						Message: fmt.Sprintf("unit_index %d out of range 1..%d", u, qty),
+						Details: map[string]any{"unit_index": u, "quantity": qty},
+					}
+				}
+				units = append(units, u)
 			}
-			if aQty <= 0 {
-				return nil, &split.ValidationError{
-					Code:    split.ErrCodeInvalidQuantity,
-					Message: "allocation quantity_milli must be greater than zero",
-					Details: map[string]any{"quantity_milli": aQty},
+			sort.Ints(units)
+			for _, u := range units {
+				validMembers, err := validateClaimMemberIDs(in.UnitClaimants[u], eligibleMembers)
+				if err != nil {
+					return nil, err
+				}
+				for _, mID := range validMembers {
+					claims = append(claims, domain.ExpenseItemClaim{
+						ItemID:    itemID,
+						UnitIndex: u,
+						MemberID:  mID,
+					})
 				}
 			}
-			sortedMembers, err := validateAllocationMembers(aIn.MemberIDs, memberSet)
+		} else if len(in.MemberIDs) > 0 {
+			validMembers, err := validateClaimMemberIDs(in.MemberIDs, eligibleMembers)
 			if err != nil {
 				return nil, err
 			}
-			if allocatedQty+aQty > qty {
-				return nil, &OverAllocatedError{
-					ItemID:                 itemID,
-					ItemQuantityMilli:      qty,
-					AllocatedQuantityMilli: allocatedQty,
-					RequestedQuantityMilli: aQty,
-					RemainingQuantityMilli: qty - allocatedQty,
+			for u := 1; u <= qty; u++ {
+				for _, mID := range validMembers {
+					claims = append(claims, domain.ExpenseItemClaim{
+						ItemID:    itemID,
+						UnitIndex: u,
+						MemberID:  mID,
+					})
 				}
 			}
-			allocatedQty += aQty
-
-			allocs = append(allocs, domain.ExpenseItemAllocation{
-				ID:            NewID("alc"),
-				ExpenseID:     expenseID,
-				ItemID:        itemID,
-				QuantityMilli: aQty,
-				MemberIDs:     sortedMembers,
-				CreatedBy:     createdByPtr,
-				CreatedAt:     now,
-				UpdatedAt:     now,
-			})
 		}
 
 		items[i] = domain.ExpenseItem{
@@ -1908,12 +1345,12 @@ func buildExpenseItemsFromInputs(
 			ExpenseID:      expenseID,
 			Position:       i,
 			Description:    desc,
-			QuantityMilli:  qty,
+			Quantity:       qty,
 			UnitPriceMinor: unitPriceCopy,
 			AmountMinor:    in.AmountMinor,
 			CreatedAt:      now,
 			UpdatedAt:      now,
-			Allocations:    allocs,
+			Claims:         claims,
 		}
 	}
 
@@ -1929,14 +1366,14 @@ func insertExpenseItemsTx(ctx context.Context, tx *sql.Tx, items []domain.Expens
 		if _, err := tx.ExecContext(
 			ctx,
 			`INSERT INTO expense_items (
-				id, expense_id, position, description, quantity_milli,
+				id, expense_id, position, description, quantity,
 				unit_price_minor, amount_minor, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			it.ID,
 			it.ExpenseID,
 			it.Position,
 			it.Description,
-			it.QuantityMilli,
+			it.Quantity,
 			unitPriceVal,
 			it.AmountMinor,
 			formatStoreTime(it.CreatedAt),
@@ -1945,45 +1382,25 @@ func insertExpenseItemsTx(ctx context.Context, tx *sql.Tx, items []domain.Expens
 			return fmt.Errorf("insert expense item: %w", err)
 		}
 
-		for _, a := range it.Allocations {
-			var createdByVal any
-			if a.CreatedBy != nil && strings.TrimSpace(*a.CreatedBy) != "" {
-				createdByVal = *a.CreatedBy
-			}
+		for _, c := range it.Claims {
 			if _, err := tx.ExecContext(
 				ctx,
-				`INSERT INTO expense_item_allocations (
-					id, expense_id, item_id, quantity_milli, created_by, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				a.ID,
-				a.ExpenseID,
-				a.ItemID,
-				a.QuantityMilli,
-				createdByVal,
-				formatStoreTime(a.CreatedAt),
-				formatStoreTime(a.UpdatedAt),
+				`INSERT OR IGNORE INTO expense_item_claims (item_id, unit_index, member_id) VALUES (?, ?, ?)`,
+				it.ID,
+				c.UnitIndex,
+				c.MemberID,
 			); err != nil {
-				return fmt.Errorf("insert expense item allocation: %w", err)
-			}
-			for _, mID := range a.MemberIDs {
-				if _, err := tx.ExecContext(
-					ctx,
-					`INSERT INTO expense_item_allocation_members (allocation_id, member_id) VALUES (?, ?)`,
-					a.ID,
-					mID,
-				); err != nil {
-					return fmt.Errorf("insert expense item allocation member: %w", err)
-				}
+				return fmt.Errorf("insert expense item claim: %w", err)
 			}
 		}
 	}
 	return nil
 }
 
-func loadExpenseItemsWithAllocations(ctx context.Context, exec queryExecutor, expenseID string) ([]domain.ExpenseItem, error) {
+func loadExpenseItemsWithClaims(ctx context.Context, exec queryExecutor, expenseID string) ([]domain.ExpenseItem, error) {
 	itemRows, err := exec.QueryContext(
 		ctx,
-		`SELECT id, expense_id, position, description, quantity_milli, unit_price_minor, amount_minor, created_at, updated_at
+		`SELECT id, expense_id, position, description, quantity, unit_price_minor, amount_minor, created_at, updated_at
 		 FROM expense_items
 		 WHERE expense_id = ?
 		 ORDER BY position ASC, id ASC`,
@@ -2007,7 +1424,7 @@ func loadExpenseItemsWithAllocations(ctx context.Context, exec queryExecutor, ex
 			&it.ExpenseID,
 			&it.Position,
 			&it.Description,
-			&it.QuantityMilli,
+			&it.Quantity,
 			&unitPrice,
 			&it.AmountMinor,
 			&createdAtRaw,
@@ -2030,7 +1447,7 @@ func loadExpenseItemsWithAllocations(ctx context.Context, exec queryExecutor, ex
 			_ = itemRows.Close()
 			return nil, fmt.Errorf("parse expense item updated_at: %w", err)
 		}
-		it.Allocations = []domain.ExpenseItemAllocation{}
+		it.Claims = []domain.ExpenseItemClaim{}
 		itemIdxByID[it.ID] = len(items)
 		items = append(items, it)
 	}
@@ -2044,98 +1461,33 @@ func loadExpenseItemsWithAllocations(ctx context.Context, exec queryExecutor, ex
 		return items, nil
 	}
 
-	allocRows, err := exec.QueryContext(
+	claimRows, err := exec.QueryContext(
 		ctx,
-		`SELECT id, expense_id, item_id, quantity_milli, created_by, created_at, updated_at
-		 FROM expense_item_allocations
-		 WHERE expense_id = ?
-		 ORDER BY created_at ASC, id ASC`,
+		`SELECT c.item_id, c.unit_index, c.member_id
+		 FROM expense_item_claims c
+		 JOIN expense_items i ON i.id = c.item_id
+		 WHERE i.expense_id = ?
+		 ORDER BY c.item_id ASC, c.unit_index ASC, c.member_id ASC`,
 		expenseID,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("load expense item allocations: %w", err)
+		return nil, fmt.Errorf("load expense item claims: %w", err)
 	}
-
-	allocs := make([]domain.ExpenseItemAllocation, 0)
-	allocIdxByID := make(map[string]int)
-	for allocRows.Next() {
-		var (
-			a            domain.ExpenseItemAllocation
-			createdBy    sql.NullString
-			createdAtRaw any
-			updatedAtRaw any
-		)
-		if err := allocRows.Scan(
-			&a.ID,
-			&a.ExpenseID,
-			&a.ItemID,
-			&a.QuantityMilli,
-			&createdBy,
-			&createdAtRaw,
-			&updatedAtRaw,
-		); err != nil {
-			_ = allocRows.Close()
-			return nil, fmt.Errorf("scan expense item allocation: %w", err)
+	for claimRows.Next() {
+		var c domain.ExpenseItemClaim
+		if err := claimRows.Scan(&c.ItemID, &c.UnitIndex, &c.MemberID); err != nil {
+			_ = claimRows.Close()
+			return nil, fmt.Errorf("scan expense item claim: %w", err)
 		}
-		if createdBy.Valid {
-			v := createdBy.String
-			a.CreatedBy = &v
-		}
-		a.CreatedAt, err = parseStoreTime(createdAtRaw)
-		if err != nil {
-			_ = allocRows.Close()
-			return nil, fmt.Errorf("parse allocation created_at: %w", err)
-		}
-		a.UpdatedAt, err = parseStoreTime(updatedAtRaw)
-		if err != nil {
-			_ = allocRows.Close()
-			return nil, fmt.Errorf("parse allocation updated_at: %w", err)
-		}
-		a.MemberIDs = []string{}
-		allocIdxByID[a.ID] = len(allocs)
-		allocs = append(allocs, a)
-	}
-	if err := allocRows.Err(); err != nil {
-		_ = allocRows.Close()
-		return nil, fmt.Errorf("iterate expense item allocations: %w", err)
-	}
-	_ = allocRows.Close()
-
-	if len(allocs) > 0 {
-		memRows, err := exec.QueryContext(
-			ctx,
-			`SELECT m.allocation_id, m.member_id
-			 FROM expense_item_allocation_members m
-			 JOIN expense_item_allocations a ON a.id = m.allocation_id
-			 WHERE a.expense_id = ?
-			 ORDER BY m.allocation_id ASC, m.member_id ASC`,
-			expenseID,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("load allocation members: %w", err)
-		}
-		for memRows.Next() {
-			var allocID, memberID string
-			if err := memRows.Scan(&allocID, &memberID); err != nil {
-				_ = memRows.Close()
-				return nil, fmt.Errorf("scan allocation member: %w", err)
-			}
-			if idx, ok := allocIdxByID[allocID]; ok {
-				allocs[idx].MemberIDs = append(allocs[idx].MemberIDs, memberID)
-			}
-		}
-		if err := memRows.Err(); err != nil {
-			_ = memRows.Close()
-			return nil, fmt.Errorf("iterate allocation members: %w", err)
-		}
-		_ = memRows.Close()
-
-		for _, a := range allocs {
-			if itemIdx, ok := itemIdxByID[a.ItemID]; ok {
-				items[itemIdx].Allocations = append(items[itemIdx].Allocations, a)
-			}
+		if idx, ok := itemIdxByID[c.ItemID]; ok {
+			items[idx].Claims = append(items[idx].Claims, c)
 		}
 	}
+	if err := claimRows.Err(); err != nil {
+		_ = claimRows.Close()
+		return nil, fmt.Errorf("iterate expense item claims: %w", err)
+	}
+	_ = claimRows.Close()
 
 	return items, nil
 }
@@ -2161,85 +1513,117 @@ func loadGroupMemberIDSetTx(ctx context.Context, exec queryExecutor, groupID str
 	return set, nil
 }
 
-// loadEligibleSplitMembersForExpenseTx returns full group members UNION any expense_only
-// members who already hold a share grant or item allocation on this specific expense.
-func loadEligibleSplitMembersForExpenseTx(ctx context.Context, exec queryExecutor, groupID, expenseID string) ([]string, error) {
+// loadEligibleMembersForExpenseWithExec returns all full group members plus any expense_only
+// members granted access to (or participating in) expenseID, ordered cleanly by joined_at ASC, id ASC.
+func loadEligibleMembersForExpenseWithExec(ctx context.Context, exec queryExecutor, groupID, expenseID string) ([]domain.GroupMember, error) {
 	rows, err := exec.QueryContext(
 		ctx,
-		`SELECT id FROM group_members
-		 WHERE group_id = ? AND (
-			access_scope = 'group'
-			OR id IN (SELECT member_id FROM expense_share_grants WHERE expense_id = ?)
-			OR id IN (
-				SELECT eiam.member_id
-				FROM expense_item_allocation_members eiam
-				JOIN expense_item_allocations eia ON eia.id = eiam.allocation_id
-				WHERE eia.expense_id = ?
-			)
-		 )
-		 ORDER BY id ASC`,
+		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
+		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
+		        gm.joined_at, gm.claimed_at
+		 FROM group_members gm
+		 LEFT JOIN users u ON u.id = gm.user_id
+		 WHERE gm.group_id = ?
+		   AND (
+		       gm.access_scope = 'group'
+		       OR gm.id IN (SELECT member_id FROM expense_share_grants WHERE expense_id = ?)
+		       OR gm.id IN (
+		           SELECT c.member_id
+		           FROM expense_item_claims c
+		           JOIN expense_items i ON i.id = c.item_id
+		           WHERE i.expense_id = ?
+		       )
+		       OR gm.id IN (SELECT member_id FROM expense_splits WHERE expense_id = ?)
+		   )
+		 ORDER BY gm.joined_at ASC, gm.id ASC`,
 		groupID,
+		expenseID,
 		expenseID,
 		expenseID,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("load eligible split members: %w", err)
+		return nil, fmt.Errorf("load eligible expense members: %w", err)
 	}
 	defer rows.Close()
 
-	members := make([]string, 0)
+	members := make([]domain.GroupMember, 0)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan eligible split member: %w", err)
+		var (
+			m           domain.GroupMember
+			userID      sql.NullString
+			roleRaw     string
+			scopeRaw    string
+			joinedAtRaw any
+			claimedRaw  any
+		)
+		if err := rows.Scan(
+			&m.ID,
+			&m.GroupID,
+			&userID,
+			&m.DisplayName,
+			&roleRaw,
+			&scopeRaw,
+			&m.PaymentMethod,
+			&m.PaymentHandle,
+			&joinedAtRaw,
+			&claimedRaw,
+		); err != nil {
+			return nil, fmt.Errorf("scan eligible expense member: %w", err)
 		}
-		members = append(members, id)
+		if userID.Valid {
+			v := userID.String
+			m.UserID = &v
+		}
+		m.Role = domain.MemberRole(roleRaw)
+		m.AccessScope = domain.MemberAccessScope(scopeRaw)
+		m.JoinedAt, err = parseStoreTime(joinedAtRaw)
+		if err != nil {
+			return nil, fmt.Errorf("parse eligible member joined_at: %w", err)
+		}
+		m.ClaimedAt, err = parseNullableStoreTime(claimedRaw)
+		if err != nil {
+			return nil, fmt.Errorf("parse eligible member claimed_at: %w", err)
+		}
+		members = append(members, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate eligible split members: %w", err)
+		return nil, fmt.Errorf("iterate eligible expense members: %w", err)
 	}
 	return members, nil
 }
 
-func validateAllocationMembers(memberIDs []string, memberSet map[string]struct{}) ([]string, error) {
-	if len(memberIDs) == 0 {
-		return nil, &split.ValidationError{
-			Code:    split.ErrCodeNoParticipants,
-			Message: "at least one member is required",
-		}
+func loadEligibleMemberIDSetForExpenseTx(ctx context.Context, exec queryExecutor, groupID, expenseID string) (map[string]struct{}, error) {
+	members, err := loadEligibleMembersForExpenseWithExec(ctx, exec, groupID, expenseID)
+	if err != nil {
+		return nil, err
 	}
-	seen := make(map[string]struct{}, len(memberIDs))
-	sorted := make([]string, 0, len(memberIDs))
-	for _, raw := range memberIDs {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			return nil, &split.ValidationError{
-				Code:    split.ErrCodeInvalidParticipant,
-				Message: "member_id must not be empty",
-			}
-		}
-		if _, dup := seen[id]; dup {
-			return nil, &split.ValidationError{
-				Code:    split.ErrCodeDuplicateParticipant,
-				Message: fmt.Sprintf("duplicate member_id %q", id),
-				Details: map[string]any{"member_id": id},
-			}
-		}
-		if _, ok := memberSet[id]; !ok {
-			return nil, fmt.Errorf("%w: %s", ErrInvalidMember, id)
-		}
-		seen[id] = struct{}{}
-		sorted = append(sorted, id)
+	set := make(map[string]struct{}, len(members))
+	for _, m := range members {
+		set[m.ID] = struct{}{}
 	}
-	sort.Strings(sorted)
-	return sorted, nil
+	return set, nil
 }
 
-func containsString(list []string, target string) bool {
-	for _, v := range list {
-		if v == target {
-			return true
-		}
+func validateClaimMemberIDs(raw []string, eligible map[string]struct{}) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
 	}
-	return false
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return nil, ErrInvalidMember
+		}
+		if _, ok := eligible[trimmed]; !ok {
+			return nil, ErrInvalidMember
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	sort.Strings(out)
+	return out, nil
 }
