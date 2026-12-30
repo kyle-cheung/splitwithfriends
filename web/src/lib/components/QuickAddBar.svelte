@@ -9,7 +9,10 @@
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import Sheet from './Sheet.svelte';
   import type { ScanReceiptOpenOptions } from './ScanReceiptModal.svelte';
-  import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
+  import SplitPopover from './SplitPopover.svelte';
+  import CompactComposer, { type ComposerView } from './composer/CompactComposer.svelte';
+  import type { ComposerFx } from './composer/ComposerFxRow.svelte';
+  import SharesFooter from './composer/SharesFooter.svelte';
   import {
     formatMinor,
     getCurrencyInfo,
@@ -25,15 +28,14 @@
     GroupMember,
   } from '../types';
   import { focusInView } from '../focusInView';
+  import { useOverlay } from '../overlays/stack.svelte';
+  import { SplitEditor, type SplitEditorConfig } from '../splitEditor.svelte';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
   const instanceId = Math.random().toString(36).slice(2, 8);
   const desktopAmountErrorId = `qa-amt-err-${instanceId}`;
   const desktopFxErrorId = `qa-fx-err-${instanceId}`;
-  const mobileAmountErrorId = `qa-m-amt-err-${instanceId}`;
-  const mobileFormId = `qa-m-form-${instanceId}`;
-  const mobileFxErrorId = `qa-m-fx-err-${instanceId}`;
 
   interface Props {
     group: Group;
@@ -79,13 +81,10 @@
   let splitResetNonce = $state(0);
   let mobileSheetOpen = $state(false);
 
-  let splitDraft = $state<SplitDraft>({
-    split_type: 'equal',
-    split_scope: 'all_group',
-    splits: [],
-    isValid: true,
-    selectedMemberIds: [],
-  });
+  let composerView = $state<ComposerView>('form');
+  let composerRef = $state<{ returnToForm: () => Promise<void> } | null>(null);
+  // Started in the sheet, so composer split rules apply until it is added or cleared
+  let isSheetDraft = $state(false);
 
   let desktopTitleEl = $state<HTMLInputElement | null>(null);
   let desktopAmountEl = $state<HTMLInputElement | null>(null);
@@ -241,6 +240,13 @@
     settleAmountInput = '';
     fxAutoPrefilled = false;
     splitResetNonce += 1;
+    isSheetDraft = false;
+  }
+
+  function showSheet(): void {
+    composerView = 'form';
+    isSheetDraft = true;
+    mobileSheetOpen = true;
   }
 
   // Sync defaults whenever active group changes or payer/currency/date constraints change
@@ -285,9 +291,7 @@
   export async function focusTitle(): Promise<void> {
     if (forceMobile || (typeof window !== 'undefined' && window.innerWidth < 768)) {
       // iOS opens the keyboard only if focus happens inside the tap's own call stack, so don't await first
-      flushSync(() => {
-        mobileSheetOpen = true;
-      });
+      flushSync(showSheet);
       mobileTitleEl?.focus({ preventScroll: true });
       return;
     }
@@ -301,6 +305,7 @@
   }
 
   function openItemizedModal(initialTab: 'scan' | 'manual'): void {
+    if (submitting) return;
     mobileSheetOpen = false;
     onOpenScanReceipt?.({
       initialTab,
@@ -313,13 +318,8 @@
   }
 
   export async function openSheet(): Promise<void> {
-    mobileSheetOpen = true;
+    showSheet();
     await tick();
-  }
-
-  /** Reactive when read from a template or `$derived`. */
-  export function isSheetOpen(): boolean {
-    return mobileSheetOpen;
   }
 
   export function openScan(): void {
@@ -470,6 +470,31 @@
   let effectiveSettleMinor = $derived(
     hasActiveManualFx ? manualSettleMinor : paidMinor,
   );
+
+  // One split per draft, shared by the desktop popover and the mobile composer, so closing either keeps it
+  let splitConfig = $derived<SplitEditorConfig>({
+    members: fullGroupMembers,
+    totalMinor: effectiveSettleMinor,
+    currency: effectiveSettleCurrency,
+    splitType: group.default_split_type,
+    splitScope: 'all_group',
+    resetKey: `${group.id}-${splitResetNonce}`,
+    hideBackfill,
+    composer: mobileSheetOpen || isSheetDraft,
+  });
+  const splitEditor = new SplitEditor(() => splitConfig);
+  let splitDraft = $derived(splitEditor.draft);
+
+  // Back and Escape leave the Exact / % view for the composer before they close the sheet
+  useOverlay(() => ({
+    open: mobileSheetOpen && composerView === 'shares' && !containedSheet,
+    onClose: leaveShares,
+    busy: submitting,
+  }));
+
+  function leaveShares(): void {
+    void composerRef?.returnToForm();
+  }
 
   let impliedFxSummary = $derived.by(() => {
     if (!hasActiveManualFx || paidMinor <= 0 || manualSettleMinor <= 0) return '';
@@ -630,6 +655,33 @@
     fxAutoPrefilled = false;
   }
 
+  let composerFx = $derived<ComposerFx | null>(
+    showFxPrompt
+      ? {
+          paidCurrency,
+          settleCurrency: group.default_currency,
+          isOpen: manualFxOpen,
+          input: settleAmountInput,
+          error: settleAmountError,
+          suggestedMinor: suggestedSettleMinor,
+          isEstimate: fxAutoPrefilled && hasActiveManualFx,
+          onOpen: () => void enableManualFx(),
+          onClear: clearManualFx,
+          onInput: (value) => {
+            settleAmountInput = value;
+            fxAutoPrefilled = false;
+          },
+        }
+      : null,
+  );
+
+  let sheetTitle = $derived.by(() => {
+    if (composerView === 'form') return 'New expense';
+    return effectiveSettleMinor > 0
+      ? `Split ${formatMinor(effectiveSettleMinor, effectiveSettleCurrency)}`
+      : 'Split';
+  });
+
   let defaultSymbol = $derived(getCurrencyInfo(group.default_currency).symbol.trim());
 </script>
 
@@ -708,18 +760,10 @@
 
     {#if !mobileSheetOpen}
       <SplitPopover
-        members={fullGroupMembers}
-        totalMinor={effectiveSettleMinor}
-        currency={effectiveSettleCurrency}
-        splitType={group.default_split_type}
-        splitScope="all_group"
-        resetKey={`${group.id}-${splitResetNonce}`}
+        {...splitConfig}
+        editor={splitEditor}
         compact
         align="right"
-        {hideBackfill}
-        onChange={(draft) => {
-          splitDraft = draft;
-        }}
         onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
       />
     {/if}
@@ -830,19 +874,50 @@
 </form>
 
 <!-- Mobile Bottom-Sheet Composer -->
+{#snippet sharesFooter()}
+  <SharesFooter editor={splitEditor} disabled={submitting} onDone={leaveShares} />
+{/snippet}
+
 <Sheet
   open={mobileSheetOpen}
   onClose={() => (mobileSheetOpen = false)}
-  title="New expense"
+  label={sheetTitle}
   busy={submitting}
   contained={containedSheet}
   autoFocus={false}
+  class="qa-sheet-panel"
+  footer={composerView === 'shares' ? sharesFooter : undefined}
   data-demo="qa-sheet"
   onfocusin={onSheetFocus}
 >
+  {#snippet header({ close })}
+    <div class="qa-sheet-header">
+      {#if composerView === 'shares'}
+        <button
+          type="button"
+          class="btn-icon qa-sheet-nav"
+          aria-label="Back to expense"
+          disabled={submitting}
+          onclick={leaveShares}
+        >
+          <Icon name="chevron-left" size={18} />
+        </button>
+      {/if}
+      <h2 class="qa-sheet-title">{sheetTitle}</h2>
+      <button
+        type="button"
+        class="btn-icon qa-sheet-nav"
+        aria-label="Close"
+        disabled={submitting}
+        onclick={close}
+      >
+        <Icon name="x" size={17} />
+      </button>
+    </div>
+  {/snippet}
+
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <form
-    id={mobileFormId}
     class="qa-sheet-form"
     onsubmit={(e) => {
       e.preventDefault();
@@ -850,160 +925,34 @@
     }}
     onkeydown={handleFormKeydown}
   >
-        <label class="qa-sheet-field">
-          <span class="qa-sheet-label">Description</span>
-          <input
-            bind:this={mobileTitleEl}
-            bind:value={title}
-            data-demo="qa-title"
-            type="text"
-            enterkeyhint={paidMinor > 0 ? 'done' : 'next'}
-            class="input"
-            placeholder="Dinner, flights, groceries..."
-            autocomplete="off"
-            onkeydown={(e) => handleTitleKeydown(e, mobileAmountEl)}
-          />
-        </label>
-
-        <div class="qa-sheet-field">
-          <label class="qa-sheet-label" for="qa-mobile-amount">Amount</label>
-          <div class="qa-sheet-amount-box {amountError ? 'has-error' : ''}">
-            <PopoverSelect
-              options={currencyOptions}
-              value={paidCurrency}
-              onSelect={handleCurrencySelect}
-              compact
-              ariaLabel={`Expense currency (${paidCurrency})`}
-              title={`${paidCurrency} — ${getCurrencyInfo(paidCurrency).name}`}
-              minWidth={168}
-              class="qa-currency-trigger qa-currency-trigger-mobile"
-            />
-            <input
-              bind:this={mobileAmountEl}
-              id="qa-mobile-amount"
-              data-demo="qa-amount"
-              bind:value={amountInput}
-              type="text"
-              inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
-              enterkeyhint={title.trim() ? 'done' : 'next'}
-              class="qa-amount-input mono-num {amountError ? 'is-invalid' : ''}"
-              placeholder={amountPlaceholder(paidCurrency)}
-              aria-invalid={amountError ? 'true' : undefined}
-              aria-describedby={amountError ? mobileAmountErrorId : undefined}
-              autocomplete="off"
-              onkeydown={(e) => handleAmountKeydown(e, mobileTitleEl)}
-            />
-          </div>
-          {#if amountError}
-            <p id={mobileAmountErrorId} class="qa-validation-hint" role="alert">
-              <Icon name="alert-circle" size={11} />
-              <span>{amountError}</span>
-            </p>
-          {/if}
-        </div>
-
-        {#if showFxPrompt}
-          <div class="qa-sheet-fx">
-            {#if !manualFxOpen}
-              <button type="button" class="qa-fx-pill" onclick={enableManualFx}>
-                <Icon name="arrow-left-right" size={12} />
-                <span>Settle in {group.default_currency}?</span>
-                {#if suggestedSettleMinor !== null && suggestedSettleMinor > 0}
-                  <span class="qa-fx-muted mono-num">
-                    ≈ {formatMinor(suggestedSettleMinor, group.default_currency)} est.
-                  </span>
-                {/if}
-              </button>
-            {:else}
-              <div class="qa-sheet-fx-open">
-                <div class="qa-sheet-fx-top">
-                  <span class="qa-sheet-label qa-sheet-fx-heading">
-                    <span>Settle in {group.default_currency}</span>
-                    {#if fxAutoPrefilled && hasActiveManualFx}
-                      <span
-                        class="qa-fx-est"
-                        title="Estimated from cached FX rate — edit freely"
-                      >
-                        est.
-                      </span>
-                    {/if}
-                  </span>
-                  <button type="button" class="qa-fx-clear" onclick={clearManualFx}>
-                    Keep {paidCurrency}
-                  </button>
-                </div>
-                <div class="qa-sheet-amount-box {settleAmountError ? 'has-error' : ''}">
-                  <span class="qa-currency-sym">{defaultSymbol}</span>
-                  <input
-                    bind:this={mobileFxInputEl}
-                    bind:value={settleAmountInput}
-                    type="text"
-                    inputmode={getCurrencyInfo(group.default_currency).decimals === 0 ? 'numeric' : 'decimal'}
-                    class="qa-amount-input mono-num"
-                    placeholder={amountPlaceholder(group.default_currency)}
-                    aria-label="Settled amount in {group.default_currency}"
-                    aria-invalid={settleAmountError ? 'true' : undefined}
-                    aria-describedby={settleAmountError ? mobileFxErrorId : undefined}
-                    oninput={() => {
-                      fxAutoPrefilled = false;
-                    }}
-                  />
-                </div>
-                {#if settleAmountError}
-                  <p id={mobileFxErrorId} class="qa-validation-hint" role="alert">
-                    <Icon name="alert-circle" size={11} />
-                    <span>{settleAmountError}</span>
-                  </p>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        {/if}
-
-        <div class="qa-sheet-field" data-demo="qa-payer">
-          <span class="qa-sheet-label">Paid by</span>
-          <PopoverSelect
-            options={memberOptions}
-            value={paidByMemberId}
-            onSelect={(val) => {
-              paidByMemberId = val;
-            }}
-            placeholder="Paid by"
-            ariaLabel="Paid by member"
-          />
-        </div>
-
-        <div class="qa-sheet-field">
-          <span class="qa-sheet-label">Split</span>
-          <SplitPopover
-            members={fullGroupMembers}
-            totalMinor={effectiveSettleMinor}
-            currency={effectiveSettleCurrency}
-            splitType={group.default_split_type}
-            splitScope="all_group"
-            resetKey={`${group.id}-${splitResetNonce}`}
-            mode="inline"
-            {hideBackfill}
-            onChange={(draft) => {
-              splitDraft = draft;
-            }}
-            onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
-          />
-        </div>
+    <CompactComposer
+      bind:this={composerRef}
+      bind:title
+      bind:amount={amountInput}
+      bind:view={composerView}
+      bind:titleEl={mobileTitleEl}
+      bind:amountEl={mobileAmountEl}
+      bind:fxInputEl={mobileFxInputEl}
+      {amountError}
+      hasAmount={paidMinor > 0}
+      currency={paidCurrency}
+      {currencyOptions}
+      onSelectCurrency={handleCurrencySelect}
+      payerId={paidByMemberId}
+      payerOptions={memberOptions}
+      {currentMemberId}
+      onSelectPayer={(id) => {
+        paidByMemberId = id;
+      }}
+      editor={splitEditor}
+      fx={composerFx}
+      {canSubmit}
+      {submitting}
+      onTitleKeydown={(e) => handleTitleKeydown(e, mobileAmountEl)}
+      onAmountKeydown={(e) => handleAmountKeydown(e, mobileTitleEl)}
+      onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
+    />
   </form>
-
-  {#snippet footer({ close })}
-    <button type="button" class="btn" disabled={submitting} onclick={close}>Cancel</button>
-    <button
-      type="submit"
-      form={mobileFormId}
-      data-demo="qa-submit"
-      class="btn btn-primary"
-      disabled={!canSubmit}
-    >
-      {submitting ? 'Adding...' : 'Add expense'}
-    </button>
-  {/snippet}
 </Sheet>
 
 <style>
@@ -1121,8 +1070,7 @@
     flex-shrink: 0;
   }
 
-  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger),
-  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger) {
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger) {
     height: 24px;
     padding: 0 4px 0 5px;
     gap: 0;
@@ -1133,8 +1081,7 @@
     flex-shrink: 0;
   }
 
-  .qa-amount-wrap :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)),
-  .qa-sheet-amount-box :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)) {
+  .qa-amount-wrap :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)) {
     background: var(--bg-hover);
     border-color: var(--border-hairline);
     color: var(--ink-primary);
@@ -1142,26 +1089,15 @@
 
   .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger.open),
   .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible),
-  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger.open),
-  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger:focus-visible) {
-    background: var(--bg-hover);
-    border-color: var(--focus-ring);
-    box-shadow: 0 0 0 2px var(--focus-ring-soft);
-    color: var(--ink-primary);
-  }
-
-  .qa-amount-wrap :global(.qa-currency-trigger .ps-label),
-  .qa-sheet-amount-box :global(.qa-currency-trigger .ps-label) {
+  .qa-amount-wrap :global(.qa-currency-trigger .ps-label) {
     display: none;
   }
 
-  .qa-amount-wrap :global(.qa-currency-trigger .ps-trigger-content),
-  .qa-sheet-amount-box :global(.qa-currency-trigger .ps-trigger-content) {
+  .qa-amount-wrap :global(.qa-currency-trigger .ps-trigger-content) {
     gap: 0;
   }
 
-  .qa-amount-wrap :global(.qa-currency-trigger .ps-trigger-badge),
-  .qa-sheet-amount-box :global(.qa-currency-trigger .ps-trigger-badge) {
+  .qa-amount-wrap :global(.qa-currency-trigger .ps-trigger-badge) {
     font-family: var(--font-sans);
     font-size: 12px;
     font-weight: 500;
@@ -1190,18 +1126,6 @@
     margin-left: 2px;
     opacity: 0.85;
     color: var(--ink-secondary);
-  }
-
-  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger-mobile) {
-    height: 26px;
-    padding: 0 5px 0 7px;
-    gap: 2px;
-    background: var(--bg-subtle);
-    color: var(--ink-secondary);
-  }
-
-  .qa-sheet-amount-box :global(.qa-currency-trigger-mobile .ps-chevron) {
-    opacity: 0.7;
   }
 
   .qa-currency-sym {
@@ -1498,68 +1422,48 @@
     }
   }
 
-  .qa-sheet-form {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .qa-sheet-field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .qa-sheet-label {
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-  }
-
-  .qa-sheet-amount-box {
+  .qa-sheet-header {
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 36px;
-    padding: 0 10px 0 6px;
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-canvas);
+    height: 44px;
+    padding: 0 6px 0 16px;
   }
 
-  .qa-sheet-amount-box:focus-within {
-    border-color: var(--focus-ring);
-    box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  .qa-sheet-header:has(.qa-sheet-nav:first-child) {
+    padding-left: 4px;
   }
 
-  .qa-sheet-amount-box.has-error {
-    border-color: var(--neg-ink);
+  .qa-sheet-nav {
+    flex: none;
+    width: 44px;
+    height: 44px;
   }
 
-  .qa-sheet-amount-box.has-error:focus-within {
-    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14);
+  .qa-sheet-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
   }
 
-  .qa-sheet-fx-open {
+  /* The composer sets its own side padding, and its choices scroll while Add stays put */
+  :global(.sheet-panel.qa-sheet-panel [data-sheet-body]) {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
+    padding-top: 0;
+    padding-inline: 0;
+  }
+
+  :global(.sheet-panel.qa-sheet-panel [data-sheet-body]:has(.cc-choices)) {
     background: var(--bg-sidebar);
-    border: 1px solid var(--border-hairline);
   }
 
-  .qa-sheet-fx-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .qa-sheet-fx-heading {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
+  .qa-sheet-form {
+    display: contents;
   }
 
   @media (prefers-reduced-motion: reduce) {

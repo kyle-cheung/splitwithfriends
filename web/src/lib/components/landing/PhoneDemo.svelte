@@ -545,7 +545,9 @@
       if (!e.isTrusted || !playing) return;
       // A finger landing on the phone may just be scrolling the page past it. Touch takes over on
       // `click` instead, which browsers fire for taps but never for scroll gestures.
-      if (e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch') return;
+      // The composer sheet's top is the exception: a drag there moves the sheet and ends without a click.
+      const isTouchDown = e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch';
+      if (isTouchDown && !(e.target as Element).closest('.sheet-top')) return;
       if (e.type === 'focusin') {
         // Only treat focusin as user takeover if it followed a real keyboard event (e.g. Tab into phone)
         // so programmatic modal autofocus during autoplay never cancels the demo.
@@ -1347,7 +1349,9 @@
     transform: scale(0.975);
   }
 
-  .phone-screen :global(.demo-faux-focus) {
+  /* The composer's amount field draws its focus on the box around it */
+  .phone-screen :global(.demo-faux-focus:not([data-demo='qa-amount'])),
+  .phone-screen :global(.cc-amount:has(.demo-faux-focus)) {
     border-color: var(--focus-ring) !important;
     box-shadow: 0 0 0 3px var(--focus-ring-soft) !important;
   }

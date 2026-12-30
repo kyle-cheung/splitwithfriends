@@ -148,7 +148,8 @@ test.describe('from the list', () => {
         els
           .filter((el) => el.getClientRects().length > 0)
           .map((el) => ({ text: el.textContent?.trim() || el.id, box: el.getBoundingClientRect() }))
-          .filter(({ box }) => box.width < 44 || box.height < 44)
+          // 43.9: a sheet still sliding can measure 43.99997.
+          .filter(({ box }) => box.width < 43.9 || box.height < 43.9)
           .map(({ text, box }) => `${text}: ${box.width}x${box.height}`),
       );
     await openExpense(page);

@@ -1,4 +1,4 @@
-import { expect, sheet, test } from './fixtures';
+import { expect, settled, sheet, test } from './fixtures';
 
 test("the demo's composer stays inside its phone and leaves the page alone", async ({ page }) => {
   await page.goto('/privacy');
@@ -50,4 +50,22 @@ test("the demo's expense form opens, cancels and closes inside its phone", async
   await expect(detail.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
   await detail.getByRole('button', { name: 'Expenses' }).click();
   await expect(detail).toBeHidden();
+});
+
+test("a finger on the composer's top stops the demo; one on the list doesn't", async ({ page }) => {
+  await page.goto('/');
+  const phone = page.locator('.phone-screen');
+  const playing = page.locator('.phone-frame.is-playing');
+  await phone.scrollIntoViewIfNeeded();
+  await expect(sheet(page, 'New expense')).toBeVisible({ timeout: 20_000 });
+  // Playwright's WebKit can't drag with touch. A drag is a touch that never becomes a click, so drop the click.
+  await page.evaluate(() => window.addEventListener('click', (e) => e.stopImmediatePropagation(), true));
+  await settled(sheet(page, 'New expense'));
+  const [list, top] = [(await phone.boundingBox())!, (await sheet(page, 'New expense').getByRole('heading').boundingBox())!];
+  await page.touchscreen.tap(list.x + list.width / 2, list.y + 60);
+  await page.waitForTimeout(150);
+  await expect(playing).toBeVisible();
+  await page.touchscreen.tap(top.x + 10, top.y + top.height / 2);
+  await expect(playing).toHaveCount(0);
+  await expect(sheet(page, 'New expense')).toBeVisible();
 });
