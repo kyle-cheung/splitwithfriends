@@ -8,4 +8,6 @@ if (!target) {
   throw new Error('Mount target #app not found');
 }
 
+// Drop the no-script landing copy from index.html (see landingHtml.ts)
+target.replaceChildren();
 mount(App, { target });

@@ -25,7 +25,7 @@ func TestNewSPAHandler(t *testing.T) {
 		},
 	}
 
-	h := NewSPAHandler(distFS)
+	h := NewSPAHandler(distFS, "https://app.example.com")
 
 	t.Run("serves root index.html", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -103,7 +103,7 @@ func TestNewSPAHandler_SecretShareRoutesAreNoindex(t *testing.T) {
 		"assets/app-abc123.js": {Data: []byte("console.log('app');")},
 		"robots.txt":           {Data: []byte("User-agent: *\n")},
 	}
-	h := NewSPAHandler(distFS)
+	h := NewSPAHandler(distFS, "https://app.example.com")
 
 	tests := []struct {
 		name        string
@@ -142,6 +142,59 @@ func TestNewSPAHandler_SecretShareRoutesAreNoindex(t *testing.T) {
 				t.Errorf("GET %s: X-Robots-Tag = %q, want unset", tc.path, got)
 			}
 		})
+	}
+}
+
+func TestNewSPAHandler_CanonicalLinkOnPublicPagesOnly(t *testing.T) {
+	distFS := fstest.MapFS{
+		"index.html":           {Data: []byte("<!doctype html><html><body>Receipt Club</body></html>")},
+		"assets/app-abc123.js": {Data: []byte("console.log('app');")},
+	}
+	h := NewSPAHandler(distFS, "https://app.example.com")
+
+	tests := map[string]string{
+		"/":                     `<https://app.example.com/>; rel="canonical"`,
+		"/?utm_source=x":        `<https://app.example.com/>; rel="canonical"`,
+		"/index.html":           `<https://app.example.com/>; rel="canonical"`,
+		"/how-it-works":         `<https://app.example.com/how-it-works>; rel="canonical"`,
+		"/terms":                `<https://app.example.com/terms>; rel="canonical"`,
+		"/privacy/":             `<https://app.example.com/privacy>; rel="canonical"`,
+		"/login":                "",
+		"/join/inv_tok_abc":     "",
+		"/groups/grp_123":       "",
+		"/assets/app-abc123.js": "",
+	}
+	for path, want := range tests {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Link"); got != want {
+			t.Errorf("GET %s: Link = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestNewSPAHandler_ServesOnlyTheRequestedPagesBlocks(t *testing.T) {
+	distFS := fstest.MapFS{
+		"index.html": {Data: []byte("<head><!--page /-->HOME\nhead<!--/page--><!--page /how-it-works-->HOW\nhead<!--/page-->" +
+			"<!--page other-->OTHER<!--/page--></head><div id=\"app\"><!--page /-->HOME<!--/page--><!--page /how-it-works-->HOW<!--/page--></div>")},
+	}
+	h := NewSPAHandler(distFS, "https://app.example.com")
+
+	tests := map[string]string{
+		"/":              "<head>HOME\nhead</head><div id=\"app\">HOME</div>",
+		"/how-it-works":  "<head>HOW\nhead</head><div id=\"app\">HOW</div>",
+		"/how-it-works/": "<head>HOW\nhead</head><div id=\"app\">HOW</div>",
+		"/terms":         "<head>OTHER</head><div id=\"app\"></div>",
+		"/join/tok":      "<head>OTHER</head><div id=\"app\"></div>",
+	}
+	for path, want := range tests {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Body.String(); got != want {
+			t.Errorf("GET %s: body = %q, want %q", path, got, want)
+		}
 	}
 }
 

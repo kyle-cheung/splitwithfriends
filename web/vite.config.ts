@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { landingHtml } from './landingHtml';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), landingHtml()],
   resolve: {
     alias: {
       $lib: fileURLToPath(new URL('./src/lib', import.meta.url)),

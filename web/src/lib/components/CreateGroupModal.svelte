@@ -11,12 +11,13 @@
 
   interface Props {
     open: boolean;
-    initialName?: string;
+    /** Expense typed on the landing page, waiting for a group to go in */
+    pendingExpense?: string;
     onClose: () => void;
     onCreated?: (group: Group) => void;
   }
 
-  let { open, initialName = '', onClose, onCreated }: Props = $props();
+  let { open, pendingExpense = '', onClose, onCreated }: Props = $props();
 
   const COMMON_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'JPY', 'CHF', 'KRW', 'VND'];
   const SPLIT_MODES: Array<{ value: DefaultSplitType; label: string }> = [
@@ -110,10 +111,6 @@
   $effect(() => {
     if (open && !wasOpen) {
       resetForm();
-      const prefill = initialName.trim().slice(0, 80);
-      if (prefill) {
-        name = prefill;
-      }
     } else if (!open && wasOpen) {
       emojiPickerOpen = false;
     }
@@ -299,7 +296,9 @@
   {open}
   {onClose}
   title="Create group"
-  subtitle="Name your group, pick a currency, and add friends."
+  subtitle={pendingExpense
+    ? `Who’s splitting “${pendingExpense}”? Name the group and add your friends.`
+    : 'Name your group, pick a currency, and add friends.'}
   size="md"
 >
   <form id="create-group-form" class="cg-form" onsubmit={handleSubmit} novalidate>

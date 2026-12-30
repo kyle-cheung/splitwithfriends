@@ -41,8 +41,9 @@ export type CreateExpenseInput = CreateExpensePayload;
 export type UpdateExpenseInput = UpdateExpensePayload;
 export type CreateSettlementInput = CreateSettlementPayload;
 
-export type DemoPresetScenarioId = 'tokyo' | 'night';
-export type LandingScenarioId = DemoPresetScenarioId | 'custom';
+/** Demo scenarios, in the order the landing page plays them. */
+export const LANDING_SCENARIO_IDS = ['tokyo', 'night'] as const;
+export type LandingScenarioId = (typeof LANDING_SCENARIO_IDS)[number];
 
 export interface LandingDemoToast {
   id: number;
@@ -83,7 +84,7 @@ export interface LandingDemoStore {
   readonly today: string;
   readonly defaultExpenseDate: string;
   readonly quickAddInitialCurrency: string;
-  readonly demoAction: DemoActionScript | null;
+  readonly demoAction: DemoActionScript;
   readonly group: Group;
   readonly members: GroupMember[];
   readonly currentMemberId: string;
@@ -97,9 +98,7 @@ export interface LandingDemoStore {
   readonly canUndo: boolean;
   readonly toast: LandingDemoToast | null;
 
-  switchScenario(id: DemoPresetScenarioId, options?: { reset?: boolean }): void;
-  resetScenario(target?: DemoPresetScenarioId): void;
-  startCustomClub(name: string): void;
+  switchScenario(id: LandingScenarioId, options?: { reset?: boolean }): void;
   addExpense(input: CreateExpenseInput): Expense;
   updateExpense(id: string, input: UpdateExpenseInput): Expense;
   deleteExpense(id: string): void;
@@ -969,19 +968,11 @@ interface ScenarioState {
   today: string;
   defaultExpenseDate: string;
   quickAddInitialCurrency: string;
-  demoAction: DemoActionScript | null;
+  demoAction: DemoActionScript;
   group: Group;
   members: GroupMember[];
   expenses: Expense[];
   settlements: Settlement[];
-}
-
-function localTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
 }
 
 function makeMember(
@@ -1382,51 +1373,10 @@ function createNightScenario(): ScenarioState {
   };
 }
 
-function createCustomClubScenario(
-  rawName: string,
-  customId: string,
-  mapScene: MapSceneId,
-): ScenarioState {
-  const name = rawName.trim().slice(0, 60) || 'Weekend Trip';
-  const today = localTodayIso();
-  const createdAt = new Date().toISOString();
-  const members: GroupMember[] = [
-    makeMember('m-you', customId, 'You', 'owner', 'venmo', '@you', createdAt),
-    makeMember('m-maya', customId, 'Maya', 'member', 'venmo', '@maya-chen', createdAt),
-    makeMember('m-alex', customId, 'Alex', 'member', 'venmo', '@alex-rivera', createdAt),
-  ];
-
-  const group: Group = {
-    id: customId,
-    name,
-    default_currency: 'USD',
-    available_currencies: ['USD', 'EUR', 'JPY', 'CAD', 'GBP'],
-    default_split_type: 'equal',
-    simplify_debts: true,
-    created_by: 'u-demo-m-you',
-    created_at: createdAt,
-    members,
-  };
-
-  return {
-    scenarioId: 'custom',
-    mapScene,
-    clock: mapScene === 'night' ? '1:24' : '9:41',
-    today,
-    defaultExpenseDate: today,
-    quickAddInitialCurrency: 'USD',
-    demoAction: null,
-    group,
-    members,
-    expenses: [],
-    settlements: [],
-  };
-}
-
 function cloneScenarioState(s: ScenarioState): ScenarioState {
   return {
     ...s,
-    demoAction: s.demoAction ? { ...s.demoAction } : null,
+    demoAction: { ...s.demoAction },
     group: {
       ...s.group,
       available_currencies: [...s.group.available_currencies],
@@ -1453,9 +1403,9 @@ const MAX_UNDO_DEPTH = 25;
 const DEFAULT_TOAST_MS = 3800;
 
 export function createLandingDemoStore(
-  initialScenario: DemoPresetScenarioId = 'tokyo',
+  initialScenario: LandingScenarioId = 'tokyo',
 ): LandingDemoStore {
-  const presets: Record<DemoPresetScenarioId, ScenarioState> = {
+  const presets: Record<LandingScenarioId, ScenarioState> = {
     tokyo: createTokyoScenario(),
     night: createNightScenario(),
   };
@@ -1467,7 +1417,6 @@ export function createLandingDemoStore(
 
   let expSeq = 100;
   let settleSeq = 100;
-  let customSeq = 0;
   let toastSeq = 0;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1487,10 +1436,8 @@ export function createLandingDemoStore(
     total_spend_by_currency: computed.totalSpendByCurrency,
   }));
 
-  function persistIfPreset(): void {
-    if (activeState.scenarioId === 'tokyo' || activeState.scenarioId === 'night') {
-      presets[activeState.scenarioId] = cloneScenarioState(activeState);
-    }
+  function persistScenario(): void {
+    presets[activeState.scenarioId] = cloneScenarioState(activeState);
   }
 
   function pushUndoSnapshot(): void {
@@ -1637,37 +1584,14 @@ export function createLandingDemoStore(
   }
 
   function switchScenario(
-    id: DemoPresetScenarioId,
+    id: LandingScenarioId,
     options: { reset?: boolean } = {},
   ): void {
-    persistIfPreset();
+    persistScenario();
     if (options.reset) {
       presets[id] = id === 'tokyo' ? createTokyoScenario() : createNightScenario();
     }
     activeState = cloneScenarioState(presets[id]);
-    lastAddedExpenseId = null;
-    undoStack = [];
-    dismissToast();
-  }
-
-  function resetScenario(target?: DemoPresetScenarioId): void {
-    const resolvedTarget: DemoPresetScenarioId =
-      target ??
-      (activeState.scenarioId === 'tokyo' || activeState.scenarioId === 'night'
-        ? activeState.scenarioId
-        : activeState.mapScene);
-    presets[resolvedTarget] =
-      resolvedTarget === 'tokyo' ? createTokyoScenario() : createNightScenario();
-    activeState = cloneScenarioState(presets[resolvedTarget]);
-    lastAddedExpenseId = null;
-    undoStack = [];
-    dismissToast();
-  }
-
-  function startCustomClub(name: string): void {
-    persistIfPreset();
-    const customId = `custom-${++customSeq}`;
-    activeState = createCustomClubScenario(name, customId, activeState.mapScene);
     lastAddedExpenseId = null;
     undoStack = [];
     dismissToast();
@@ -1735,7 +1659,7 @@ export function createLandingDemoStore(
       expenses: nextExpenses,
     };
     lastAddedExpenseId = expense.id;
-    persistIfPreset();
+    persistScenario();
     showToast(`Added ${title}`, { undoable: true, kind: 'success' });
     return expense;
   }
@@ -1878,7 +1802,7 @@ export function createLandingDemoStore(
       ...activeState,
       expenses: nextExpenses,
     };
-    persistIfPreset();
+    persistScenario();
     showToast(`Updated ${updated.title}`, { undoable: true, kind: 'success' });
     return updated;
   }
@@ -1911,7 +1835,7 @@ export function createLandingDemoStore(
     if (lastAddedExpenseId === id) {
       lastAddedExpenseId = null;
     }
-    persistIfPreset();
+    persistScenario();
     showToast(`Deleted ${existing.title}`, { undoable: true, kind: 'success' });
   }
 
@@ -2103,7 +2027,7 @@ export function createLandingDemoStore(
       expenses: nextExpenses,
       settlements: nextSettlements,
     };
-    persistIfPreset();
+    persistScenario();
 
     const toLabel = toMember.id === 'm-you' ? 'you' : toMember.display_name;
     showToast(
@@ -2156,7 +2080,7 @@ export function createLandingDemoStore(
       expenses: nextExpenses,
       settlements: nextSettlements,
     };
-    persistIfPreset();
+    persistScenario();
     showToast('Settlement voided', { undoable: true, kind: 'info' });
   }
 
@@ -2166,7 +2090,7 @@ export function createLandingDemoStore(
     undoStack = undoStack.slice(0, -1);
     activeState = cloneScenarioState(prev.state);
     lastAddedExpenseId = prev.lastAddedExpenseId;
-    persistIfPreset();
+    persistScenario();
     dismissToast();
   }
 
@@ -2183,11 +2107,7 @@ export function createLandingDemoStore(
       return activeState.scenarioId;
     },
     get scenarioEmoji() {
-      return activeState.scenarioId === 'tokyo'
-        ? '🗼'
-        : activeState.scenarioId === 'night'
-          ? '🍸'
-          : '✨';
+      return activeState.scenarioId === 'tokyo' ? '🗼' : '🍸';
     },
     get mapScene() {
       return activeState.mapScene;
@@ -2245,8 +2165,6 @@ export function createLandingDemoStore(
     },
 
     switchScenario,
-    resetScenario,
-    startCustomClub,
     addExpense,
     updateExpense,
     deleteExpense,
