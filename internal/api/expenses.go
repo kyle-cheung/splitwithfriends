@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -31,6 +32,7 @@ func (h *ExpenseHandlers) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/groups/{id}/expenses", RequireAuth(auth.ScopeWriteExpenses, WithIdempotency(h.store, h.CreateExpense)))
 	mux.HandleFunc("PATCH /api/v1/groups/{id}/expenses/bulk", RequireAuth(auth.ScopeWriteExpenses, h.BulkUpdateExpenses))
 	mux.HandleFunc("DELETE /api/v1/groups/{id}/expenses/bulk", RequireAuth(auth.ScopeWriteExpenses, h.BulkDeleteExpenses))
+	mux.HandleFunc("GET /api/v1/groups/{id}/expenses/{expenseId}/history", RequireAuth(auth.ScopeReadGroups, h.GetExpenseHistory))
 
 	mux.HandleFunc("GET /api/v1/expenses/{id}", RequireAuth(auth.ScopeReadGroups, h.GetExpense))
 	mux.HandleFunc("PATCH /api/v1/expenses/{id}", RequireAuth(auth.ScopeWriteExpenses, h.UpdateExpense))
@@ -347,7 +349,8 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		detail, err := h.store.CreateItemizedExpense(r.Context(), store.CreateItemizedExpenseInput{
+		auditCtx := withAuditActor(r.Context(), p, callerMemberID, memberSet[callerMemberID].DisplayName)
+		detail, err := h.store.CreateItemizedExpense(auditCtx, store.CreateItemizedExpenseInput{
 			GroupID:           groupID,
 			Title:             title,
 			PaidCurrency:      paidCurrency,
@@ -436,7 +439,8 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 		Splits:            computedSplits,
 	}
 
-	created, err := h.store.CreateExpense(r.Context(), exp)
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, memberSet[callerMemberID].DisplayName)
+	created, err := h.store.CreateExpense(auditCtx, exp)
 	if err != nil {
 		var curErr *store.CurrencyNotAllowedError
 		if errors.As(err, &curErr) {
@@ -504,9 +508,10 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 	}
 
 	checkCurrencies := req.PaidCurrency != nil || req.SettleCurrency != nil || req.FXSource != nil
+	auditCtx := withAuditActor(r.Context(), p, "", "")
 
 	saved, members, err := h.store.PatchExpense(
-		r.Context(),
+		auditCtx,
 		expenseID,
 		checkCurrencies,
 		func(existing *domain.Expense, group *domain.Group, members []domain.GroupMember) (*domain.Expense, error) {
@@ -859,11 +864,13 @@ func (h *ExpenseHandlers) DeleteExpense(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, exp.GroupID, p.User.ID); !ok {
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, exp.GroupID, p.User.ID)
+	if !ok {
 		return
 	}
 
-	if err := h.store.SoftDeleteExpense(r.Context(), expenseID); err != nil {
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	if err := h.store.SoftDeleteExpense(auditCtx, expenseID); err != nil {
 		if errors.Is(err, store.ErrExpenseNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
 			return
@@ -894,11 +901,13 @@ func (h *ExpenseHandlers) RestoreExpense(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, exp.GroupID, p.User.ID); !ok {
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, exp.GroupID, p.User.ID)
+	if !ok {
 		return
 	}
 
-	restored, err := h.store.RestoreExpense(r.Context(), expenseID)
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	restored, err := h.store.RestoreExpense(auditCtx, expenseID)
 	if err != nil {
 		if errors.Is(err, store.ErrExpenseNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
@@ -922,7 +931,8 @@ func (h *ExpenseHandlers) BulkUpdateExpenses(w http.ResponseWriter, r *http.Requ
 	groupID := strings.TrimSpace(r.PathValue("id"))
 	p := PrincipalFromContext(r.Context())
 
-	if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID); !ok {
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID)
+	if !ok {
 		return
 	}
 
@@ -1000,7 +1010,8 @@ func (h *ExpenseHandlers) BulkUpdateExpenses(w http.ResponseWriter, r *http.Requ
 		patch.SplitScope = &sc
 	}
 
-	updated, err := h.store.BulkUpdateExpenses(r.Context(), groupID, patch)
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, memberSet[callerMemberID].DisplayName)
+	updated, err := h.store.BulkUpdateExpenses(auditCtx, groupID, patch)
 	if err != nil {
 		var missingErr *store.MissingExpensesError
 		if errors.As(err, &missingErr) {
@@ -1040,7 +1051,8 @@ func (h *ExpenseHandlers) BulkDeleteExpenses(w http.ResponseWriter, r *http.Requ
 	groupID := strings.TrimSpace(r.PathValue("id"))
 	p := PrincipalFromContext(r.Context())
 
-	if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID); !ok {
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID)
+	if !ok {
 		return
 	}
 
@@ -1056,7 +1068,8 @@ func (h *ExpenseHandlers) BulkDeleteExpenses(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	deletedCount, err := h.store.BulkSoftDeleteExpenses(r.Context(), groupID, expenseIDs)
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	deletedCount, err := h.store.BulkSoftDeleteExpenses(auditCtx, groupID, expenseIDs)
 	if err != nil {
 		var missingErr *store.MissingExpensesError
 		if errors.As(err, &missingErr) {
@@ -1072,6 +1085,118 @@ func (h *ExpenseHandlers) BulkDeleteExpenses(w http.ResponseWriter, r *http.Requ
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{"deleted_count": deletedCount})
+}
+
+// GetExpenseHistory handles GET /api/v1/groups/{id}/expenses/{expenseId}/history.
+func (h *ExpenseHandlers) GetExpenseHistory(w http.ResponseWriter, r *http.Request) {
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	expenseID := strings.TrimSpace(r.PathValue("expenseId"))
+	p := PrincipalFromContext(r.Context())
+
+	if groupID == "" {
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "group id is required", nil)
+		return
+	}
+
+	limit := 50
+	offset := 0
+	var beforeSeq *int64
+	q := r.URL.Query()
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 || v > 200 {
+			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "limit must be an integer between 1 and 200", map[string]any{"field": "limit"})
+			return
+		}
+		limit = v
+	}
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		v, err := strconv.Atoi(rawOffset)
+		if err != nil || v < 0 {
+			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "offset must be a non-negative integer", map[string]any{"field": "offset"})
+			return
+		}
+		offset = v
+	}
+	if rawBeforeSeq := strings.TrimSpace(q.Get("before_seq")); rawBeforeSeq != "" {
+		v, err := strconv.ParseInt(rawBeforeSeq, 10, 64)
+		if err != nil || v <= 0 {
+			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "before_seq must be a positive integer", map[string]any{"field": "before_seq"})
+			return
+		}
+		beforeSeq = &v
+	}
+
+	page, err := h.store.GetExpenseHistoryPage(r.Context(), groupID, expenseID, p.User.ID, limit, offset, beforeSeq)
+	if err != nil {
+		if errors.Is(err, store.ErrExpenseGroupNotFound) {
+			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Group not found", nil)
+			return
+		}
+		if errors.Is(err, store.ErrExpenseForbidden) {
+			WriteError(w, http.StatusForbidden, "FORBIDDEN", "You are not a member of this group", nil)
+			return
+		}
+		if errors.Is(err, store.ErrExpenseNotFound) {
+			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load expense history", nil)
+		return
+	}
+
+	events := page.Events
+	if p.AuthMethod == AuthMethodBearer && !p.HasScope(auth.ScopeReadBalances) {
+		events = redactSettlementAuditEvents(events)
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"expense_id":      expenseID,
+		"group_id":        groupID,
+		"events":          events,
+		"total":           page.Total,
+		"limit":           limit,
+		"offset":          offset,
+		"has_more":        page.HasMore,
+		"next_before_seq": page.NextBeforeSeq,
+	})
+}
+
+func redactSettlementAuditEvents(events []domain.ExpenseAuditEvent) []domain.ExpenseAuditEvent {
+	out := make([]domain.ExpenseAuditEvent, len(events))
+	for i, ev := range events {
+		out[i] = ev
+		if ev.Action != domain.AuditActionSplitSettled && ev.Action != domain.AuditActionSettlementVoided {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(ev.Changes, &payload); err != nil || payload == nil {
+			continue
+		}
+		delete(payload, "note")
+		delete(payload, "payment_method")
+		delete(payload, "settlement_total_minor")
+		if redacted, err := json.Marshal(payload); err == nil {
+			out[i].Changes = json.RawMessage(redacted)
+		}
+	}
+	return out
+}
+
+func withAuditActor(ctx context.Context, p *Principal, memberID, memberName string) context.Context {
+	if p == nil || p.User == nil {
+		return ctx
+	}
+	authMethod := strings.TrimSpace(p.AuthMethod)
+	if authMethod == "" {
+		authMethod = AuthMethodSession
+	}
+	return store.WithAuditActor(ctx, domain.AuditActor{
+		UserID:     p.User.ID,
+		MemberID:   strings.TrimSpace(memberID),
+		Name:       strings.TrimSpace(memberName),
+		AuthMethod: authMethod,
+	})
 }
 
 func requireGroupMemberOrWriteError(w http.ResponseWriter, ctx context.Context, st *store.Store, groupID, userID string) (string, bool) {

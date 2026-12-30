@@ -1659,7 +1659,9 @@
               members={appState.members}
               {currentMemberId}
               settlements={appState.settlements}
+              balances={appState.balances}
               saving={savingExpense}
+              syncVersion={appState.lastGroupSyncAt}
               onClose={handleCloseInspector}
               onUpdateExpense={handleUpdateExpense}
               onDeleteExpense={handleDeleteExpense}

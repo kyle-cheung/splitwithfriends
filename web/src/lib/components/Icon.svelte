@@ -42,6 +42,7 @@
     | 'lock'
     | 'unlock'
     | 'shield'
+    | 'clock'
     | 'camera'
     | 'upload'
     | 'share'
@@ -228,6 +229,9 @@
     <path d="M7 11V7a5 5 0 0 1 9.9-1" />
   {:else if name === 'shield'}
     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+  {:else if name === 'clock'}
+    <circle cx="12" cy="12" r="10" />
+    <polyline points="12 6 12 12 16 14" />
   {:else if name === 'camera'}
     <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
     <circle cx="12" cy="13" r="4" />

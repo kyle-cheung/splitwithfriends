@@ -594,7 +594,8 @@ func (s *Store) AddPlaceholderMemberWithBackfill(
 
 	backfilledCount := 0
 	if backfillHistorical {
-		backfilledCount, err = backfillEligibleExpensesTx(ctx, tx, groupID, m.ID, nowStr)
+		actor, _ := AuditActorFromContext(ctx)
+		backfilledCount, err = backfillEligibleExpensesTx(ctx, tx, groupID, m.ID, m.DisplayName, "placeholder_add", actor, now)
 		if err != nil {
 			return nil, 0, err
 		}

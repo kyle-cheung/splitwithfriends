@@ -282,7 +282,15 @@ func (s *Store) JoinGroupAsNewMember(
 
 	backfilledCount := 0
 	if backfillHistorical {
-		backfilledCount, err = backfillEligibleExpensesTx(ctx, tx, group.ID, memberID, nowStr)
+		actor, _ := AuditActorFromContext(ctx)
+		if strings.TrimSpace(actor.UserID) == "" {
+			actor.UserID = userID
+		}
+		actor.MemberID = memberID
+		if strings.TrimSpace(actor.Name) == "" {
+			actor.Name = displayName
+		}
+		backfilledCount, err = backfillEligibleExpensesTx(ctx, tx, group.ID, memberID, displayName, "invite_join", actor, now)
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -436,7 +444,14 @@ func getMemberByIDWithExec(ctx context.Context, exec queryExecutor, groupID, mem
 	return scanGroupMember(row)
 }
 
-func backfillEligibleExpensesTx(ctx context.Context, tx *sql.Tx, groupID, newMemberID, nowStr string) (int, error) {
+func backfillEligibleExpensesTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	groupID, newMemberID, addedMemberName, source string,
+	actor domain.AuditActor,
+	now time.Time,
+) (int, error) {
+	nowStr := formatGroupTime(now)
 	rows, err := tx.QueryContext(
 		ctx,
 		`SELECT e.id, e.group_id, e.title, e.paid_currency, e.paid_amount_minor,
@@ -476,6 +491,14 @@ func backfillEligibleExpensesTx(ctx context.Context, tx *sql.Tx, groupID, newMem
 		return 0, fmt.Errorf("iterate backfill eligible expenses: %w", err)
 	}
 	_ = rows.Close()
+
+	memberNames, err := loadMemberNameMapTx(ctx, tx, groupID)
+	if err != nil {
+		return 0, err
+	}
+	if addedMemberName == "" {
+		addedMemberName = memberNames[newMemberID]
+	}
 
 	backfilledCount := 0
 	for i := range expenses {
@@ -531,6 +554,26 @@ func backfillEligibleExpensesTx(ctx context.Context, tx *sql.Tx, groupID, newMem
 			exp.ID,
 		); err != nil {
 			return 0, fmt.Errorf("touch backfilled expense %s updated_at: %w", exp.ID, err)
+		}
+
+		splitDiffs, _ := computeSplitDiffs(exp.Splits, recalculated, memberNames)
+		if err := insertAuditEventTx(
+			ctx,
+			tx,
+			groupID,
+			exp.ID,
+			actor,
+			domain.AuditActionBackfilled,
+			auditExpenseBackfilledChanges{
+				AddedMemberID:   newMemberID,
+				AddedMemberName: addedMemberName,
+				Source:          source,
+				SettleCurrency:  exp.SettleCurrency,
+				Splits:          splitDiffs,
+			},
+			now,
+		); err != nil {
+			return 0, err
 		}
 
 		backfilledCount++

@@ -15,9 +15,11 @@ internal/
   auth/                     # Users, bcrypt (with constant-time dummy hash), sessions, scoped swf_ API tokens
   store/                    # SQLite connection, embedded SQL migrations, transactional persistence
     migrations/
-      001_init.sql              # Initial 10-table schema + indexes
-      002_fx_rates.sql          # Historical daily FX rate cache table + pair/date index
-      003_itemized_expenses.sql # Itemized columns/tables, durable share_token, discrete unit claims, receipts, access_scope, share grants + indexes
+      001_init.sql                 # Initial 10-table schema + indexes
+      002_fx_rates.sql             # Historical daily FX rate cache table + pair/date index
+      003_itemized_expenses.sql    # Itemized columns/tables, durable share_token, discrete unit claims, receipts, access_scope, share grants + indexes
+      004_expense_audit_events.sql # Per-expense immutable audit trail table + hash chain + indexes
+    audit.go                       # Transactional audit event writer & paginated history query
   api/                      # HTTP router, middleware, rate limiter, idempotency, handlers, OpenAPI 3.1, SPA server
 web/
   embed.go                  # //go:embed all:dist -> web.DistFS()
@@ -66,11 +68,11 @@ Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout:
 Managed in [`internal/store/db.go`](../internal/store/db.go):
 - **Single-writer serialization & DSN-level pragmas:** `db.SetMaxOpenConns(1)` and `db.SetMaxIdleConns(1)` serialize SQLite writes cleanly inside one process. Pragmas are embedded directly as SQLite DSN query parameters (`_pragma=journal_mode(WAL)`, `_pragma=foreign_keys(1)`, `_pragma=busy_timeout(5000)`, `_pragma=synchronous(NORMAL)`) as well as executed on open so every connection re-established after a cancelled query or driver reset preserves `foreign_keys`, `WAL`, and `busy_timeout` automatically.
 - **Embedded migrations:** `//go:embed migrations/*.sql` runs pending files alphabetically inside per-file transactions, tracked in `schema_migrations(version, applied_at)`. Before applying pending migrations, the runner executes `PRAGMA foreign_keys=OFF;` outside transactions so SQLite table rebuilds (e.g., rebuilding `expenses` in `003_itemized_expenses.sql`) succeed cleanly, then immediately re-enables `PRAGMA foreign_keys=ON;` and validates `PRAGMA foreign_key_check;` (aborting startup if any violation exists).
-- **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`, `itm_`, `rcp_`).
+- **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`, `itm_`, `rcp_`, `evt_`).
 
-## Relational Schema (16 Tables Across 3 Migrations)
+## Relational Schema (17 Tables Across 4 Migrations)
 
-Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), and [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql) (`schema_migrations` plus 15 application tables):
+Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), and [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql) (`schema_migrations` plus 16 application tables):
 
 ```text
 users (1) ──< sessions
@@ -84,7 +86,8 @@ users (1) ──< sessions
                   ├──< expense_splits (PK: expense_id, member_id) ◄──────── settlement_splits (FK -> expense_splits)
                   ├──< expense_items ──< expense_item_claims (PK: item_id, unit_index, member_id)
                   ├──< expense_receipts (receipt image BLOB + extraction_json)
-                  └──< expense_share_grants (PK: expense_id, member_id)
+                  ├──< expense_share_grants (PK: expense_id, member_id)
+                  └──< expense_audit_events (immutable per-expense hash-chained log)
 ```
 
 | Table | Purpose & Key Columns |
@@ -104,11 +107,13 @@ users (1) ──< sessions
 | `settlements` | Recorded repayments (`from_member_id`, `to_member_id`, `currency`, `amount_minor`, `mode`, `payment_method`, `note`, `voided_at`). |
 | `settlement_splits` | Join table attributing a settlement's `amount_minor` across specific `(expense_id, member_id)` rows so voiding rolls back exact `settled_minor` values. |
 | `fx_rates` | Local historical daily FX rate cache keyed by `(rate_date, base_currency, quote_currency)` storing exact decimal string `rate_decimal`, `source`, and `fetched_at` (`002_fx_rates.sql`). |
+| `expense_audit_events` | Immutable per-expense change & settlement history (`seq INTEGER PRIMARY KEY AUTOINCREMENT`, `id TEXT NOT NULL UNIQUE`, `group_id`, `expense_id`, `actor_user_id`, `actor_member_id`, `actor_name_snapshot`, `auth_method`, `action` constrained to `created`/`updated`/`bulk_updated`/`deleted`/`restored`/`backfilled`/`split_settled`/`settlement_voided`, `changes_json`, `prev_hash`, `event_hash`, `created_at`) (`004_expense_audit_events.sql`). Foreign keys use `ON DELETE CASCADE` for `group_id`/`expense_id` and `ON DELETE SET NULL` for `actor_user_id`/`actor_member_id` so history survives actor removal via `actor_name_snapshot`. Per-expense SHA-256 hash chain (`prev_hash` → `event_hash`, verified via `VerifyExpenseAuditChain`) plus `BEFORE UPDATE` trigger `trg_expense_audit_events_no_update` enforce append-only immutability while still allowing FK `ON DELETE SET NULL` transitions on `actor_user_id`/`actor_member_id`. Written transactionally via [`internal/store/audit.go`](../internal/store/audit.go) (`WithAuditActor` + `insertAuditEventTx`). |
 
 **Indexes:**
 - `001_init.sql`: `idx_group_members_group_id`, `idx_group_members_user_id`, `idx_expenses_group_date`, `idx_expense_splits_member_id`, `idx_settlements_group_created`, `idx_sessions_user_id`.
 - `002_fx_rates.sql`: `idx_fx_rates_pair_date`.
 - `003_itemized_expenses.sql`: `idx_expense_items_expense_pos`, `idx_expense_item_claims_member_id`, `idx_expense_receipts_expense_id`, `idx_expense_receipts_group_id`, `idx_expense_share_grants_member_id`.
+- `004_expense_audit_events.sql`: `idx_expense_audit_events_expense_seq` `(expense_id, seq DESC)`, `idx_expense_audit_events_group_id` `(group_id)`.
 
 ## Railway Deployment & Scaling to Postgres
 
