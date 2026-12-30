@@ -86,7 +86,10 @@ for (const viewport of [
       composer: (page) => page.keyboard.press('c'),
       'exact split': async (page) => {
         await page.keyboard.press('c');
-        if (viewport.width < 768) return composer(page).getByRole('tab', { name: 'Exact' }).click();
+        if (viewport.width < 768) {
+          await composer(page).getByRole('button', { name: /^Split:/ }).click();
+          return composer(page).getByRole('button', { name: 'Exact', exact: true }).click();
+        }
         await page.locator('.qa-bar').getByRole('button', { name: /split/i }).first().click();
         return page.locator('.sp-popover').getByRole('tab', { name: 'Exact' }).click();
       },
