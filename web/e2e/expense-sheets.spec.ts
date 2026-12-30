@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { drag, expect, expectBackLeaves, fakeViewport, openApp, settled, sheet, test } from './fixtures';
+import { Api, bar, drag, expect, expectBackLeaves, fakeViewport, openApp, settled, sheet, test } from './fixtures';
 
 /** The mobile right panel: Balances and expense detail as shared sheets. */
 
@@ -7,11 +7,10 @@ const balances = (page: Page) => sheet(page, 'Group balances');
 const expense = (page: Page) => sheet(page, 'Expense details');
 const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
 const row = (page: Page, title: string) => page.locator('.et-mobile').getByText(title);
-const bar = (page: Page) => page.getByRole('button', { name: 'Add an expense' });
 const isSynced = (url: string, method: string) => method === 'GET' && /\/groups\/[^/]+\/expenses/.test(url);
 
 async function openBalances(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Balances' }).click();
+  await page.getByRole('button', { name: 'Balances', exact: true }).click();
   await expect(balances(page)).toBeVisible();
 }
 
@@ -21,7 +20,7 @@ async function openExpense(page: Page, title = 'Groceries'): Promise<void> {
 }
 
 async function startEdit(page: Page): Promise<void> {
-  await expense(page).getByRole('button', { name: 'Edit' }).click();
+  await expense(page).getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(expense(page).getByLabel('Title')).toBeVisible();
 }
 
@@ -192,7 +191,7 @@ test.describe('editing', () => {
   test('Cancel asks only when something changed, and returns to the expense', async ({ page }) => {
     await headerCancel(page).click();
     await expect(prompt(page)).toBeHidden();
-    await expect(expense(page).getByRole('button', { name: 'Edit' })).toBeVisible();
+    await expect(expense(page).getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
 
     await startEdit(page);
     const title = expense(page).getByLabel('Title');
@@ -213,7 +212,7 @@ test.describe('editing', () => {
     await expect(title).toBeVisible();
     await expense(page).locator('footer').getByRole('button', { name: 'Cancel' }).click();
     await prompt(page).getByRole('button', { name: 'Discard' }).click();
-    await expect(expense(page).getByRole('button', { name: 'Edit' })).toBeVisible();
+    await expect(expense(page).getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
     await page.goBack();
     await expect(expense(page)).toBeHidden();
     await expectBackLeaves(page, '/privacy');
@@ -268,6 +267,10 @@ test.describe('editing', () => {
 test.describe('itemized', () => {
   test.beforeEach(async ({ page, api, group }) => {
     await api.addItemizedExpense(group, 'Night market');
+    // As on iOS when the link took too long to fetch: the tap no longer counts.
+    await page.addInitScript(() => {
+      navigator.share = () => Promise.reject(new DOMException('', 'NotAllowedError'));
+    });
     await openApp(page);
     await openExpense(page, 'Night market');
     await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
@@ -342,6 +345,31 @@ test.describe('itemized', () => {
     expect(requests.filter((url) => url.includes('/api/'))).toEqual([]);
   });
 
+  test('a link that is being reset is never the one shared', async ({ page }) => {
+    const share = expense(page).getByRole('button', { name: /share/i }).first();
+    const reset = menu(page).getByRole('menuitem', { name: /Reset share link/ });
+    const pending: Array<() => void> = [];
+    await page.route(/\/share-link(\?|$)/, async (route) => {
+      await new Promise<void>((resolve) => pending.push(resolve));
+      await route.continue();
+    });
+
+    await share.click();
+    await expect(share).toBeDisabled();
+    await nested['overflow menu'].open(page);
+    await expect(reset).toBeDisabled();
+    await expect.poll(() => pending.length).toBe(1);
+    pending[0]();
+    await expect(reset).toBeEnabled();
+
+    await reset.click();
+    await expect(share).toBeDisabled();
+    await expect.poll(() => pending.length).toBe(2);
+    pending[1]();
+    await expect(share).toBeEnabled();
+    await expect(share).toHaveText('Share'); // Not "Tap to share", which would mean an old link is still held.
+  });
+
   test('the person picker over an expense', async ({ page, api, group }) => {
     // Six or more people swap the row of faces for a picker.
     for (const display_name of ['Mai', 'Linh', 'Tom']) {
@@ -367,18 +395,29 @@ test.describe('itemized', () => {
   });
 });
 
-test('the receipt photo on the public page closes on Back', async ({ page, api, group }) => {
+test('the receipt photo on the public page closes on Back', async ({ api, group, browser, baseURL }) => {
   const { id } = await api.addItemizedExpense(group, 'Night market');
   const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  // Someone who only has the link, not the group: members are sent into the app instead.
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.9' } });
+  const guest = new Api(context.request, baseURL!);
+  await guest.register();
+  await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
+
+  const page = await context.newPage();
   await page.goto('/privacy');
   await page.goto(`/e/${share_token}`);
   await expect(page.getByText('Pho bo tai')).toBeVisible();
-  await page.getByRole('button', { name: /receipt/i }).first().click();
+  await page.getByRole('button', { name: 'Receipt', exact: true }).click();
   await expect(sheet(page, 'Receipt photo')).toBeVisible();
+  // Neither is offered here: a guest can only claim for themselves.
+  await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+  await expect(page.locator('.ei-av-plus')).toHaveCount(0);
   await page.goBack();
   await expect(sheet(page, 'Receipt photo')).toBeHidden();
   await expect(page.getByText('Pho bo tai')).toBeVisible();
   await expectBackLeaves(page, '/privacy');
+  await context.close();
 });
 
 test.describe('desktop', () => {
@@ -389,9 +428,10 @@ test.describe('desktop', () => {
     await openApp(page);
     const length = await page.evaluate(() => history.length);
     const panel = page.locator('aside.right-panel');
-    await page.getByText('Groceries').locator('visible=true').first().click();
+    await page.getByRole('row', { name: /Groceries/ }).hover();
+    await page.getByRole('button', { name: 'Open details for Groceries' }).click();
     await expect(panel.getByRole('heading', { name: 'Groceries' })).toBeVisible();
-    await expect(panel.getByRole('button', { name: 'Edit' })).toBeHidden();
+    await expect(panel.getByRole('button', { name: 'Edit', exact: true })).toBeHidden();
     await panel.getByRole('button', { name: 'Balances' }).click();
     await expect(panel.getByText('Balances', { exact: true })).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);

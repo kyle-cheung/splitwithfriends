@@ -602,20 +602,25 @@
   // Set when the fetch outlived the tap: the next tap shares without waiting.
   let readyShare = $state<{ expenseId: string; url: string } | null>(null);
   let shareReady = $derived(readyShare?.expenseId === detail.expense.id);
+  /** Goes up when the link is reset, so a share begun before that can't bring the dead link back. */
+  let shareLinkVersion = 0;
 
   async function handleShareClick(): Promise<void> {
-    if (!onGetShareLink || preparingShare) return;
+    if (!onGetShareLink || preparingShare || resettingLink) return;
     const expenseId = detail.expense.id;
+    const version = shareLinkVersion;
+    const outdated = () => version !== shareLinkVersion || expenseId !== detail.expense.id;
     const held = readyShare?.expenseId === expenseId ? readyShare.url : null;
     let url = held;
     if (!url) {
       preparingShare = true;
       url = (await runMutation(onGetShareLink, 'Could not create share link.')) ?? null;
       preparingShare = false;
-      if (!url) return;
+      if (!url || outdated()) return;
     }
 
     const result = await shareLink(url, detail.expense.title);
+    if (outdated()) return;
     const retry = result === 'gesture-expired' && !held;
     readyShare = retry ? { expenseId, url } : null;
     if (result === 'failed' || (result === 'gesture-expired' && held)) {
@@ -624,8 +629,9 @@
   }
 
   async function handleResetLinkClick(): Promise<void> {
-    if (!onResetLink || resettingLink) return;
+    if (!onResetLink || resettingLink || preparingShare) return;
     resettingLink = true;
+    shareLinkVersion += 1;
     readyShare = null;
     try {
       const ok = await runMutation(async () => {
@@ -1415,7 +1421,7 @@
           <button
             type="button"
             class="ei-btn"
-            disabled={preparingShare}
+            disabled={preparingShare || resettingLink}
             onclick={handleShareClick}
           >
             <Icon name="share" size={13} />
@@ -2217,7 +2223,7 @@
       type="button"
       class="ei-menu-item"
       role="menuitem"
-      disabled={resettingLink}
+      disabled={resettingLink || preparingShare}
       onclick={handleResetLinkClick}
     >
       <Icon name="refresh" size={14} />

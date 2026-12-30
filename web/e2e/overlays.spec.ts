@@ -145,11 +145,11 @@ test('Back closes a receipt photo, not what it was opened from', async ({ page }
 
   await scan.getByRole('button', { name: 'Save expense' }).click();
   await expect(scan).toBeHidden();
-  await page.locator('.right-panel').getByRole('button', { name: 'Receipt', exact: true }).click();
+  await sheet(page, 'Expense details').getByRole('button', { name: 'Receipt', exact: true }).click();
   await expect(viewer).toBeVisible();
   await page.goBack();
   await expect(viewer).toBeHidden();
-  await expect(page.locator('.right-panel.mobile-open')).toBeVisible();
+  await expect(sheet(page, 'Expense details')).toBeVisible();
 });
 
 test('background sync waits while the composer is open', async ({ page }) => {

@@ -458,7 +458,8 @@
   function cancelMobileEdit(): void {
     if (saving) return;
     const leave = () => (mobileEditing = false);
-    if (mobileFormDirty) withdrawQuestion = confirmDiscard(leave);
+    // The question covers the whole page, which the landing demo must not do.
+    if (mobileFormDirty && !forceMobile) withdrawQuestion = confirmDiscard(leave);
     else leave();
   }
 
@@ -1962,6 +1963,7 @@
 
   :global(.rp-sheet) .ei-mobile-edit-btn {
     border-color: transparent;
+    background: transparent;
   }
 
   :global(.rp-sheet) .ei-footer .btn,

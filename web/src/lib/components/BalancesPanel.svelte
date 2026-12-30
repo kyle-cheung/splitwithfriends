@@ -4257,6 +4257,11 @@
     min-height: 44px;
   }
 
+  :global(.rp-sheet) .bp-total-spend-btn {
+    border-color: transparent;
+    background: transparent;
+  }
+
   /* Compact spacing for narrow embedded containers (e.g. 320px phone bezel) */
   .bp-root.bp-compact .bp-header {
     height: 40px;

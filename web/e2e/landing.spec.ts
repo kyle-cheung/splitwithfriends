@@ -29,4 +29,25 @@ test('the demo plays through to balances', async ({ page }) => {
   await expect(sheet(page, 'New expense')).toBeVisible({ timeout: 20_000 });
   await expect(phone.getByRole('dialog', { name: 'Balances' })).toBeVisible({ timeout: 30_000 });
   await expect(phone.locator('.phone-list').getByText('Ramen in Ebisu').first()).toBeAttached();
+  await expect(phone.locator('[data-demo^="bp-member-"][aria-expanded="true"]')).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('.phone-frame.is-playing')).toHaveCount(0, { timeout: 10_000 });
+});
+
+test("the demo's expense form opens, cancels and closes inside its phone", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const phone = page.locator('.phone-screen');
+  await phone.scrollIntoViewIfNeeded();
+  await phone.locator('.phone-list .et-mobile [role="button"], .phone-list .et-m-row').first().click();
+  const detail = phone.getByRole('dialog', { name: 'Expense details' });
+  await detail.getByRole('button', { name: 'Edit', exact: true }).click();
+  await detail.getByRole('textbox', { name: 'Title' }).fill('Changed');
+  const save = (await detail.getByRole('button', { name: 'Save changes' }).boundingBox())!;
+  const screen = (await phone.boundingBox())!;
+  expect(save.y + save.height).toBeLessThanOrEqual(screen.y + screen.height);
+  await detail.locator('footer').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(detail.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
+  await detail.getByRole('button', { name: 'Expenses' }).click();
+  await expect(detail).toBeHidden();
 });
