@@ -190,3 +190,17 @@ func TestLoadReceiptConfigDefaultsAndClamping(t *testing.T) {
 		t.Errorf("expected default ReceiptMaxUploadBytes 5MB on parse error, got %d", cfg.ReceiptMaxUploadBytes)
 	}
 }
+
+func TestLoadCloudflareWebAnalyticsToken(t *testing.T) {
+	t.Setenv("CLOUDFLARE_WEB_ANALYTICS_TOKEN", "")
+	cfg := Load()
+	if cfg.CloudflareWebAnalyticsToken != "" {
+		t.Errorf("expected empty CloudflareWebAnalyticsToken by default, got %q", cfg.CloudflareWebAnalyticsToken)
+	}
+
+	t.Setenv("CLOUDFLARE_WEB_ANALYTICS_TOKEN", "  abc123def456  ")
+	cfg = Load()
+	if cfg.CloudflareWebAnalyticsToken != "abc123def456" {
+		t.Errorf("expected trimmed CloudflareWebAnalyticsToken, got %q", cfg.CloudflareWebAnalyticsToken)
+	}
+}

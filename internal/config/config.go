@@ -28,8 +28,9 @@ type Config struct {
 	OpenAIBaseURL           string
 	ReceiptScanTimeoutSec   int
 	ReceiptMaxUploadBytes   int64
-	ReceiptUserDailyLimit   int
-	ReceiptGlobalDailyLimit int
+	ReceiptUserDailyLimit       int
+	ReceiptGlobalDailyLimit     int
+	CloudflareWebAnalyticsToken string
 }
 
 // Load reads application configuration from environment variables with sensible defaults.
@@ -73,6 +74,7 @@ func Load() Config {
 	receiptMaxUploadBytes := getEnvInt64Clamped("RECEIPT_MAX_UPLOAD_BYTES", 5*1024*1024, 262144, 5*1024*1024)
 	receiptUserDailyLimit := getEnvIntClamped("RECEIPT_USER_DAILY_LIMIT", 50, 1, 1000)
 	receiptGlobalDailyLimit := getEnvIntClamped("RECEIPT_GLOBAL_DAILY_LIMIT", 500, 0, 100000)
+	cloudflareWebAnalyticsToken := getEnv("CLOUDFLARE_WEB_ANALYTICS_TOKEN", "")
 
 	return Config{
 		Port:                    port,
@@ -94,8 +96,9 @@ func Load() Config {
 		OpenAIBaseURL:           openAIBaseURL,
 		ReceiptScanTimeoutSec:   receiptScanTimeoutSec,
 		ReceiptMaxUploadBytes:   receiptMaxUploadBytes,
-		ReceiptUserDailyLimit:   receiptUserDailyLimit,
-		ReceiptGlobalDailyLimit: receiptGlobalDailyLimit,
+		ReceiptUserDailyLimit:       receiptUserDailyLimit,
+		ReceiptGlobalDailyLimit:     receiptGlobalDailyLimit,
+		CloudflareWebAnalyticsToken: cloudflareWebAnalyticsToken,
 	}
 }
 
