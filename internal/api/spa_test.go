@@ -12,7 +12,7 @@ import (
 func TestNewSPAHandler(t *testing.T) {
 	distFS := fstest.MapFS{
 		"index.html": {
-			Data: []byte("<!doctype html><html><body>SplitWithFriends</body></html>"),
+			Data: []byte("<!doctype html><html><body>Receipt Club</body></html>"),
 		},
 		"assets/app-abc123.js": {
 			Data: []byte("console.log('app');"),
@@ -32,7 +32,7 @@ func TestNewSPAHandler(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "SplitWithFriends") {
+		if !strings.Contains(rec.Body.String(), "Receipt Club") {
 			t.Errorf("unexpected body: %q", rec.Body.String())
 		}
 		if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
@@ -87,7 +87,7 @@ func TestNewSPAHandler(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("%s: expected 200, got %d", route, rec.Code)
 			}
-			if !strings.Contains(rec.Body.String(), "SplitWithFriends") {
+			if !strings.Contains(rec.Body.String(), "Receipt Club") {
 				t.Errorf("%s: expected index.html fallback, got %q", route, rec.Body.String())
 			}
 		}

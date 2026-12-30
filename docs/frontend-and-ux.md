@@ -1,6 +1,6 @@
 # Frontend Architecture & UX Guide
 
-The web client is a Svelte 5 SPA (runes mode, Vite 6, TypeScript) in `web/src/` following a **Linear Light** aesthetic: calm hairline borders, high density, tabular numerals, keyboard-first ergonomics, and zero clutter.
+The **Receipt Club** web client is a Svelte 5 SPA (runes mode, Vite 6, TypeScript) in `web/src/` following a **Linear Light** aesthetic: calm hairline borders, high density, tabular numerals, keyboard-first ergonomics, and zero clutter.
 
 ## State & Component Architecture
 
@@ -11,7 +11,7 @@ The web client is a Svelte 5 SPA (runes mode, Vite 6, TypeScript) in `web/src/` 
   - **Mutation guards:** Expense update/delete and bulk operations reject while `loadingGroup === true` or if target expense IDs do not belong to `activeGroupId`.
   - **Undo toasts (`toast.svelte.ts` & `ToastHost.svelte`):** Deleting expenses, bulk deleting, recording settlements, and voiding settlements all surface actionable Undo toasts. Expense delete Undo calls `api.expenses.restore` (`POST /api/v1/expenses/{id}/restore`, falling back to recreate on `404` for non-itemized expenses only — itemized expenses do not fall back to plain recreate) so restored rows keep their original `id`, `created_at`, and chronological position (with `finally`-guarded refresh on bulk Undo). `ToastHost` accepts `bottomOffset` to lift above `BulkActionBar` on desktop and docks below the header at top on mobile (`< 768px`).
 - **API Client (`web/src/lib/api/client.ts`):** Wraps `fetch` against `/api/v1` with `credentials: 'same-origin'`, automatically attaches `X-CSRF-Token` on mutating requests (captured from auth responses), supports `Idempotency-Key`, and parses structured `APIError` envelopes.
-- **Props-driven Components (`web/src/lib/components/`):** `App.svelte` orchestrates routing (`/`, `/join/{token}`, `/e/{token}` with `/claim/{token}` alias), modals, and global keyboard listeners, passing explicit props & callbacks down to child components so widgets stay decoupled and testable.
+- **Props-driven Components (`web/src/lib/components/`):** `App.svelte` orchestrates client-side routing (`/` landing page when signed out vs. workspace when signed in, `/login` and `/signup`/`/register` auth routes, `/join/{token}` invite flow, and `/e/{token}` with `/claim/{token}` alias), modals, and global keyboard listeners, passing explicit props & callbacks down to child components so widgets stay decoupled and reusable across both the authenticated workspace and the live marketing landing page.
 
 ## Linear Light 3-Zone Workspace
 
@@ -38,7 +38,7 @@ Implemented in [`web/src/App.svelte`](../web/src/App.svelte):
 | **Borders** | `--border-hairline: #e5e7eb`, `--border-subtle: #f0f1f3`, `--border-strong: #d1d5db`, `--border-selected: #dbeafe` |
 | **Ink** | `--ink-primary: #111827`, `--ink-secondary: #4b5563`, `--ink-muted: #9ca3af`, `--action-primary: #111827`, `--focus-ring: #2563eb` |
 | **Semantic Status** | Positive `--pos-ink: #059669` / `--pos-bg: #ecfdf5`, Negative `--neg-ink: #e11d48` / `--neg-bg: #fff1f2`, Warning `--warn-ink: #d97706` / `--warn-bg: #fffbeb` |
-| **Typography** | `--font-sans` (`Inter`), `--font-mono` (`JetBrains Mono`), utility `.mono-num` (`font-variant-numeric: tabular-nums`) for all money & numbers |
+| **Typography** | `--font-sans` (`Inter`), `--font-serif` (`Instrument Serif`, used for the Receipt Club marketing wordmark & hero display), `--font-mono` (`JetBrains Mono`), utility `.mono-num` (`font-variant-numeric: tabular-nums`) for all money & numbers |
 | **Z-Index Scale** | `--z-sticky: 10`, `--z-bulkbar: 40`, `--z-modal: 80`, `--z-popover: 110`, `--z-toast: 130` (`--z-popover > --z-modal` so portaled pickers render above modals & mobile sheets) |
 
 ## Zero Native `<select>` Rule & `PopoverSelect.svelte`
@@ -142,8 +142,27 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
 - **Mobile Right Panel (`BalancesPanel` / `ExpenseInspector`):** Transforms into a `92dvh` (`max-height: calc(100dvh - 24px)`) bottom sheet with drag handle (`.rp-sheet-handle`) and dimmed backdrop (`.rp-mobile-backdrop`), with `.right-panel.inspecting.itemized.mobile-open` specificity ensuring itemized receipts open cleanly; off-screen right panel uses unified `rightPanelHidden` for `inert` and `aria-hidden` on both mobile and desktop.
 - **Mobile Toasts (`ToastHost.svelte`):** Docked at top below the header so notifications never cover the bottom composer, sheets, or drawers.
 
-## Reusing Components for the Upcoming Landing Page (`yhgb`)
+## Interactive Marketing Landing Page (`LandingView.svelte` & `PhoneDemo.svelte`)
 
-The planned Interactive Marketing Landing Page (Kata epic `yhgb`) should live inside the same Svelte app (or share the exact CSS/component modules) so the interactive demo stays 1:1 with the real product:
-- Reuse `web/src/styles/tokens.css` and `web/src/styles/global.css` directly for identical Linear Light styling, typography, `.mono-num`, `.btn`, and `<kbd>` styles.
-- Reuse props-driven components — `QuickAddBar`, `ExpenseTable`, `BalancesPanel`, `ExpenseInspector`, `ExpenseItems`, `PopoverSelect`, `SplitPopover`, and `SettleModal` — backed by a local in-memory demo store (no auth required) implementing the same `CreateExpensePayload` / `GroupBalancesResponse` shapes and exact `BigInt` math helpers from `web/src/lib/types.ts`, `web/src/lib/currency.ts`, and `web/src/lib/itemized.ts`.
+Unauthenticated visitors on `/` see the full-bleed **Receipt Club** interactive marketing landing page (`web/src/lib/components/landing/LandingView.svelte` + `PhoneDemo.svelte`), backed 100% by the real production Svelte 5 components and an isolated, zero-network demo store (`web/src/lib/landing/`):
+
+- **Client-side routing & onboarding handoff (`App.svelte` & `AuthView.svelte`):**
+  - `/join/{token}` and `/e/{token}` (plus `/claim/{token}`) always take top priority whether authenticated or not.
+  - When unauthenticated: `/` renders `LandingView.svelte`; `/login` renders `AuthView.svelte` (`initialMode="login"`); `/signup` and `/register` render `AuthView.svelte` (`initialMode="register"`). Browser Back/Forward (`popstate`) switches seamlessly between `/` and auth routes.
+  - Typing a trip or club name into the hero pill CTA and submitting opens a custom club preview immediately inside the phone bezel with an inline `Save & invite friends →` bar; clicking either `Save & invite friends →` or the bottom `+ Add expense` button in a custom club (or submitting with an empty input) gates on signup, persists the pending club name to `sessionStorage` (`swf_pending_group_name`), and routes to `/signup` so visitors never enter an expense that gets lost before creating an account (while `Tokyo Trip` and `Night Out Downtown` stay 100% live for adding expenses freely). Upon sign-in/sign-up, `App.svelte` replaces `/login` or `/signup` with `/`, clears `swf_pending_group_name`, and opens `CreateGroupModal` prefilled via `initialName`.
+- **Visual craft & isolated demo modules (`web/src/lib/landing/`):**
+  - `grain.ts` (`attachPaperGrain`): deterministic Floyd–Steinberg paper grain `<canvas>` overlay on a calm light paper ground (with a subtle warmth shift for the Night Out Downtown scene).
+  - `maps.ts` (`getTokyoMapData`, `getDowntownMapData`): deterministic light-mode architectural SVG maps (Tokyo Yamanote loop and Downtown evening route) crossfading behind the right-hand phone bezel, with route pulse animation suppressed under `prefers-reduced-motion`.
+  - `demoStore.svelte.ts` (`createLandingDemoStore`): in-memory exact-integer-math demo store producing authentic `Group`, `GroupMember`, `Expense`, `Settlement`, and `GroupBalancesResponse` shapes (`tokyo`, `night`, and `custom` scenarios) with scenario-aligned `defaultExpenseDate` (`2026-03-14` for Tokyo Trip's `Mar 11 – Mar 14` window, `2026-06-12` for all Night Out Downtown single-night expenses, and real local today for custom clubs) and phone-local undoable toasts (never touching global `toast.svelte.ts`).
+- **Real component containment & demo hooks inside `PhoneDemo.svelte`:**
+  - **Native-resolution phone framing (zero blur):** `.phone-frame` and `.phone-screen` are sized directly via native CSS `width`/`height` (`clamp(340px, 26vw, 376px)` × `clamp(620px, 84dvh, 740px)` on desktop, `min(360px, calc(100vw - 32px))` × `660px` when stacked) using flex centering with **zero CSS `scale(...)`, `perspective`, `rotateX`/`rotateY`, or `will-change: transform`** on the phone container so all text inside the phone renders at 100% native Retina sharpness.
+  - **Clean phone header & bottom action dock:** Top header pairs a scenario emoji (`🗼` Tokyo, `🍸` Night Out, `✨` custom club, reading `store.scenarioEmoji` when provided) with the club title and quiet member list (no top-right `Balances` button). A pinned bottom action dock above the home indicator houses the full-width primary `+ Add expense` CTA (`data-demo="qa-trigger"`) alongside a compact icon-only `Balances` trigger (`data-demo="open-balances"`).
+  - `QuickAddBar`: `forceMobile`, `containedSheet`, `hideTrigger` (triggered from the bottom dock `+ Add expense` CTA), `hideBackfill`, `defaultDate={store.defaultExpenseDate}`, `initialCurrency`, plus exported `openSheet()`, `closeSheet()`, `setDemoValues(...)`, and `submitDemo()` helpers (so guided fingertip autoplay drives the real composer without stealing page keyboard focus).
+  - `ExpenseTable`: `forceMobile`, `hideRowSettle`, `hideBackfillDot`, and `highlightExpenseId` for a clean scannable mobile 2-line expense feed and birth highlight animation.
+  - `BalancesPanel`: `forceMobile`, `hideModeToggle`, `compact`, `inertSettle`, and `hideSubAmounts` inside a contained slide-up sheet with drag-to-dismiss, keeping the demo uncluttered with 4 single-balance rows that expand inline on tap to show clean single-line counterparty totals alongside visible, inert `Settle` buttons (no modal, no multi-currency settle strip, read-only currency tooltips, no sub-amounts strip, no `Recent settlements`, and `SettleModal` omitted from the landing demo).
+  - `ExpenseInspector`: `forceMobile`, `hideBackfill`, `hideBackfillNotice`, `inertSettle` (visible, inert per-participant `Settle` buttons with no modal and no `X/Y settled` header clutter), and `backLabel="Expenses"` in a contained slide-up sheet.
+  - `CreateGroupModal`: `initialName` prop for post-signup club prefill.
+  - **Guided fingertip autoplay & instant takeover:** Runs automatically on load (unless `prefers-reduced-motion: reduce`, or always on explicit `Replay`) through the streamlined Add expense → Balances → expand `You` row loop using `data-demo` hooks across the bottom dock (`qa-trigger`, `open-balances`), `QuickAddBar`, and `BalancesPanel`, then fades out cleanly into interactive `"Your turn"` mode (and immediately aborts on any trusted user input: `pointerdown`, `keydown`, `wheel`, `touchstart`, or keyboard `focusin` inside the phone).
+- **SEO Metadata & Crawler Hygiene (`web/index.html` & `web/public/robots.txt`):**
+  - `web/index.html` sets the descriptive title (`Receipt Club — Splitting the bill just got easier`), meta description, `theme-color`, `robots` (`index, follow`), OpenGraph & Twitter Card tags, and an inline SVG receipt favicon (`data:image/svg+xml`, compatible with strict CSP `img-src 'self' data:` with zero inline `<script>` tags).
+  - `web/public/robots.txt` (bundled into `web/dist/robots.txt` and embedded in the Go binary) allows `/` while disallowing `/api/` and `/join/`.

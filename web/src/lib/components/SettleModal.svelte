@@ -41,6 +41,11 @@
     currentMemberId?: string | null;
     balances?: GroupBalancesResponse | null;
     submitting?: boolean;
+    portalTarget?: HTMLElement | null;
+    variant?: 'dialog' | 'sheet';
+    autoFocus?: boolean;
+    disableExternalLinks?: boolean;
+    onExternalLinkBlocked?: (provider: string, handle: string) => void;
     onClose: () => void;
     onViewBalances?: () => void;
     onSubmit: (payload: CreateSettlementPayload) => void | Promise<void>;
@@ -54,6 +59,11 @@
     currentMemberId = null,
     balances = null,
     submitting = false,
+    portalTarget = null,
+    variant = 'dialog',
+    autoFocus = true,
+    disableExternalLinks = false,
+    onExternalLinkBlocked,
     onClose,
     onViewBalances,
     onSubmit,
@@ -479,18 +489,23 @@
     Boolean(context && currentMemberId && context.fromMemberId === currentMemberId),
   );
 
+  function formatMemberLabel(member: GroupMember | null): string {
+    if (!member) return 'Member';
+    if (
+      member.id === currentMemberId &&
+      member.display_name.trim().toLowerCase() !== 'you'
+    ) {
+      return `${member.display_name} (you)`;
+    }
+    return member.display_name;
+  }
+
   function fromLabel(): string {
-    if (!fromMember) return 'Member';
-    return fromMember.id === currentMemberId
-      ? `${fromMember.display_name} (you)`
-      : fromMember.display_name;
+    return formatMemberLabel(fromMember);
   }
 
   function toLabel(): string {
-    if (!toMember) return 'Member';
-    return toMember.id === currentMemberId
-      ? `${toMember.display_name} (you)`
-      : toMember.display_name;
+    return formatMemberLabel(toMember);
   }
 
   function handleAmountFocus(e: FocusEvent & { currentTarget: HTMLInputElement }): void {
@@ -573,6 +588,9 @@
 <Modal
   {open}
   {onClose}
+  {portalTarget}
+  {variant}
+  {autoFocus}
   size="md"
   title={context?.mode === 'expense_split' ? 'Settle expense share' : 'Record settlement'}
   subtitle={context?.expense ? context.expense.title : group.name}
@@ -780,22 +798,51 @@
 
                 <div class="sm-helper-actions">
                   {#if recipientPreferredMethod === 'venmo' && venmoUrl}
-                    <a href={venmoUrl} class="btn btn-sm btn-primary">
-                      Open Venmo
-                    </a>
+                    {#if disableExternalLinks}
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        onclick={() =>
+                          onExternalLinkBlocked?.(
+                            METHOD_META.venmo.label,
+                            `@${cleanVenmoHandle}`,
+                          )}
+                      >
+                        Open Venmo
+                      </button>
+                    {:else}
+                      <a href={venmoUrl} class="btn btn-sm btn-primary">
+                        Open Venmo
+                      </a>
+                    {/if}
                   {:else if recipientPreferredMethod === 'cashapp' && cashAppUrl}
-                    <a
-                      href={cashAppUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="btn btn-sm btn-primary"
-                    >
-                      Open Cash App
-                    </a>
+                    {#if disableExternalLinks}
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        onclick={() =>
+                          onExternalLinkBlocked?.(
+                            METHOD_META.cashapp.label,
+                            `$${cleanCashTag}`,
+                          )}
+                      >
+                        Open Cash App
+                      </button>
+                    {:else}
+                      <a
+                        href={cashAppUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="btn btn-sm btn-primary"
+                      >
+                        Open Cash App
+                      </a>
+                    {/if}
                   {/if}
 
                   <button
                     type="button"
+                    data-demo="settle-copy"
                     class="btn btn-sm"
                     onclick={() =>
                       void copyText(
@@ -944,6 +991,7 @@
     <button
       type="submit"
       form="settle-modal-form"
+      data-demo="settle-submit"
       class="btn btn-primary"
       disabled={!canSubmit}
     >

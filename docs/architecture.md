@@ -1,6 +1,6 @@
 # Architecture & Data Model
 
-SplitWithFriends compiles a Svelte 5 SPA into `web/dist` and embeds it inside a single static Go 1.25 binary (`CGO_ENABLED=0`) backed by pure-Go SQLite (`modernc.org/sqlite`) in WAL mode.
+Receipt Club compiles a Svelte 5 SPA into `web/dist` and embeds it inside a single static Go 1.25 binary (`CGO_ENABLED=0`) backed by pure-Go SQLite (`modernc.org/sqlite`) in WAL mode.
 
 ## Directory Layout & Ownership
 

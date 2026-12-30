@@ -9,11 +9,12 @@
 
   interface Props {
     open: boolean;
+    initialName?: string;
     onClose: () => void;
     onCreated?: (group: Group) => void;
   }
 
-  let { open, onClose, onCreated }: Props = $props();
+  let { open, initialName = '', onClose, onCreated }: Props = $props();
 
   const QUICK_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'JPY', 'CHF', 'KRW', 'VND'];
   const SPLIT_MODES: Array<{ value: DefaultSplitType; label: string }> = [
@@ -94,10 +95,16 @@
     errorMessage = '';
   }
 
+  let wasOpen = false;
   $effect(() => {
-    if (open) {
+    if (open && !wasOpen) {
       resetForm();
+      const prefill = initialName.trim().slice(0, 80);
+      if (prefill) {
+        name = prefill;
+      }
     }
+    wasOpen = open;
   });
 
   function handleDefaultCurrencySelect(code: string): void {

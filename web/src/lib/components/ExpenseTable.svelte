@@ -114,6 +114,10 @@
     inspectedExpenseId?: string | null;
     loading?: boolean;
     emptyHint?: string;
+    forceMobile?: boolean;
+    highlightExpenseId?: string | null;
+    hideRowSettle?: boolean;
+    hideBackfillDot?: boolean;
     onRowClick: (expense: Expense, index: number) => void;
     onToggleSelect: (id: string, shiftKey: boolean) => void;
     onToggleSelectAll: () => void;
@@ -136,6 +140,10 @@
     inspectedExpenseId = null,
     loading = false,
     emptyHint = 'Add your first expense above to start tracking.',
+    forceMobile = false,
+    highlightExpenseId = null,
+    hideRowSettle = false,
+    hideBackfillDot = false,
     onRowClick,
     onToggleSelect,
     onToggleSelectAll,
@@ -1088,7 +1096,9 @@
       const isEditingRow = editingCell?.expenseId === expense.id;
       const isEditingAmount = isEditingRow && editingCell?.field === 'amount';
       const hasBackfillDot =
-        expense.split_type === 'equal' && expense.split_scope === 'all_group';
+        !hideBackfillDot &&
+        expense.split_type === 'equal' &&
+        expense.split_scope === 'all_group';
       const payerMember = memberMap.get(expense.paid_by_member_id);
       const payerUnclaimed = payerMember ? !payerMember.user_id : true;
       const payerBadge = payerMember
@@ -1219,7 +1229,10 @@
     });
 
     const count = participants.length;
-    const hasBackfill = expense.split_type === 'equal' && expense.split_scope === 'all_group';
+    const hasBackfill =
+      !hideBackfillDot &&
+      expense.split_type === 'equal' &&
+      expense.split_scope === 'all_group';
     const countLabel = count === 1 ? '1 person' : `${count} people`;
 
     return {
@@ -1233,7 +1246,7 @@
   });
 </script>
 
-<div bind:this={containerEl} class="et-wrap">
+<div bind:this={containerEl} class="et-wrap {forceMobile ? 'et-force-mobile' : ''}">
   {#if loading && expenses.length === 0}
     <div class="et-empty">
       <div class="et-skeleton-list">
@@ -1825,7 +1838,8 @@
           <div
             role="button"
             tabindex="0"
-            class="et-m-card {row.isInspected ? 'inspected' : ''}"
+            data-demo="expense-card-{row.expense.id}"
+            class="et-m-card {row.isInspected ? 'inspected' : ''} {highlightExpenseId === row.expense.id ? 'et-m-card-born' : ''}"
             onclick={() => onRowClick(row.expense, row.idx)}
             onkeydown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -1866,7 +1880,7 @@
                   <span class="et-m-sep">·</span>
                   <span class="et-m-unclaimed">unclaimed</span>
                 {/if}
-                {#if row.progress.allSettled}
+                {#if !hideRowSettle && row.progress.allSettled && row.share.kind !== 'settled'}
                   <span class="et-m-sep">·</span>
                   <span class="text-pos">Settled ✓</span>
                 {/if}
@@ -1881,9 +1895,10 @@
                   <span class="et-share-val text-neg mono-num">
                     -{formatMinor(row.share.minor, row.expense.settle_currency)}
                   </span>
-                  {#if row.share.canQuickSettle && currentMemberId}
+                  {#if !hideRowSettle && row.share.canQuickSettle && currentMemberId}
                     <button
                       type="button"
+                      data-demo="expense-settle-{row.expense.id}"
                       class="et-m-settle-btn"
                       onclick={(e) => {
                         e.stopPropagation();
@@ -1893,6 +1908,8 @@
                       Settle
                     </button>
                   {/if}
+                {:else if hideRowSettle && (row.share.kind === 'settled' || row.progress.allSettled)}
+                  <span class="et-m-settled-label">Settled ✓</span>
                 {:else if row.share.kind === 'settled'}
                   <span class="et-share-settled">Settled ✓</span>
                 {:else}
@@ -3074,6 +3091,155 @@
     display: none;
   }
 
+  .et-m-card {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: var(--bg-canvas);
+    cursor: pointer;
+  }
+
+  .et-m-card:active,
+  .et-m-card.inspected {
+    background: var(--bg-sidebar);
+  }
+
+  .et-m-card.et-m-card-born {
+    animation: etCardBorn 1100ms ease-out;
+  }
+
+  @keyframes etCardBorn {
+    0% {
+      background: #eff6ff;
+    }
+    100% {
+      background: var(--bg-canvas);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .et-m-card.et-m-card-born {
+      animation: none;
+    }
+  }
+
+  .et-m-line1 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .et-m-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .et-m-title {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .et-m-amount {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    flex-shrink: 0;
+  }
+
+  .et-m-line2 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .et-m-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .et-m-split-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .et-m-sep {
+    opacity: 0.6;
+  }
+
+  .et-m-share {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .et-m-settled-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--pos-ink);
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  .et-m-settle-btn {
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  }
+
+  .et-m-settle-btn:active {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .et-wrap.et-force-mobile .et-desktop {
+    display: none;
+  }
+
+  .et-wrap.et-force-mobile .et-mobile {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 24px;
+  }
+
   @media (max-width: 767px) {
     .et-desktop {
       display: none;
@@ -3083,118 +3249,6 @@
       display: flex;
       flex-direction: column;
       padding-bottom: 84px;
-    }
-
-    .et-m-card {
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--border-subtle);
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      background: var(--bg-canvas);
-      cursor: pointer;
-    }
-
-    .et-m-card:active,
-    .et-m-card.inspected {
-      background: var(--bg-sidebar);
-    }
-
-    .et-m-line1 {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .et-m-title-wrap {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      flex: 1;
-    }
-
-    .et-m-title {
-      font-size: 13.5px;
-      font-weight: 500;
-      color: var(--ink-primary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .et-m-amount {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--ink-primary);
-      flex-shrink: 0;
-    }
-
-    .et-m-line2 {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .et-m-meta {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 11.5px;
-      color: var(--ink-muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-      flex: 1;
-    }
-
-    .et-m-split-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      height: 18px;
-      padding: 0 6px;
-      border-radius: var(--radius-full);
-      background: var(--bg-subtle);
-      color: var(--ink-secondary);
-      font-size: 10.5px;
-      font-weight: 500;
-      flex-shrink: 0;
-    }
-
-    .et-m-sep {
-      opacity: 0.6;
-    }
-
-    .et-m-share {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
-    }
-
-    .et-m-settle-btn {
-      min-height: 34px;
-      padding: 0 12px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-canvas);
-      color: var(--ink-primary);
-      font-size: 12px;
-      font-weight: 600;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
-    }
-
-    .et-m-settle-btn:active {
-      background: var(--bg-hover);
-      border-color: var(--border-strong);
     }
   }
 </style>

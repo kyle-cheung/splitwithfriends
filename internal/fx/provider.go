@@ -428,7 +428,7 @@ func doBoundedGet(ctx context.Context, client *http.Client, reqURL string) ([]by
 		return nil, 0, fmt.Errorf("build fx request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "SplitWithFriends/1.0")
+	req.Header.Set("User-Agent", "ReceiptClub/1.0")
 
 	resp, err := client.Do(req)
 	if err != nil {
