@@ -25,15 +25,17 @@ import (
 const (
 	contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
 
-	defaultAuthRatePerSec   = 20.0 / 60.0 // 20 req/min sustained
-	defaultAuthRateBurst    = 30
-	defaultJoinRatePerSec   = 30.0 / 60.0 // 30 req/min sustained
-	defaultJoinRateBurst    = 40
-	defaultScanRatePerSec   = 15.0 / 60.0 // 15 req/min sustained
-	defaultScanRateBurst    = 20
-	defaultLimiterTTL       = 10 * time.Minute
-	defaultLimiterCleanup   = 1 * time.Minute
-	defaultLimiterMaxBucket = 10000
+	defaultAuthRatePerSec       = 20.0 / 60.0  // 20 req/min sustained
+	defaultAuthRateBurst        = 30
+	defaultJoinRatePerSec       = 30.0 / 60.0  // 30 req/min sustained
+	defaultJoinRateBurst        = 40
+	defaultScanRatePerSec       = 15.0 / 60.0  // 15 req/min sustained
+	defaultScanRateBurst        = 20
+	defaultGeneralAPIRatePerSec = 120.0 / 60.0 // 120 req/min sustained
+	defaultGeneralAPIRateBurst  = 240
+	defaultLimiterTTL           = 10 * time.Minute
+	defaultLimiterCleanup       = 1 * time.Minute
+	defaultLimiterMaxBucket     = 10000
 )
 
 // NewRouter constructs the unified HTTP handler wiring healthz, all API route groups,
@@ -105,9 +107,10 @@ func NewRouterWithServices(st *store.Store, cfg config.Config, distFS fs.FS, fxS
 	authLimiter := newIPRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
 	joinLimiter := newIPRateLimiter(defaultJoinRatePerSec, defaultJoinRateBurst)
 	scanLimiter := newIPRateLimiter(defaultScanRatePerSec, defaultScanRateBurst)
+	generalLimiter := newIPRateLimiter(defaultGeneralAPIRatePerSec, defaultGeneralAPIRateBurst)
 
 	var handler http.Handler = Authenticate(authSvc, mux)
-	handler = routeRateLimitMiddlewareWithScan(authLimiter, joinLimiter, scanLimiter, handler)
+	handler = routeRateLimitMiddlewareFull(authLimiter, joinLimiter, scanLimiter, generalLimiter, cfg.TrustProxyHeaders, handler)
 	handler = RecoverMiddleware(handler)
 	handler = accessLogMiddleware(handler)
 	handler = securityHeadersMiddleware(handler)
@@ -271,23 +274,33 @@ func (l *ipRateLimiter) middleware(next http.Handler) http.Handler {
 }
 
 func routeRateLimitMiddleware(authLimiter, joinLimiter *ipRateLimiter, next http.Handler) http.Handler {
-	return routeRateLimitMiddlewareWithScan(authLimiter, joinLimiter, nil, next)
+	return routeRateLimitMiddlewareFull(authLimiter, joinLimiter, nil, nil, "auto", next)
 }
 
 func routeRateLimitMiddlewareWithScan(authLimiter, joinLimiter, scanLimiter *ipRateLimiter, next http.Handler) http.Handler {
+	return routeRateLimitMiddlewareFull(authLimiter, joinLimiter, scanLimiter, nil, "auto", next)
+}
+
+func routeRateLimitMiddlewareFull(authLimiter, joinLimiter, scanLimiter, generalLimiter *ipRateLimiter, trustProxyHeaders string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var limiter *ipRateLimiter
 		switch {
-		case r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/signup" || r.URL.Path == "/api/v1/auth/register":
+		case r.URL.Path == "/api/v1/auth/login" ||
+			r.URL.Path == "/api/v1/auth/signup" ||
+			r.URL.Path == "/api/v1/auth/register" ||
+			r.URL.Path == "/api/v1/auth/google/start" ||
+			r.URL.Path == "/api/v1/auth/google/callback":
 			limiter = authLimiter
 		case strings.HasPrefix(r.URL.Path, "/api/v1/join/") || strings.HasPrefix(r.URL.Path, "/api/v1/claim/") || strings.HasPrefix(r.URL.Path, "/api/v1/shared/"):
 			limiter = joinLimiter
 		case r.URL.Path == "/api/v1/receipts/scan":
 			limiter = scanLimiter
+		case strings.HasPrefix(r.URL.Path, "/api/v1/"):
+			limiter = generalLimiter
 		}
 
 		if limiter != nil {
-			if allowed, retryAfter := limiter.allow(clientIP(r)); !allowed {
+			if allowed, retryAfter := limiter.allow(clientIPWithMode(r, trustProxyHeaders)); !allowed {
 				writeRateLimited(w, retryAfter)
 				return
 			}
@@ -313,27 +326,77 @@ func writeRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first := xff
-		if idx := strings.IndexByte(first, ','); idx >= 0 {
-			first = first[:idx]
-		}
-		first = strings.TrimSpace(first)
-		if first != "" {
-			if host, _, err := net.SplitHostPort(first); err == nil && host != "" {
-				return host
-			}
-			return first
+	return clientIPWithMode(r, "auto")
+}
+
+func clientIPWithMode(r *http.Request, trustMode string) string {
+	mode := strings.ToLower(strings.TrimSpace(trustMode))
+	if mode == "" {
+		mode = "auto"
+	}
+
+	if mode == "cloudflare" {
+		if cfIP := normalizeIPToken(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			return cfIP
 		}
 	}
-	remote := strings.TrimSpace(r.RemoteAddr)
-	if remote != "" {
-		if host, _, err := net.SplitHostPort(remote); err == nil && host != "" {
-			return host
+
+	if mode != "none" {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if extracted := extractXFFClientIP(xff); extracted != "" {
+				return extracted
+			}
 		}
+	}
+
+	if remote := normalizeIPToken(r.RemoteAddr); remote != "" {
 		return remote
 	}
 	return "unknown"
+}
+
+// extractXFFClientIP picks the rightmost public (non-private/loopback/link-local) IP
+// from X-Forwarded-For so clients cannot bypass rate limits by prepending spoofed IPs,
+// while still skipping internal private proxy hops. Falls back to the rightmost valid IP.
+func extractXFFClientIP(xff string) string {
+	parts := strings.Split(xff, ",")
+	var fallback string
+	for i := len(parts) - 1; i >= 0; i-- {
+		candidate := normalizeIPToken(parts[i])
+		if candidate == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = candidate
+		}
+		if ip := net.ParseIP(candidate); ip != nil && isPublicIP(ip) {
+			return candidate
+		}
+	}
+	return fallback
+}
+
+func normalizeIPToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		s = strings.TrimSpace(host)
+	}
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	return s
+}
+
+func isPublicIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	return true
 }
 
 // redactLogPath normalizes the path and replaces any secret token segment following

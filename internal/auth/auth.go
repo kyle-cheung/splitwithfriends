@@ -59,6 +59,7 @@ var (
 	ErrTokenNotFound        = errors.New("API token not found")
 	ErrTokenRevoked         = errors.New("API token has been revoked")
 	ErrInvalidToken         = errors.New("invalid API token")
+	ErrOAuthAccountConflict = errors.New("account is already linked to a different Google account")
 )
 
 // IsValidScope reports whether scope is one of the supported API token scopes.
@@ -266,11 +267,241 @@ func (s *Service) AuthenticateUser(ctx context.Context, email, password string) 
 		return nil, fmt.Errorf("query user by email: %w", err)
 	}
 
+	if user.PasswordHash == "" {
+		// Keep constant-time behavior for SSO-only accounts that have no local password.
+		_ = VerifyPassword(getDummyPasswordHash(), password)
+		return nil, ErrInvalidCredentials
+	}
+
 	if !VerifyPassword(user.PasswordHash, password) {
 		return nil, ErrInvalidCredentials
 	}
 
 	return user, nil
+}
+
+// OAuthUserResult describes the outcome of FindOrCreateOAuthUser.
+type OAuthUserResult struct {
+	User               *domain.User
+	Created            bool
+	LinkedFromPassword bool
+}
+
+// FindOrCreateOAuthUser resolves an authenticated external OIDC identity (currently "google")
+// to a local user account. Lookup order:
+//  1. Existing user_identities row for (provider, providerSubject) -> returns existing user (Created=false).
+//  2. Existing user row matching verified email:
+//     - If already linked to a DIFFERENT provider_subject for this provider -> returns ErrOAuthAccountConflict.
+//     - Otherwise links user_identities, and to prevent pre-account takeover on unverified password accounts,
+//       clears password_hash, payout details, active sessions, and revokes existing API tokens (LinkedFromPassword=true).
+//  3. Creates a new SSO-only user (empty password_hash) and links user_identities (Created=true).
+//
+// Callers MUST verify email_verified == true from the OIDC provider before calling this method.
+func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerSubject, email, displayName string) (*OAuthUserResult, error) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider != "google" {
+		return nil, fmt.Errorf("unsupported oauth provider %q", provider)
+	}
+	providerSubject = strings.TrimSpace(providerSubject)
+	if providerSubject == "" {
+		return nil, errors.New("oauth subject must not be empty")
+	}
+	email = normalizeEmail(email)
+	if !isValidEmail(email) {
+		return nil, ErrInvalidEmail
+	}
+	displayName = strings.TrimSpace(displayName)
+	if displayName == "" {
+		if at := strings.IndexByte(email, '@'); at > 0 {
+			displayName = email[:at]
+		} else {
+			displayName = "Member"
+		}
+	}
+	if len([]rune(displayName)) > 80 {
+		displayName = string([]rune(displayName)[:80])
+	}
+
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin oauth user tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 1. Existing linked identity by (provider, provider_subject).
+	var linkedUserID string
+	var linkedEmail string
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT user_id, email
+		 FROM user_identities
+		 WHERE provider = ? AND provider_subject = ?`,
+		provider,
+		providerSubject,
+	).Scan(&linkedUserID, &linkedEmail)
+	if err == nil {
+		if linkedEmail != email {
+			_, _ = tx.ExecContext(
+				ctx,
+				`UPDATE user_identities SET email = ? WHERE provider = ? AND provider_subject = ?`,
+				email,
+				provider,
+				providerSubject,
+			)
+		}
+		user, uErr := scanUser(tx.QueryRowContext(
+			ctx,
+			`SELECT id, name, email, password_hash, payment_method, payment_handle, created_at
+			 FROM users
+			 WHERE id = ?`,
+			linkedUserID,
+		))
+		if uErr != nil {
+			return nil, fmt.Errorf("load linked oauth user: %w", uErr)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit oauth user lookup: %w", err)
+		}
+		return &OAuthUserResult{User: user}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("query user_identities: %w", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 2. Existing local account matching verified email -> link identity only if not already
+	// linked to a different subject for this provider, and reset unverified password/session/token/payout state.
+	existingUser, err := scanUser(tx.QueryRowContext(
+		ctx,
+		`SELECT id, name, email, password_hash, payment_method, payment_handle, created_at
+		 FROM users
+		 WHERE email = ?`,
+		email,
+	))
+	if err == nil {
+		var existingProviderSubject string
+		subErr := tx.QueryRowContext(
+			ctx,
+			`SELECT provider_subject
+			 FROM user_identities
+			 WHERE user_id = ? AND provider = ?
+			 LIMIT 1`,
+			existingUser.ID,
+			provider,
+		).Scan(&existingProviderSubject)
+		if subErr == nil && existingProviderSubject != "" {
+			return nil, ErrOAuthAccountConflict
+		}
+		if subErr != nil && !errors.Is(subErr, sql.ErrNoRows) {
+			return nil, fmt.Errorf("check existing oauth identity: %w", subErr)
+		}
+
+		linkedFromPassword := existingUser.PasswordHash != ""
+		if linkedFromPassword {
+			// Clear local password and payout details, end all existing sessions, and revoke all API tokens
+			// so an unverified pre-registered password account cannot retain access or hijack payouts.
+			if _, updErr := tx.ExecContext(
+				ctx,
+				`UPDATE users
+				 SET password_hash = '', payment_method = '', payment_handle = ''
+				 WHERE id = ?`,
+				existingUser.ID,
+			); updErr != nil {
+				return nil, fmt.Errorf("reset password account on first oauth link: %w", updErr)
+			}
+			if _, delErr := tx.ExecContext(
+				ctx,
+				`DELETE FROM sessions WHERE user_id = ?`,
+				existingUser.ID,
+			); delErr != nil {
+				return nil, fmt.Errorf("clear sessions on first oauth link: %w", delErr)
+			}
+			if _, revErr := tx.ExecContext(
+				ctx,
+				`UPDATE api_tokens
+				 SET revoked_at = COALESCE(revoked_at, ?)
+				 WHERE user_id = ?`,
+				formatTime(now),
+				existingUser.ID,
+			); revErr != nil {
+				return nil, fmt.Errorf("revoke api tokens on first oauth link: %w", revErr)
+			}
+			existingUser.PasswordHash = ""
+			existingUser.PaymentMethod = ""
+			existingUser.PaymentHandle = ""
+		}
+
+		identityID := store.NewID("oid")
+		if _, insErr := tx.ExecContext(
+			ctx,
+			`INSERT INTO user_identities (id, provider, provider_subject, user_id, email, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			identityID,
+			provider,
+			providerSubject,
+			existingUser.ID,
+			email,
+			formatTime(now),
+		); insErr != nil {
+			return nil, fmt.Errorf("link oauth identity to existing user: %w", insErr)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit oauth identity link: %w", err)
+		}
+		return &OAuthUserResult{
+			User:               existingUser,
+			LinkedFromPassword: linkedFromPassword,
+		}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("query existing user by email: %w", err)
+	}
+
+	// 3. Brand-new SSO-only user (empty password_hash).
+	user := &domain.User{
+		ID:            store.NewID("usr"),
+		Name:          displayName,
+		Email:         email,
+		PasswordHash:  "",
+		PaymentMethod: "",
+		PaymentHandle: "",
+		CreatedAt:     now,
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO users (id, name, email, password_hash, payment_method, payment_handle, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		user.ID,
+		user.Name,
+		user.Email,
+		user.PasswordHash,
+		user.PaymentMethod,
+		user.PaymentHandle,
+		formatTime(user.CreatedAt),
+	); err != nil {
+		return nil, fmt.Errorf("insert oauth user: %w", err)
+	}
+
+	identityID := store.NewID("oid")
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO user_identities (id, provider, provider_subject, user_id, email, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		identityID,
+		provider,
+		providerSubject,
+		user.ID,
+		email,
+		formatTime(now),
+	); err != nil {
+		return nil, fmt.Errorf("insert oauth identity: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit new oauth user: %w", err)
+	}
+	return &OAuthUserResult{User: user, Created: true}, nil
 }
 
 // GetUserByID retrieves a user by their unique ID.

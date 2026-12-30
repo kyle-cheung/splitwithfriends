@@ -65,6 +65,7 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"expense_item_claims",
 		"expense_receipts",
 		"expense_share_grants",
+		"user_identities",
 	}
 	for _, tbl := range expectedTables {
 		var count int
@@ -118,6 +119,7 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"idx_expense_receipts_expense_id",
 		"idx_expense_receipts_group_id",
 		"idx_expense_share_grants_member_id",
+		"idx_user_identities_user_id",
 	}
 	for _, idx := range expectedIndexes {
 		var count int
@@ -148,8 +150,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migrationCount != 3 {
-		t.Errorf("expected 3 recorded migrations, got %d", migrationCount)
+	if migrationCount != 4 {
+		t.Errorf("expected 4 recorded migrations, got %d", migrationCount)
 	}
 }
 

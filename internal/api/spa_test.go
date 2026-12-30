@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/kyle-cheung/splitwithfriends/internal/config"
+	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
 func TestNewSPAHandler(t *testing.T) {
@@ -79,7 +82,7 @@ func TestNewSPAHandler(t *testing.T) {
 	})
 
 	t.Run("falls back to index.html for client-side SPA routes", func(t *testing.T) {
-		for _, route := range []string{"/login", "/groups/grp_123", "/join/token_abc"} {
+		for _, route := range []string{"/login", "/groups/grp_123", "/join/token_abc", "/terms", "/terms/", "/privacy", "/privacy/"} {
 			req := httptest.NewRequest(http.MethodGet, route, nil)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -92,4 +95,36 @@ func TestNewSPAHandler(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRouter_PublicLegalRoutesAccessibleWithoutAuth(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	distFS := fstest.MapFS{
+		"index.html": {
+			Data: []byte("<!doctype html><html><body>Receipt Club SPA</body></html>"),
+		},
+	}
+
+	router := NewRouter(st, config.Config{AppEnv: "test", BaseURL: "https://app.example.com"}, distFS)
+
+	for _, path := range []string{"/terms", "/terms/", "/privacy", "/privacy/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s without auth: expected 200, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+			t.Fatalf("GET %s: expected text/html Content-Type, got %q", path, ct)
+		}
+		if !strings.Contains(rec.Body.String(), "Receipt Club SPA") {
+			t.Fatalf("GET %s: unexpected body %q", path, rec.Body.String())
+		}
+	}
 }

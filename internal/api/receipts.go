@@ -221,6 +221,12 @@ func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if h.scanGlobalLimiter != nil {
+		if allowed, retryAfter := h.scanGlobalLimiter.allow("global"); !allowed {
+			writeRateLimited(w, retryAfter)
+			return
+		}
+	}
 
 	maxUploadBytes := h.receiptSvc.MaxUploadBytes()
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+multipartOverheadBytes)

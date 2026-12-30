@@ -309,6 +309,16 @@
             {savingProfile ? 'Saving...' : 'Save profile'}
           </button>
         </div>
+
+        <div class="settings-legal-row">
+          <a href="/terms" target="_blank" rel="noopener noreferrer">Terms</a>
+          <span class="settings-legal-dot" aria-hidden="true">·</span>
+          <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy</a>
+          <span class="settings-legal-dot" aria-hidden="true">·</span>
+          <a href="/privacy#your-choices" target="_blank" rel="noopener noreferrer">
+            Delete account or request your data
+          </a>
+        </div>
       </form>
     {:else}
       <div class="panel">
@@ -837,6 +847,35 @@
     background: #ffe4e6;
     border-color: #fda4af;
     color: var(--neg-ink);
+  }
+
+  .settings-legal-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    padding-top: 12px;
+    margin-top: 4px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+
+  .settings-legal-row a {
+    color: var(--ink-secondary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-color: var(--border-strong);
+  }
+
+  .settings-legal-row a:hover {
+    color: var(--ink-primary);
+    text-decoration-color: var(--ink-primary);
+  }
+
+  .settings-legal-dot {
+    color: var(--border-strong);
+    user-select: none;
   }
 
   @media (max-width: 767px) {

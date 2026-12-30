@@ -2,6 +2,7 @@ import { api, APIError } from '../api/client';
 import type {
   AddMemberPayload,
   AddMemberResponse,
+  AuthProvidersResponse,
   BulkUpdateExpensesPayload,
   CreateExpensePayload,
   CreateGroupPayload,
@@ -209,6 +210,7 @@ function expenseToCreatePayload(expense: Expense): CreateExpensePayload {
 export class AppStore {
   user = $state<User | null>(null);
   authChecked = $state(false);
+  authProviders = $state<AuthProvidersResponse>({ google: false, password: true });
   groups = $state<Group[]>([]);
   activeGroupId = $state<string | null>(null);
   members = $state<GroupMember[]>([]);
@@ -273,11 +275,24 @@ export class AppStore {
   }
 
   async init(): Promise<void> {
+    const providersPromise = api.auth
+      .providers()
+      .then((res) => {
+        this.authProviders = {
+          google: Boolean(res?.google),
+          password: res?.password !== false,
+        };
+      })
+      .catch(() => {
+        this.authProviders = { google: false, password: true };
+      });
+
     try {
-      const res = await api.auth.me();
-      this.user = res.user;
+      const [meRes] = await Promise.all([api.auth.me(), providersPromise]);
+      this.user = meRes.user;
       await this.loadGroups();
     } catch {
+      await providersPromise;
       this.user = null;
       this.groups = [];
       this.activeGroupId = null;

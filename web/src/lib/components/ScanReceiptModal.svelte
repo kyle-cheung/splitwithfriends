@@ -1219,6 +1219,10 @@
               <span>{cameraError}</span>
             </p>
           {/if}
+          <p class="srm-privacy-note">
+            Photos are sent to an AI provider to read items. Cover card numbers and private details.
+            <a href="/privacy#receipt-scanning" target="_blank" rel="noopener noreferrer">Learn more</a>
+          </p>
         {/if}
       </div>
 
@@ -2442,6 +2446,27 @@
     max-height: 82vh;
     object-fit: contain;
     border-radius: var(--radius-sm);
+  }
+
+  .srm-privacy-note {
+    margin: 12px 0 0;
+    max-width: 420px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--ink-secondary);
+    text-align: center;
+  }
+
+  .srm-privacy-note a {
+    color: var(--ink-secondary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-color: var(--border-strong);
+  }
+
+  .srm-privacy-note a:hover {
+    color: var(--ink-primary);
+    text-decoration-color: var(--ink-primary);
   }
 
   @media (max-width: 600px) {

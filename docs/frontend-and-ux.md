@@ -5,7 +5,7 @@ The web client is a Svelte 5 SPA (runes mode, Vite 6, TypeScript) in `web/src/` 
 ## State & Component Architecture
 
 - **Global Runes Store (`web/src/lib/stores/app.svelte.ts`):**
-  - Single `AppStore` class (`appState`) using `$state` fields (`user`, `authChecked`, `groups`, `activeGroupId`, `members`, `expenses`, `balances`, `settlements`, `rightPanelMode`, `inspectedExpenseId`, `selectedExpenseIds`, `focusedExpenseId`, `focusedExpenseIndex`, `lastCreatedExpenseId`, `lastGroupSyncAt`).
+  - Single `AppStore` class (`appState`) using `$state` fields (`user`, `authChecked`, `authProviders`, `groups`, `activeGroupId`, `members`, `expenses`, `balances`, `settlements`, `rightPanelMode`, `inspectedExpenseId`, `selectedExpenseIds`, `focusedExpenseId`, `focusedExpenseIndex`, `lastCreatedExpenseId`, `lastGroupSyncAt`). On boot, `appState.init()` fetches `GET /api/v1/auth/providers` alongside `GET /api/v1/auth/me` so Google SSO UI renders only when configured.
   - **Race-safe group switching & live background sync:** `refreshActiveGroup({ silent })` increments a monotonic `refreshSeq` counter before firing parallel `Promise.all` fetches (`groups.get`, `members.list`, `expenses.list`, `balances.getGroup`, `settlements.list`). Stale responses whose `seq !== this.refreshSeq` or `activeGroupId` changed mid-flight are discarded. `App.svelte` triggers throttled (`>= 5000ms`) silent sync via `syncActiveGroupIfStale` on `document` `visibilitychange` (visible) and `window` `focus` (gated against open modals, popovers, active inline edits, and in-flight mutations — intentionally remaining enabled while mobile drawers are open so inspecting an itemized receipt on mobile still picks up remote changes without clobbering active item inputs), and silently revalidates stale balances (`> 10s`) when `SettleModal` opens.
   - **ID-based active row focus & chronological sorting:** Expenses stay canonically sorted by `expense_date DESC, created_at DESC, id DESC` on refreshes and immediate updates (e.g. inline re-dating via `D`). Focus tracks `focusedExpenseId` across refreshes/edits/Undo restores; focusing QuickAdd clears stale row focus and creating an expense records `lastCreatedExpenseId` so `Esc` → `↓` lands directly on the newly created row; single/bulk deletes advance focus to the neighboring surviving row ID.
   - **Mutation guards:** Expense update/delete and bulk operations reject while `loadingGroup === true` or if target expense IDs do not belong to `activeGroupId`.
@@ -102,6 +102,13 @@ Implemented in [`web/src/App.svelte`](../web/src/App.svelte):
   - Pins the bottom live share bar to the viewport (`position: fixed; bottom: 0` with `env(safe-area-inset-bottom)` safe-area padding backed by `viewport-fit=cover` in `web/index.html`) using net-aware `shared.viewer_payable_minor` and `shared.viewer_net_settled` — rendering a quiet `Settled` badge when already settled, a primary `Pay <Payer> <Amount>` drawer button (copyable handle/memo and USD-only Venmo/Cash App deep links via `sanitizePaymentHandle`) when payer payout info is saved, or `Copy <Amount>` (flashing `✓ Copied`) otherwise.
   - Enforces strict single-expense scope: `expense_only` guests never see full-group navigation, balances, or unrelated expenses.
 
+## Authentication, Google SSO & Post-SSO Onboarding (`AuthView`, `AuthModal`, `GoogleContinueButton`, `OnboardingPayoutModal`)
+
+- **Opt-in Google SSO (`GoogleContinueButton.svelte`):** Rendered inside `AuthView.svelte`, reusable `AuthModal.svelte`, `JoinView.svelte`, and `SharedExpenseView.svelte` strictly when `appState.authProviders.google === true` (using an inline 4-color Google SVG mark so CSP stays strict with zero third-party scripts). Starts `GET /api/v1/auth/google/start?next=<current-path>` so `/join/<token>` invite flows and `/e/<token>` shared receipt links return straight back after the Google redirect.
+- **Reusable Auth Modal (`AuthModal.svelte`):** Wraps `AuthView` (`embedded`, `frameless`) inside `Modal.svelte` (`size="sm"`) for reuse on modals and the upcoming interactive landing page (`yhgb`). Respects `appState.authProviders.password` cleanly if password auth is disabled on the server.
+- **Skippable Post-SSO Payout Onboarding (`OnboardingPayoutModal.svelte`):** When a newly created Google SSO account returns with `?welcome=1` and has no `payment_method` saved yet, `App.svelte` strips `welcome` from the URL (`history.replaceState`) and opens a lightweight 1-step modal using `PopoverSelect.svelte` to optionally set a default payment method + handle (Interac e-Transfer, Venmo, Zelle, Cash App) or skip immediately.
+- **OAuth Error Toasts (`App.svelte`):** Strips `?auth_error=...` on boot via `history.replaceState` and surfaces clean user-facing toasts for `google_cancelled`, `google_state_expired`, `google_email_unverified`, and generic failures.
+
 ## Payment Method Helper (`SettleModal.svelte`)
 
 Supports 5 recorded methods: `etransfer` (Interac e-Transfer), `venmo`, `zelle`, `cashapp`, `cash`.
@@ -141,6 +148,18 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
 - **Mobile Quick Add (`QuickAddBar.svelte`):** Collapses into a compact trigger bar opening a mobile bottom sheet (`.qa-sheet-backdrop`).
 - **Mobile Right Panel (`BalancesPanel` / `ExpenseInspector`):** Transforms into a `92dvh` (`max-height: calc(100dvh - 24px)`) bottom sheet with drag handle (`.rp-sheet-handle`) and dimmed backdrop (`.rp-mobile-backdrop`), with `.right-panel.inspecting.itemized.mobile-open` specificity ensuring itemized receipts open cleanly; off-screen right panel uses unified `rightPanelHidden` for `inert` and `aria-hidden` on both mobile and desktop.
 - **Mobile Toasts (`ToastHost.svelte`):** Docked at top below the header so notifications never cover the bottom composer, sheets, or drawers.
+
+## Public Legal Pages (`/terms` & `/privacy`)
+
+- **Routes & Instant Render:** `App.svelte` matches `/terms` and `/privacy` (allowing an optional trailing slash) **before** the `!appState.authChecked` boot screen and skips `appState.init()` on direct visits so both pages load immediately with zero auth dependency (initializing lazily if the visitor navigates back to `/`). Global workspace shortcuts (`handleKeydown`) and background sync (`canRunBackgroundSync`) are gated off while on a legal page.
+- **Static Legal Config (`web/src/lib/legal.ts`):** Centralizes operator name, contact email, domain, effective date, governing law, court location, hosting region, log/backup retention, active AI provider, and Cloudflare proxy flag. When `domain` is populated with a real hostname and the app is served from another non-local host, `LegalPage.svelte` displays a self-hosted notice banner.
+- **Components:** `LegalPage.svelte` (56px sticky hairline header with brand home link + `Terms` / `Privacy` tabs, 680px reading column at `15px/1.65`, hash-anchor scroll on mount, `document.title` management, print styles), `TermsContent.svelte`, `PrivacyContent.svelte`, and `LegalLinks.svelte` (`variant: 'consent' | 'footer'`, using `--ink-secondary` for WCAG AA contrast).
+- **Link & Disclosure Placement:**
+  - `AuthView.svelte` (and `AuthModal.svelte` via wrapper): 18+ Terms agreement / Privacy notice line above Google & password actions (`target="_blank"` so typed input survives), plus public product highlights and footer links on standalone signed-out `/`.
+  - `JoinView.svelte`: inherits consent line when signed out, plus quiet footer links below cards across all states.
+  - `SharedExpenseView.svelte`: consent line above inline auth actions, plus quiet footer links below the bill card.
+  - `ScanReceiptModal.svelte`: 1-line AI photo disclosure linking to `/privacy#receipt-scanning` directly beneath the Scan tab upload/camera actions before upload begins.
+  - `SettingsModal.svelte`: quiet `Terms · Privacy · Delete account or request your data` row at the bottom of the Profile tab.
 
 ## Reusing Components for the Upcoming Landing Page (`yhgb`)
 

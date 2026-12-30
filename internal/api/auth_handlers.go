@@ -13,17 +13,37 @@ import (
 
 // AuthHandlers serves authentication, user profile, and API token management routes.
 type AuthHandlers struct {
-	authSvc    *auth.Service
-	cfg        config.Config
-	sessionTTL time.Duration
+	authSvc      *auth.Service
+	cfg          config.Config
+	sessionTTL   time.Duration
+	googleClient *auth.GoogleOIDCClient
 }
 
 // NewAuthHandlers constructs an AuthHandlers instance.
 func NewAuthHandlers(authSvc *auth.Service, cfg config.Config) *AuthHandlers {
+	var googleClient *auth.GoogleOIDCClient
+	if cfg.GoogleOAuthEnabled() {
+		baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+		if baseURL == "" {
+			baseURL = "http://localhost:8080"
+		}
+		googleClient = auth.NewGoogleOIDCClient(
+			cfg.GoogleClientID,
+			cfg.GoogleClientSecret,
+			baseURL+"/api/v1/auth/google/callback",
+		)
+	}
+	return NewAuthHandlersWithGoogle(authSvc, cfg, googleClient)
+}
+
+// NewAuthHandlersWithGoogle constructs an AuthHandlers instance with an explicit Google OIDC client
+// (allowing tests to point at local mock token/JWKS servers).
+func NewAuthHandlersWithGoogle(authSvc *auth.Service, cfg config.Config, googleClient *auth.GoogleOIDCClient) *AuthHandlers {
 	return &AuthHandlers{
-		authSvc:    authSvc,
-		cfg:        cfg,
-		sessionTTL: auth.DefaultSessionTTL,
+		authSvc:      authSvc,
+		cfg:          cfg,
+		sessionTTL:   auth.DefaultSessionTTL,
+		googleClient: googleClient,
 	}
 }
 
@@ -32,6 +52,10 @@ func (h *AuthHandlers) RegisterRoutes(mux *http.ServeMux, wrapAuth func(scope st
 	if wrapAuth == nil {
 		wrapAuth = RequireAuth
 	}
+
+	mux.HandleFunc("GET /api/v1/auth/providers", h.AuthProviders)
+	mux.HandleFunc("GET /api/v1/auth/google/start", h.GoogleStart)
+	mux.HandleFunc("GET /api/v1/auth/google/callback", h.GoogleCallback)
 
 	mux.HandleFunc("POST /api/v1/auth/signup", h.Signup)
 	mux.HandleFunc("POST /api/v1/auth/register", h.Signup)
@@ -76,6 +100,11 @@ type authSessionResponse struct {
 
 // Signup handles POST /api/v1/auth/signup (and /api/v1/auth/register).
 func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
+	if !h.cfg.PasswordAuthEnabled() {
+		WriteError(w, http.StatusForbidden, "PASSWORD_AUTH_DISABLED", "Email and password sign-up is disabled on this server", nil)
+		return
+	}
+
 	var req signupRequest
 	if err := DecodeJSON(r, &req); err != nil {
 		writeDecodeError(w, err)
@@ -111,6 +140,11 @@ func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
 
 // Login handles POST /api/v1/auth/login.
 func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
+	if !h.cfg.PasswordAuthEnabled() {
+		WriteError(w, http.StatusForbidden, "PASSWORD_AUTH_DISABLED", "Email and password sign-in is disabled on this server", nil)
+		return
+	}
+
 	var req loginRequest
 	if err := DecodeJSON(r, &req); err != nil {
 		writeDecodeError(w, err)

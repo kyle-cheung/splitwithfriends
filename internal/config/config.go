@@ -9,21 +9,27 @@ import (
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Port          string
-	DBPath        string
-	AppEnv        string
-	BaseURL       string
-	SecureCookies         bool
-	FXDisabled            bool
-	ReceiptAIProvider     string
-	GeminiAPIKey          string
-	GeminiModel           string
-	GeminiBaseURL         string
-	OpenAIAPIKey          string
-	OpenAIModel           string
-	OpenAIBaseURL         string
-	ReceiptScanTimeoutSec int
-	ReceiptMaxUploadBytes int64
+	Port                    string
+	DBPath                  string
+	AppEnv                  string
+	BaseURL                 string
+	SecureCookies           bool
+	FXDisabled              bool
+	GoogleClientID          string
+	GoogleClientSecret      string
+	DisablePasswordAuth     bool
+	TrustProxyHeaders       string
+	ReceiptAIProvider       string
+	GeminiAPIKey            string
+	GeminiModel             string
+	GeminiBaseURL           string
+	OpenAIAPIKey            string
+	OpenAIModel             string
+	OpenAIBaseURL           string
+	ReceiptScanTimeoutSec   int
+	ReceiptMaxUploadBytes   int64
+	ReceiptUserDailyLimit   int
+	ReceiptGlobalDailyLimit int
 }
 
 // Load reads application configuration from environment variables with sensible defaults.
@@ -36,6 +42,17 @@ func Load() Config {
 	secureDefault := appEnv == "production"
 	secureCookies := getEnvBool("SECURE_COOKIES", secureDefault)
 	fxDisabled := getEnvBool("FX_DISABLED", false)
+
+	googleClientID := getEnv("GOOGLE_CLIENT_ID", "")
+	googleClientSecret := getEnv("GOOGLE_CLIENT_SECRET", "")
+	disablePasswordAuth := !getEnvBool("AUTH_PASSWORD_ENABLED", true)
+
+	trustProxyHeaders := strings.ToLower(getEnv("TRUST_PROXY_HEADERS", "auto"))
+	switch trustProxyHeaders {
+	case "auto", "cloudflare", "xff", "none":
+	default:
+		trustProxyHeaders = "auto"
+	}
 
 	receiptProvider := strings.ToLower(getEnv("RECEIPT_AI_PROVIDER", "auto"))
 	switch receiptProvider {
@@ -54,24 +71,42 @@ func Load() Config {
 
 	receiptScanTimeoutSec := getEnvIntClamped("RECEIPT_SCAN_TIMEOUT_SECONDS", 30, 5, 55)
 	receiptMaxUploadBytes := getEnvInt64Clamped("RECEIPT_MAX_UPLOAD_BYTES", 5*1024*1024, 262144, 5*1024*1024)
+	receiptUserDailyLimit := getEnvIntClamped("RECEIPT_USER_DAILY_LIMIT", 50, 1, 1000)
+	receiptGlobalDailyLimit := getEnvIntClamped("RECEIPT_GLOBAL_DAILY_LIMIT", 500, 0, 100000)
 
 	return Config{
-		Port:                  port,
-		DBPath:                dbPath,
-		AppEnv:                appEnv,
-		BaseURL:               baseURL,
-		SecureCookies:         secureCookies,
-		FXDisabled:            fxDisabled,
-		ReceiptAIProvider:     receiptProvider,
-		GeminiAPIKey:          geminiAPIKey,
-		GeminiModel:           geminiModel,
-		GeminiBaseURL:         geminiBaseURL,
-		OpenAIAPIKey:          openAIAPIKey,
-		OpenAIModel:           openAIModel,
-		OpenAIBaseURL:         openAIBaseURL,
-		ReceiptScanTimeoutSec: receiptScanTimeoutSec,
-		ReceiptMaxUploadBytes: receiptMaxUploadBytes,
+		Port:                    port,
+		DBPath:                  dbPath,
+		AppEnv:                  appEnv,
+		BaseURL:                 baseURL,
+		SecureCookies:           secureCookies,
+		FXDisabled:              fxDisabled,
+		GoogleClientID:          googleClientID,
+		GoogleClientSecret:      googleClientSecret,
+		DisablePasswordAuth:     disablePasswordAuth,
+		TrustProxyHeaders:       trustProxyHeaders,
+		ReceiptAIProvider:       receiptProvider,
+		GeminiAPIKey:            geminiAPIKey,
+		GeminiModel:             geminiModel,
+		GeminiBaseURL:           geminiBaseURL,
+		OpenAIAPIKey:            openAIAPIKey,
+		OpenAIModel:             openAIModel,
+		OpenAIBaseURL:           openAIBaseURL,
+		ReceiptScanTimeoutSec:   receiptScanTimeoutSec,
+		ReceiptMaxUploadBytes:   receiptMaxUploadBytes,
+		ReceiptUserDailyLimit:   receiptUserDailyLimit,
+		ReceiptGlobalDailyLimit: receiptGlobalDailyLimit,
 	}
+}
+
+// GoogleOAuthEnabled reports whether both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are configured.
+func (c Config) GoogleOAuthEnabled() bool {
+	return strings.TrimSpace(c.GoogleClientID) != "" && strings.TrimSpace(c.GoogleClientSecret) != ""
+}
+
+// PasswordAuthEnabled reports whether email/password signup and login are enabled.
+func (c Config) PasswordAuthEnabled() bool {
+	return !c.DisablePasswordAuth
 }
 
 // Addr returns the host:port listen address for the HTTP server.

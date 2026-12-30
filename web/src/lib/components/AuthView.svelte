@@ -1,5 +1,7 @@
 <script lang="ts">
+  import GoogleContinueButton from './GoogleContinueButton.svelte';
   import Icon from './Icon.svelte';
+  import LegalLinks from './LegalLinks.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
   import {
     appState,
@@ -13,16 +15,23 @@
   interface Props {
     initialMode?: 'login' | 'register';
     subtitle?: string;
+    nextPath?: string;
     onAuthenticated?: () => void;
     embedded?: boolean;
+    frameless?: boolean;
   }
 
   let {
     initialMode = 'login',
     subtitle,
+    nextPath,
     onAuthenticated,
     embedded = false,
+    frameless = false,
   }: Props = $props();
+
+  let googleEnabled = $derived(appState.authProviders.google);
+  let passwordEnabled = $derived(appState.authProviders.password);
 
   let mode = $state<'login' | 'register'>('login');
   let name = $state('');
@@ -107,15 +116,18 @@
         err,
         mode === 'login' ? 'Sign in failed. Please check your credentials.' : 'Could not create account.',
       );
+      if (mode === 'login' && googleEnabled && !errorMessage.toLowerCase().includes('google')) {
+        errorMessage = `${errorMessage} Signed up or linked with Google? Use Continue with Google.`;
+      }
     } finally {
       submitting = false;
     }
   }
 </script>
 
-<div class="auth-shell {embedded ? 'embedded' : ''}">
+<div class="auth-shell {embedded ? 'embedded' : ''} {frameless ? 'frameless' : ''}">
   <div class="auth-card">
-    {#if !embedded}
+    {#if !embedded && !frameless}
       <div class="auth-brand">
         <span class="brand-mark" aria-hidden="true">
           <Icon name="scale" size={14} strokeWidth={2.1} />
@@ -126,148 +138,203 @@
 
     {#if subtitle}
       <p class="auth-subtitle">{subtitle}</p>
-    {:else if !embedded}
+    {:else if !embedded && !frameless}
       <p class="auth-subtitle">
-        {mode === 'login'
-          ? 'Sign in to track shared expenses and balances.'
-          : 'Create an account to start splitting expenses cleanly.'}
+        Split bills with friends, scan receipts into line items, and keep live group balances across currencies.
       </p>
+      <ul class="auth-highlights" aria-label="What you can do">
+        <li>Scan any receipt photo into claimable line items with AI</li>
+        <li>Share a bill link so friends can claim what they ordered</li>
+        <li>Track multi-currency group balances and settle up cleanly</li>
+      </ul>
     {/if}
 
-    <div class="mode-tabs" role="tablist" aria-label="Authentication mode">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={mode === 'login'}
-        class="mode-tab {mode === 'login' ? 'active' : ''}"
-        onclick={() => switchMode('login')}
-      >
-        Sign in
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={mode === 'register'}
-        class="mode-tab {mode === 'register' ? 'active' : ''}"
-        onclick={() => switchMode('register')}
-      >
-        Create account
-      </button>
-    </div>
+    {#if googleEnabled || passwordEnabled}
+      <LegalLinks variant="consent" newTab compact={embedded || frameless} />
+    {/if}
 
-    {#if errorMessage}
-      <div class="auth-error" role="alert">
-        <Icon name="alert-circle" size={14} />
-        <span>{errorMessage}</span>
+    {#if googleEnabled}
+      <div class="oauth-block">
+        <GoogleContinueButton {nextPath} disabled={submitting} />
       </div>
+
+      {#if passwordEnabled}
+        <div class="oauth-divider" aria-hidden="true">
+          <span>or continue with email</span>
+        </div>
+      {/if}
     {/if}
 
-    <form class="auth-form" onsubmit={handleSubmit} novalidate>
-      {#if mode === 'register'}
+    {#if passwordEnabled}
+      <div class="mode-tabs" role="tablist" aria-label="Authentication mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'login'}
+          class="mode-tab {mode === 'login' ? 'active' : ''}"
+          onclick={() => switchMode('login')}
+        >
+          Sign in
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'register'}
+          class="mode-tab {mode === 'register' ? 'active' : ''}"
+          onclick={() => switchMode('register')}
+        >
+          Create account
+        </button>
+      </div>
+
+      {#if errorMessage}
+        <div class="auth-error" role="alert">
+          <Icon name="alert-circle" size={14} />
+          <span>{errorMessage}</span>
+        </div>
+      {/if}
+
+      <form class="auth-form" onsubmit={handleSubmit} novalidate>
+        {#if mode === 'register'}
+          <div class="field">
+            <label class="field-label" for="auth-name">Name</label>
+            <input
+              id="auth-name"
+              class="input auth-input"
+              type="text"
+              bind:value={name}
+              placeholder="Alex Chen"
+              autocomplete="name"
+              required
+              disabled={submitting}
+            />
+          </div>
+        {/if}
+
         <div class="field">
-          <label class="field-label" for="auth-name">Name</label>
+          <label class="field-label" for="auth-email">Email</label>
           <input
-            id="auth-name"
+            id="auth-email"
             class="input auth-input"
-            type="text"
-            bind:value={name}
-            placeholder="Alex Chen"
-            autocomplete="name"
+            type="email"
+            bind:value={email}
+            placeholder="you@example.com"
+            autocomplete="email"
             required
             disabled={submitting}
           />
         </div>
-      {/if}
 
-      <div class="field">
-        <label class="field-label" for="auth-email">Email</label>
-        <input
-          id="auth-email"
-          class="input auth-input"
-          type="email"
-          bind:value={email}
-          placeholder="you@example.com"
-          autocomplete="email"
-          required
-          disabled={submitting}
-        />
-      </div>
-
-      <div class="field">
-        <label class="field-label" for="auth-password">Password</label>
-        <input
-          id="auth-password"
-          class="input auth-input"
-          type="password"
-          bind:value={password}
-          placeholder={mode === 'register' ? 'At least 6 characters' : 'Enter password'}
-          minlength={mode === 'register' ? 6 : undefined}
-          autocomplete={mode === 'register' ? 'new-password' : 'current-password'}
-          required
-          disabled={submitting}
-        />
-      </div>
-
-      {#if mode === 'register'}
-        <div class="payment-section">
-          <div class="payment-section-header">
-            <span class="field-label">Default payment method</span>
-            <span class="optional-tag">Optional</span>
-          </div>
-
-          <PopoverSelect
-            options={AUTH_PAYMENT_METHOD_OPTIONS}
-            value={paymentMethod}
-            onSelect={handlePaymentMethodSelect}
-            placeholder="None"
-            ariaLabel="Default payment method"
+        <div class="field">
+          <label class="field-label" for="auth-password">Password</label>
+          <input
+            id="auth-password"
+            class="input auth-input"
+            type="password"
+            bind:value={password}
+            placeholder={mode === 'register' ? 'At least 6 characters' : 'Enter password'}
+            minlength={mode === 'register' ? 6 : undefined}
+            autocomplete={mode === 'register' ? 'new-password' : 'current-password'}
+            required
             disabled={submitting}
-            class="auth-select-full"
           />
-
-          {#if paymentMethod}
-            <div class="field handle-field">
-              <label class="field-label" for="auth-payment-handle">
-                {getPaymentHandleLabel(paymentMethod)}
-              </label>
-              <input
-                id="auth-payment-handle"
-                class="input auth-input"
-                type="text"
-                bind:value={paymentHandle}
-                placeholder={getPaymentHandlePlaceholder(paymentMethod)}
-                aria-describedby={!paymentHandle.trim() ? 'auth-payment-handle-hint' : undefined}
-                disabled={submitting}
-              />
-              {#if !paymentHandle.trim()}
-                <span id="auth-payment-handle-hint" class="field-hint">
-                  Leave blank to skip for now — you can add it later in Settings.
-                </span>
-              {/if}
-            </div>
-          {/if}
         </div>
-      {/if}
 
-      <button type="submit" class="btn btn-primary auth-submit" disabled={submitting}>
-        {#if submitting}
-          {mode === 'login' ? 'Signing in...' : 'Creating account...'}
-        {:else}
-          {mode === 'login' ? 'Sign in' : 'Create account'}
+        {#if mode === 'register'}
+          <div class="payment-section">
+            <div class="payment-section-header">
+              <span class="field-label">Default payment method</span>
+              <span class="optional-tag">Optional</span>
+            </div>
+
+            <PopoverSelect
+              options={AUTH_PAYMENT_METHOD_OPTIONS}
+              value={paymentMethod}
+              onSelect={handlePaymentMethodSelect}
+              placeholder="None"
+              ariaLabel="Default payment method"
+              disabled={submitting}
+              class="auth-select-full"
+            />
+
+            {#if paymentMethod}
+              <div class="field handle-field">
+                <label class="field-label" for="auth-payment-handle">
+                  {getPaymentHandleLabel(paymentMethod)}
+                </label>
+                <input
+                  id="auth-payment-handle"
+                  class="input auth-input"
+                  type="text"
+                  bind:value={paymentHandle}
+                  placeholder={getPaymentHandlePlaceholder(paymentMethod)}
+                  aria-describedby={!paymentHandle.trim() ? 'auth-payment-handle-hint' : undefined}
+                  disabled={submitting}
+                />
+                {#if !paymentHandle.trim()}
+                  <span id="auth-payment-handle-hint" class="field-hint">
+                    Leave blank to skip for now — you can add it later in Settings.
+                  </span>
+                {/if}
+              </div>
+            {/if}
+          </div>
         {/if}
-      </button>
-    </form>
+
+        <button type="submit" class="btn btn-primary auth-submit" disabled={submitting}>
+          {#if submitting}
+            {mode === 'login' ? 'Signing in...' : 'Creating account...'}
+          {:else}
+            {mode === 'login' ? 'Sign in' : 'Create account'}
+          {/if}
+        </button>
+      </form>
+    {:else if !googleEnabled}
+      <div class="auth-error" role="alert">
+        <Icon name="alert-circle" size={14} />
+        <span>No authentication provider is currently enabled on this server.</span>
+      </div>
+    {/if}
   </div>
+
+  {#if !embedded && !frameless}
+    <div class="auth-legal-foot">
+      <LegalLinks variant="footer" />
+    </div>
+  {/if}
 </div>
 
 <style>
   .auth-shell {
     min-height: 100%;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 14px;
     padding: 24px 16px;
     background: var(--bg-sidebar);
+  }
+
+  .auth-highlights {
+    margin: -8px 0 14px;
+    padding-left: 17px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ink-secondary);
+  }
+
+  .auth-highlights li {
+    margin-bottom: 3px;
+  }
+
+  .auth-highlights li:last-child {
+    margin-bottom: 0;
+  }
+
+  .auth-legal-foot {
+    width: 100%;
+    max-width: 396px;
   }
 
   .auth-shell.embedded {
@@ -290,6 +357,36 @@
     max-width: none;
     box-shadow: none;
     padding: 20px;
+  }
+
+  .auth-shell.frameless .auth-card {
+    max-width: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 0;
+    background: transparent;
+  }
+
+  .oauth-block {
+    margin-bottom: 14px;
+  }
+
+  .oauth-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    color: var(--ink-muted);
+    font-size: 11.5px;
+  }
+
+  .oauth-divider::before,
+  .oauth-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border-hairline);
   }
 
   .auth-brand {

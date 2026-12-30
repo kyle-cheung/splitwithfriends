@@ -36,16 +36,18 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 1. **IDOR Prevention & `expense_only` Scope Isolation:**
    - Every group, member, expense, item CRUD, extra-charge edit, share-link generation, settlement, balance, and digest endpoint verifies the caller is a current **full group member** (`group_members.access_scope = 'group'`; `403 FORBIDDEN` if non-member or `expense_only`, `404 NOT_FOUND` if nonexistent). Group deletion and role changes additionally require `role == 'owner'`.
    - **Scoped Shared Expenses (`expenses.share_token` & `expense_share_grants`):** Every `GroupMember` DTO exposes `access_scope` (`'group'` | `'expense_only'`). Guests joining via `POST /api/v1/shared/{token}/join` (either claiming a safe unclaimed placeholder from `claimable_member_ids` or creating a new seat) receive `access_scope = 'expense_only'` plus an `expense_share_grants(expense_id, member_id)` row binding them to that single expense. Only unclaimed placeholders without activity outside the shared expense are listed in `claimable_member_ids` (preventing a share-link guest from hijacking a multi-expense group seat); organizers can release an erroneously claimed seat via `POST /api/v1/groups/{id}/members/{memberId}/release`. Resetting a share link (`POST /api/v1/expenses/{id}/share-link` with `{ "reset": true }`) rotates `share_token` and revokes existing `expense_only` grants for that expense. `expense_only` guests are excluded from `GET /api/v1/groups` and rejected with `403 FORBIDDEN` on all full-group routes, unrelated expenses, item CRUD, extra-charge edits, and `POST /api/v1/expenses/{id}/share-link`. Via `CanUserAccessExpense`, they may only read `GET /api/v1/expenses/{id}/itemized` and `GET /api/v1/receipts/{receiptId}` for the granted expense, and call `PUT /api/v1/expenses/{id}/items/{itemId}/claims` **strictly for single-member self-claims** (`member_id` omitted or equal to their own member ID with explicit `on: boolean`; batch `member_ids`, `{ all: true }`, or targeting another member returns `403 FORBIDDEN`).
-   - **Shared Preview Data Minimization & Guest Upgrade:** `GET /api/v1/shared/{token}` only exposes `payment_method` / `payment_handle` for the **expense payer** (and only once the viewer is authenticated with expense access — unrelated members never include payout handles; anonymous previews omit `user_id` and `role`, and set `can_access_receipt: false`). It also returns net-aware `viewer_payable_minor` and `viewer_net_settled` so settled guests are not prompted to double-pay. Unknown or reset tokens return `404 NOT_FOUND`. Existing full group members keep `access_scope = 'group'`; when an `expense_only` guest opens a full group invite (`GET /api/v1/join/{token}`), the preview returns `already_member: false` with `existing_guest_member_id`, and `POST /api/v1/join/{token}` upgrades their guest seat in place to `access_scope = 'group'` (or merges it into a chosen unclaimed placeholder, rejecting overlapping expense/claim history with `409 SEAT_MERGE_CONFLICT`).
+   - **Shared Preview & Itemized Guest Payout Minimization:** `GET /api/v1/shared/{token}`, `GET /api/v1/expenses/{id}/itemized`, and `PUT /api/v1/expenses/{id}/items/{itemId}/claims` only expose `payment_method` / `payment_handle` for the **expense payer** when the viewer is an `expense_only` guest (non-payer members have their payout fields cleared; anonymous `/shared/{token}` previews clear all payout fields, omit `user_id` and `role`, and set `can_access_receipt: false`). `GET /api/v1/shared/{token}` also returns net-aware `viewer_payable_minor` and `viewer_net_settled` so settled guests are not prompted to double-pay. Unknown or reset tokens return `404 NOT_FOUND`. Existing full group members keep `access_scope = 'group'`; when an `expense_only` guest opens a full group invite (`GET /api/v1/join/{token}`), the preview returns `already_member: false` with `existing_guest_member_id`, and `POST /api/v1/join/{token}` upgrades their guest seat in place to `access_scope = 'group'` (or merges it into a chosen unclaimed placeholder, rejecting overlapping expense/claim history with `409 SEAT_MERGE_CONFLICT`).
 2. **Invite & Share Token Isolation & Log Redaction:**
    - `groupDTO` (`GET /groups`, `GET /groups/{id}`) intentionally omits `invite_token`.
    - `invite_token` is only returned by `GET /api/v1/groups/{id}/invites` and `POST /api/v1/groups/{id}/invites/rotate`, both gated by `manage:invites`.
    - **`share_token` non-exposure invariant:** General expense list/detail DTOs (`expenseResponse` on `GET /groups/{id}/expenses`, `GET /expenses/{id}`, `GET /expenses/{id}/itemized`, `GET /shared/{token}`) **never expose `share_token`** — they expose only boolean `has_share_token`. The raw `share_token` is returned only by `POST /api/v1/expenses/{id}/share-link` (full group members with `write:expenses`) and optionally by `POST /api/v1/receipts/create-expense` when `create_share_token: true`.
    - `redactLogPath()` in `router.go` canonicalizes paths (`path.Clean`, normalizing double slashes / traversal segments) before rewriting `/join/<token>`, `/api/v1/join/<token>`, `/claim/<token>`, `/api/v1/claim/<token>`, `/e/<token>`, and `/api/v1/shared/<token>` to `[redacted]` in both access logs and panic recovery logs.
-3. **Constant-Time Login & Password Limits:**
+3. **Constant-Time Login, Password Limits & Self-Hosted Google OIDC (PKCE):**
    - Passwords require 6–72 bytes (`bcrypt.DefaultCost`).
-   - `AuthenticateUser` performs a dummy bcrypt verification (`getDummyPasswordHash()`) when an email is not found so unknown emails do not return faster than wrong passwords.
-4. **Rate Limiting & Scan Quotas:** Per-IP token bucket (`10,000` max buckets, `10m` TTL) returns `429 RATE_LIMITED` + `Retry-After` on `/api/v1/auth/{login,signup,register}` (20/min, burst 30), `/api/v1/join/*`, `/api/v1/claim/*`, & `/api/v1/shared/*` (30/min, burst 40), and `/api/v1/receipts/scan` (15/min, burst 20). `POST /api/v1/receipts/scan` additionally enforces a per-authenticated-user scan quota (`429 RATE_LIMITED`) and sanitizes upstream AI provider errors before returning `502 RECEIPT_SCAN_FAILED` so raw provider payloads/keys never leak to clients.
+   - `AuthenticateUser` performs a dummy bcrypt verification (`getDummyPasswordHash()`) both when an email is not found and when an SSO-only account has an empty `password_hash`, preventing timing side-channels and blocking password login on SSO-only accounts.
+   - Google OAuth 2.0 + OIDC ([`internal/auth/google_oidc.go`](../internal/auth/google_oidc.go), [`internal/api/auth_oauth.go`](../internal/api/auth_oauth.go)) uses Auth Code + PKCE (`S256`), a short-lived (10m) HMAC-SHA256-signed `HttpOnly` `SameSite=Lax` cookie (`swf_oauth_state`, scoped to `/api/v1/auth/google`), strict same-origin `next` path validation (blocking open redirects, protocol-relative URLs, backslashes, and `/api/*`), and cryptographic RS256 JWKS verification (`iss`, `aud`/`azp`, `exp`, `iat`, `nonce`, `sub`, `email_verified == true`) with zero third-party SaaS fees or CSP weakening. Access logs log only `r.URL.Path` (never query strings like `?code=...&state=...` or `?next=/join/...`).
+   - **Pre-Account Takeover Defense on First Google Link:** Because email/password signups do not require email verification, `FindOrCreateOAuthUser` rejects conflicting Google subjects on an already-linked email (`ErrOAuthAccountConflict` → `?auth_error=google_account_conflict`), and on a first-time Google link to an existing password account it atomically clears `password_hash`, `payment_method`, `payment_handle`, deletes all active `sessions`, and revokes all active `api_tokens` (redirecting with `?linked=1` so the user is notified and can re-enter payout details).
+4. **Rate Limiting, Proxy-Safe IP Parsing & Scan Quotas:** Per-IP token bucket (`10,000` max buckets, `10m` TTL) returns `429 RATE_LIMITED` + `Retry-After` on `/api/v1/auth/{login,signup,register,google/start,google/callback}` (20/min, burst 30), `/api/v1/join/*`, `/api/v1/claim/*`, & `/api/v1/shared/*` (30/min, burst 40), `/api/v1/receipts/scan` (15/min, burst 20), and all remaining `/api/v1/*` routes (120/min, burst 240). `clientIPWithMode` (`TRUST_PROXY_HEADERS`: `auto`/`xff` picks the rightmost public IP in `X-Forwarded-For` to defeat left-side spoofing; `cloudflare` trusts `CF-Connecting-IP`; `none` uses `RemoteAddr`). `POST /api/v1/receipts/scan` additionally enforces both a per-authenticated-user daily quota (`RECEIPT_USER_DAILY_LIMIT`, default 50) and a global daily circuit breaker (`RECEIPT_GLOBAL_DAILY_LIMIT`, default 500) (`429 RATE_LIMITED`), and sanitizes upstream AI provider errors before returning `502 RECEIPT_SCAN_FAILED` so raw provider payloads/keys never leak to clients.
 5. **Request Size, Image Validation & Strict JSON:** `DecodeJSON` enforces `MaxJSONBodyBytes = 1 MB` (`413 BODY_TOO_LARGE`) and rejects trailing JSON tokens (`400 INVALID_JSON`). Receipt uploads enforce `RECEIPT_MAX_UPLOAD_BYTES` (default 5 MiB) via `http.MaxBytesReader` and verify JPEG/PNG/WebP magic bytes (`400 INVALID_IMAGE`).
 6. **Browser Security Headers:** Every response sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy` (`default-src 'self'; script-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'`; Google Fonts allowed for styles/fonts).
 7. **Payment Deep-Link & Handle Sanitization (`SettleModal.svelte`):**
@@ -57,11 +59,14 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 
 ## `/api/v1` Endpoint Map
 
-### Auth & API Tokens (`internal/api/auth_handlers.go`)
+### Auth & API Tokens (`internal/api/auth_handlers.go`, `internal/api/auth_oauth.go`)
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
-| `POST /api/v1/auth/signup` (alias `/register`) | Public (rate-limited) | Creates user, sets `swf_session` cookie, returns `{user, csrf_token}` (`201`) |
-| `POST /api/v1/auth/login` | Public (rate-limited) | Constant-time bcrypt login, sets cookie, returns `{user, csrf_token}` (`200`) |
+| `GET /api/v1/auth/providers` | Public | Returns `{google: bool, password: bool}` based on server config (`Cache-Control: no-store`) |
+| `GET /api/v1/auth/google/start` | Public (rate-limited) | Starts Google OAuth 2.0 + OIDC (PKCE `S256`) flow; preserves validated relative `?next=...` in signed `swf_oauth_state` cookie (`302` or `503 OAUTH_NOT_CONFIGURED`) |
+| `GET /api/v1/auth/google/callback` | Public (rate-limited) | Verifies state cookie + RS256 ID token (`iss`/`aud`/`nonce`/`email_verified`), links/creates user (resetting password/sessions/tokens/payout on first link to a password account), sets `swf_session` cookie, redirects to `next` (with `?welcome=1` for new accounts, `?linked=1` for first-time links, or `?auth_error=...` on cancel/conflict/failure) |
+| `POST /api/v1/auth/signup` (alias `/register`) | Public (rate-limited) | Creates user, sets `swf_session` cookie, returns `{user, csrf_token}` (`201`; `403 PASSWORD_AUTH_DISABLED` if disabled) |
+| `POST /api/v1/auth/login` | Public (rate-limited) | Constant-time bcrypt login, sets cookie, returns `{user, csrf_token}` (`200`; `403 PASSWORD_AUTH_DISABLED` if disabled) |
 | `POST /api/v1/auth/logout` | Any auth | Deletes session row and clears cookie |
 | `GET /api/v1/auth/me` | Any auth | Returns `{user, csrf_token?}` |
 | `PATCH /api/v1/auth/me` | **Session only** | Updates `name`, `payment_method`, `payment_handle` |
@@ -152,11 +157,40 @@ All API errors return `{"error": {"code": "...", "message": "...", "details": {.
 | :--- | :--- |
 | `400` | `INVALID_JSON`, `VALIDATION_ERROR`, `INVALID_AMOUNT`, `INVALID_IMAGE`, `UNSUPPORTED_CURRENCY`, `CURRENCY_NOT_ALLOWED`, `NO_PARTICIPANTS`, `DUPLICATE_PARTICIPANT`, `INVALID_PARTICIPANT`, `INVALID_SPLIT_TYPE`, `NOT_ITEMIZED_EXPENSE`, `NO_ITEMS`, `INVALID_ITEM`, `INVALID_QUANTITY`, `INVALID_UNIT_INDEX`, `INVALID_DISCOUNT`, `SPLIT_SUM_MISMATCH`, `PERCENTAGE_SUM_MISMATCH`, `AMOUNT_EXCEEDS_REMAINING` |
 | `401` | `UNAUTHORIZED`, `INVALID_CREDENTIALS` |
-| `403` | `FORBIDDEN`, `CSRF_INVALID`, `INSUFFICIENT_SCOPE`, `SESSION_REQUIRED` |
+| `403` | `FORBIDDEN`, `CSRF_INVALID`, `INSUFFICIENT_SCOPE`, `SESSION_REQUIRED`, `PASSWORD_AUTH_DISABLED` |
 | `404` | `NOT_FOUND`, `INVITE_NOT_FOUND`, `ITEM_NOT_FOUND`, `RECEIPT_NOT_FOUND` |
 | `409` | `EMAIL_TAKEN`, `IDEMPOTENCY_CONFLICT`, `MEMBER_HAS_ACTIVITY`, `CANNOT_REMOVE_LAST_OWNER`, `ALREADY_MEMBER`, `SEAT_ALREADY_CLAIMED`, `SEAT_MERGE_CONFLICT`, `EXPENSE_HAS_SETTLEMENTS`, `RECEIPT_ALREADY_ATTACHED`, `CANNOT_BULK_CONVERT_ITEMIZED`, `ALREADY_SETTLED`, `OVERPAYMENT`, `ALREADY_VOIDED` |
 | `413` | `BODY_TOO_LARGE` |
 | `429` | `RATE_LIMITED` (includes `Retry-After` header) |
 | `500` | `INTERNAL_ERROR` |
 | `502` | `RECEIPT_SCAN_FAILED` |
-| `503` | `RECEIPT_SCAN_UNAVAILABLE` |
+| `503` | `RECEIPT_SCAN_UNAVAILABLE`, `OAUTH_NOT_CONFIGURED` |
+
+## Manual Account Deletion Runbook (v0.1)
+
+Until a self-service `DELETE /api/v1/auth/me` endpoint is added, operator-fulfilled account deletion requests (promised within 30 days in `/privacy#your-choices`) follow this SQLite runbook:
+
+1. Verify the request came from the account's registered email address.
+2. Delete any group where the user is the sole claimed member (via `DELETE /api/v1/groups/{id}` or equivalent cascade).
+3. Take a backup of the SQLite file, then run inside a transaction (`:uid` = target `users.id`):
+
+```sql
+PRAGMA foreign_keys = ON;
+BEGIN;
+DELETE FROM sessions         WHERE user_id = :uid;
+DELETE FROM api_tokens       WHERE user_id = :uid;
+DELETE FROM user_identities  WHERE user_id = :uid;
+DELETE FROM idempotency_keys;
+DELETE FROM expense_receipts WHERE uploaded_by = :uid;
+UPDATE group_members SET display_name = 'Deleted member' WHERE user_id = :uid;
+UPDATE users
+   SET name = 'Deleted user',
+       email = 'deleted+' || id || '@invalid',
+       password_hash = '',
+       payment_method = '',
+       payment_handle = ''
+ WHERE id = :uid;
+COMMIT;
+```
+
+Keep `group_members.user_id` populated so the deleted user's seat does not revert into a claimable placeholder for anyone holding the group's invite link. Delete the temporary backup after verification and confirm completion to the user.

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import ExpenseItems from './ExpenseItems.svelte';
+  import GoogleContinueButton from './GoogleContinueButton.svelte';
   import Icon from './Icon.svelte';
+  import LegalLinks from './LegalLinks.svelte';
   import { APIError, api } from '../api/client';
   import { formatMinor, minorToInputString } from '../currency';
   import {
@@ -10,6 +12,7 @@
     type MemberBadge,
   } from '../memberBadges';
   import {
+    appState,
     extractErrorMessage,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
@@ -668,88 +671,111 @@
               <div>
                 <div class="se-id-title">Sign in to claim your items</div>
                 <div class="se-id-sub">
-                  You’ll only see this bill, not the rest of the group.
+                  You’ll only see this bill, not the group’s other expenses.
                 </div>
               </div>
-              <div class="se-seg" role="tablist" aria-label="Authentication mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === 'login'}
-                  class={[authMode === 'login' && 'se-seg-on']}
-                  onclick={() => {
-                    authMode = 'login';
-                    authError = '';
-                  }}
-                >
-                  Sign in
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === 'register'}
-                  class={[authMode === 'register' && 'se-seg-on']}
-                  onclick={() => {
-                    authMode = 'register';
-                    authError = '';
-                  }}
-                >
-                  Create account
-                </button>
-              </div>
+              {#if appState.authProviders.password}
+                <div class="se-seg" role="tablist" aria-label="Authentication mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMode === 'login'}
+                    class={[authMode === 'login' && 'se-seg-on']}
+                    onclick={() => {
+                      authMode = 'login';
+                      authError = '';
+                    }}
+                  >
+                    Sign in
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={authMode === 'register'}
+                    class={[authMode === 'register' && 'se-seg-on']}
+                    onclick={() => {
+                      authMode = 'register';
+                      authError = '';
+                    }}
+                  >
+                    Create account
+                  </button>
+                </div>
+              {/if}
             </div>
 
-            <form class="se-auth-form" onsubmit={handleAuthSubmit}>
-              {#if authMode === 'register'}
-                <input
-                  bind:this={authNameInputEl}
-                  type="text"
-                  class="input"
-                  placeholder="Your name"
-                  autocomplete="name"
-                  bind:value={authName}
+            {#if appState.authProviders.google || appState.authProviders.password}
+              <LegalLinks variant="consent" compact newTab />
+            {/if}
+
+            {#if appState.authProviders.google}
+              <div class="se-oauth-block">
+                <GoogleContinueButton
+                  compact
+                  nextPath={`/e/${encodeURIComponent(token)}`}
                   disabled={authSubmitting}
-                  aria-label="Your name"
-                />
-              {/if}
-              <div class="se-auth-row">
-                <input
-                  bind:this={authEmailInputEl}
-                  type="email"
-                  class="input"
-                  placeholder="Email"
-                  autocomplete="email"
-                  bind:value={authEmail}
-                  disabled={authSubmitting}
-                  aria-label="Email address"
-                />
-                <input
-                  type="password"
-                  class="input"
-                  placeholder={authMode === 'register' ? 'Password (6+ chars)' : 'Password'}
-                  autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                  bind:value={authPassword}
-                  disabled={authSubmitting}
-                  aria-label="Password"
                 />
               </div>
-              {#if authError}
-                <div class="se-inline-err" role="alert">{authError}</div>
+              {#if appState.authProviders.password}
+                <div class="se-oauth-divider" aria-hidden="true">
+                  <span>or continue with email</span>
+                </div>
               {/if}
-              <div class="se-auth-foot">
-                <button
-                  type="submit"
-                  class="btn btn-primary se-auth-submit"
-                  disabled={authSubmitting}
-                >
-                  {#if authSubmitting}
-                    {authMode === 'login' ? 'Signing in…' : 'Creating account…'}
-                  {:else}
-                    {authMode === 'login' ? 'Sign in' : 'Create account'}
-                  {/if}
-                </button>
-              </div>
-            </form>
+            {/if}
+
+            {#if appState.authProviders.password}
+              <form class="se-auth-form" onsubmit={handleAuthSubmit}>
+                {#if authMode === 'register'}
+                  <input
+                    bind:this={authNameInputEl}
+                    type="text"
+                    class="input"
+                    placeholder="Your name"
+                    autocomplete="name"
+                    bind:value={authName}
+                    disabled={authSubmitting}
+                    aria-label="Your name"
+                  />
+                {/if}
+                <div class="se-auth-row">
+                  <input
+                    bind:this={authEmailInputEl}
+                    type="email"
+                    class="input"
+                    placeholder="Email"
+                    autocomplete="email"
+                    bind:value={authEmail}
+                    disabled={authSubmitting}
+                    aria-label="Email address"
+                  />
+                  <input
+                    type="password"
+                    class="input"
+                    placeholder={authMode === 'register' ? 'Password (6+ chars)' : 'Password'}
+                    autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                    bind:value={authPassword}
+                    disabled={authSubmitting}
+                    aria-label="Password"
+                  />
+                </div>
+                {#if authError}
+                  <div class="se-inline-err" role="alert">{authError}</div>
+                {/if}
+                <div class="se-auth-foot">
+                  <button
+                    type="submit"
+                    class="btn btn-primary se-auth-submit"
+                    disabled={authSubmitting}
+                  >
+                    {#if authSubmitting}
+                      {authMode === 'login' ? 'Signing in…' : 'Creating account…'}
+                    {:else}
+                      {authMode === 'login' ? 'Sign in' : 'Create account'}
+                    {/if}
+                  </button>
+                </div>
+              </form>
+            {/if}
           </div>
         {:else if !viewerMemberId}
           <div
@@ -844,6 +870,10 @@
         />
       </div>
     {/if}
+
+    <div class="se-legal-foot">
+      <LegalLinks variant="footer" compact newTab />
+    </div>
   </main>
 
   <!-- Viewport-Fixed Bottom Share & Payment Bar (when identified) -->
@@ -1289,6 +1319,27 @@
     box-shadow: var(--shadow-xs);
   }
 
+  .se-oauth-block {
+    margin-top: 10px;
+  }
+
+  .se-oauth-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0 2px;
+    color: var(--ink-muted);
+    font-size: 11px;
+  }
+
+  .se-oauth-divider::before,
+  .se-oauth-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border-selected);
+  }
+
   .se-auth-form {
     display: flex;
     flex-direction: column;
@@ -1634,6 +1685,10 @@
     to {
       transform: rotate(360deg);
     }
+  }
+
+  .se-legal-foot {
+    padding: 16px 0 8px;
   }
 
   /* ---------- Full-Bleed Native Mobile Sheet (< 640px) ---------- */
