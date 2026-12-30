@@ -393,14 +393,13 @@
       navigateToPath('/', true);
     }
 
-    if (joinToken === null) {
-      const pending = readPendingGroupName();
-      if (pending) {
-        clearPendingGroupName();
-        pendingGroupName = '';
-        createGroupInitialName = pending;
-        createGroupOpen = true;
-      }
+    // Join/share routes own their entry flow; never resume club creation on top of them.
+    if (joinToken !== null || sharedToken !== null) return;
+
+    const pending = readPendingGroupName();
+    if (pending) {
+      discardPendingGroupName();
+      openCreateGroup(pending);
     }
   });
 
@@ -535,7 +534,14 @@
     navigateToPath(mode === 'register' ? '/signup' : '/login');
   }
 
+  // Entering a group via an invite or share link abandons any landing-page club creation.
+  function discardPendingGroupName(): void {
+    clearPendingGroupName();
+    pendingGroupName = '';
+  }
+
   async function handleJoinComplete(groupId: string): Promise<void> {
+    discardPendingGroupName();
     navigateToRoot();
     if (appState.activeGroupId !== groupId) {
       await appState.selectGroup(groupId, { force: true });
@@ -568,6 +574,7 @@
   }
 
   async function handleSharedAuthenticated(user: User): Promise<void> {
+    discardPendingGroupName();
     appState.user = user;
     appState.authChecked = true;
     try {
@@ -581,6 +588,7 @@
     groupId: string,
     expenseId: string,
   ): Promise<void> {
+    discardPendingGroupName();
     navigateToRoot();
     if (
       appState.groups.length === 0 ||
@@ -597,6 +605,16 @@
     if (isMobileViewport()) {
       mobileRightPanelOpen = true;
     }
+  }
+
+  function openCreateGroup(initialName = ''): void {
+    createGroupInitialName = initialName;
+    createGroupOpen = true;
+  }
+
+  function closeCreateGroup(): void {
+    createGroupOpen = false;
+    createGroupInitialName = '';
   }
 
   function openSettings(tab: 'profile' | 'tokens' = 'profile'): void {
@@ -1180,7 +1198,7 @@
         }
         if (createGroupOpen) {
           e.preventDefault();
-          createGroupOpen = false;
+          closeCreateGroup();
           return;
         }
         if (scanReceiptOpen) {
@@ -1474,7 +1492,7 @@
       if (lowerKey === 'g') {
         e.preventDefault();
         exitSidebarFocus({ blurActive: true });
-        createGroupOpen = true;
+        openCreateGroup();
         return;
       }
 
@@ -1573,7 +1591,7 @@
     <!-- Left Sidebar (236px desktop; slide-out overlay drawer on < 768px) -->
     <Sidebar
       bind:this={sidebarRef}
-      onOpenCreateGroup={() => (createGroupOpen = true)}
+      onOpenCreateGroup={() => openCreateGroup()}
       onOpenCommandPalette={() => (commandPaletteOpen = true)}
       onOpenSettings={() => openSettings('profile')}
       onOpenScanReceipt={() => openScanReceipt('scan')}
@@ -1636,7 +1654,7 @@
               <button
                 type="button"
                 class="btn btn-primary empty-cta"
-                onclick={() => (createGroupOpen = true)}
+                onclick={() => openCreateGroup()}
               >
                 <Icon name="plus" size={14} strokeWidth={2.2} />
                 <span>Create group</span>
@@ -1813,10 +1831,7 @@
   <CreateGroupModal
     open={createGroupOpen}
     initialName={createGroupInitialName}
-    onClose={() => {
-      createGroupOpen = false;
-      createGroupInitialName = '';
-    }}
+    onClose={closeCreateGroup}
   />
 
   <ScanReceiptModal
@@ -1882,7 +1897,7 @@
     onSettleUp={handleSettleUpFromPalette}
     onNewExpense={() => void focusQuickAdd()}
     onScanReceipt={() => openScanReceipt('scan')}
-    onNewGroup={() => (createGroupOpen = true)}
+    onNewGroup={() => openCreateGroup()}
     onCopyInviteLink={() => void handleCopyInviteLink()}
     onToggleBalances={handleToggleBalances}
     onToggleSimplifyDebts={() => void handleToggleSimplifyDebts(!effectiveSimplifyDebts)}
