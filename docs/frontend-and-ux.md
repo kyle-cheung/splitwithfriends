@@ -166,7 +166,15 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
   - **Icons:** `scale` always means balances (bar, desktop header, command palette, landing demo). `arrow-left-right` means Simplify Debts or a currency conversion.
 - **Mobile Quick Add (`QuickAddBar.svelte`):** The inline bar is hidden; the composer opens as a bottom sheet (`.qa-sheet-backdrop`) from the action bar. `isSheetOpen()` and `openScan()` (scan with the draft carried over) are exported for it.
 - **Mobile Right Panel (`BalancesPanel` / `ExpenseInspector`):** Transforms into a `92dvh` (`max-height: calc(100dvh - 24px)`) bottom sheet with drag handle (`.rp-sheet-handle`) and dimmed backdrop (`.rp-mobile-backdrop`), with `.right-panel.inspecting.itemized.mobile-open` specificity ensuring itemized receipts open cleanly; off-screen right panel uses unified `rightPanelHidden` for `inert` and `aria-hidden` on both mobile and desktop.
+- **16px text fields on touch (`web/src/styles/touch.css`):** iOS zooms the page when a focused field is under 16px. Under `@media (pointer: coarse)`, at any width, every text-like `<input>` and `<textarea>` is forced to 16px (`!important`, so scoped component sizes cannot win); mouse desktops are unaffected. A field that wants to be larger sets `--touch-input-size`. Compact boxes that no longer fit their value are widened in the same file, and hidden sizing mirrors (`.gh-title-mirror`) must use the same size. Never set `maximum-scale` or `user-scalable=no`.
+- **Programmatic focus:** never call a bare `focus()` on a field; use `focusInView(el)` (`web/src/lib/focusInView.ts`), which focuses with `preventScroll: true` and scrolls only the field's own scroll container, or `focus({ preventScroll: true })` when the target is known to be visible.
 - **Mobile Toasts (`ToastHost.svelte`):** Docked at top below the header so notifications never cover the bottom composer, sheets, or drawers.
+
+## Sharing & Home Screen
+
+- **Share (`web/src/lib/share.ts`):** the invite link (`InviteModal`) and expense share link (`ExpenseItems`) show `Share` beside `Copy` when `navigator.share` exists and the primary pointer is coarse; mouse desktops keep Copy only. Dismissing the share sheet is silent. These links contain secret tokens: never log or toast them, or the browser's share error.
+- **Expired tap:** the expense link is created on demand. If that request outlives the tap and the browser rejects the share, the button reads `Tap to share` and the next tap shares the held link without awaiting anything. Resetting the link drops it.
+- **Home screen:** `web/public/manifest.webmanifest` (`display: standalone`), `apple-touch-icon.png` (180px, full-bleed) and `web/public/icons/` use the favicon mark; the `<head>` tags live in `web/index.html`. The iOS status bar style is `default`, so the page starts below it; `#app` also pads by `safe-area-inset-top` in standalone mode. No service worker and no install prompts.
 
 ## Public Legal Pages (`/terms` & `/privacy`)
 
