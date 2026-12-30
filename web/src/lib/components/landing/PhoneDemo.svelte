@@ -590,7 +590,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
   bind:this={phoneEl}
-  class="phone-frame {stacked ? 'is-stacked' : ''}"
+  class="phone-frame {stacked ? 'is-stacked' : ''} {playing ? 'is-playing' : ''}"
   aria-label="Interactive Receipt Club demo"
   onkeydown={handlePhoneKeydown}
 >
@@ -889,10 +889,9 @@
   }
 
   .phone-frame.is-stacked {
-    width: var(--phone-w, min(360px, calc(100vw - 32px)));
-    height: auto;
-    aspect-ratio: 340 / 700;
-    zoom: 1;
+    width: 340px;
+    height: 700px;
+    zoom: var(--phone-zoom, 1);
   }
 
   /* Side hardware buttons */
@@ -1175,6 +1174,21 @@
     padding-bottom: 10px;
     scrollbar-width: none;
     overscroll-behavior: contain;
+  }
+
+  /*
+   * Stacked, the phone fills most of the screen, so its scrollers must not trap a swipe meant for the page.
+   * While the demo plays, swipes always scroll the page (scripted scrolling still works on overflow: hidden).
+   * Afterwards the visitor can scroll inside, and the page takes over at either end.
+   */
+  .phone-frame.is-stacked .phone-list {
+    overscroll-behavior: auto;
+  }
+
+  .phone-frame.is-stacked.is-playing .phone-list,
+  .phone-frame.is-stacked.is-playing :global(.bp-scroll),
+  .phone-frame.is-stacked.is-playing :global(.qa-sheet-body) {
+    overflow: hidden;
   }
 
   .phone-list::-webkit-scrollbar {
