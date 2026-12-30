@@ -47,8 +47,27 @@ func NewSPAHandler(distFS fs.FS) http.Handler {
 		}
 
 		// Fallback to index.html for SPA client-side routes (/groups/..., /join/..., /login, etc.).
+		if isSecretShareRoute(cleanPath) {
+			// index.html ships <meta name="robots" content="index, follow">; this header
+			// overrides it so leaked or discovered secret links never land in search results.
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		}
 		serveIndex(w, r, distFS)
 	})
+}
+
+// secretSharePrefixes are SPA routes whose final path segment is a bearer secret
+// (group invite tokens and expense share tokens). Keep in sync with the joinToken and
+// sharedToken route matchers in web/src/App.svelte and with web/public/robots.txt.
+var secretSharePrefixes = []string{"/join/", "/e/", "/claim/"}
+
+func isSecretShareRoute(cleanPath string) bool {
+	for _, prefix := range secretSharePrefixes {
+		if strings.HasPrefix(cleanPath, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func serveIndex(w http.ResponseWriter, r *http.Request, distFS fs.FS) {
