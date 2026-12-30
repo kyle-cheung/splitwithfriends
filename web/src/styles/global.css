@@ -26,6 +26,14 @@ body {
   width: 100%;
 }
 
+/* Home screen launch: keep headers below the status bar wherever the page
+   extends under it. The inset is 0 where it does not. */
+@media (display-mode: standalone) {
+  #app {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+}
+
 button,
 input,
 textarea {

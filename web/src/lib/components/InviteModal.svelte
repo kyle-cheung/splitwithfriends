@@ -13,6 +13,7 @@
   import { toast } from '../stores/toast.svelte';
   import type { Expense } from '../types';
   import { focusInView } from '../focusInView';
+  import { canShare, shareLink } from '../share';
 
   interface Props {
     open: boolean;
@@ -398,6 +399,17 @@
     };
   });
 
+  const sharingAvailable = canShare();
+
+  async function handleShare(): Promise<void> {
+    if (!shareUrl || loadingInvite || rotating) return;
+    // The link is already loaded, so the tap's gesture is still live here.
+    const result = await shareLink(shareUrl, `Join ${activeGroup?.name ?? 'my group'} on Receipt Club`);
+    if (result === 'failed' || result === 'gesture-expired') {
+      toast.error('Could not open sharing. Use Copy instead.');
+    }
+  }
+
   async function handleCopy(): Promise<void> {
     if (!shareUrl || loadingInvite || rotating) return;
     let copiedOk = false;
@@ -635,6 +647,17 @@
           onclick={(e) => (e.currentTarget as HTMLInputElement).select()}
         />
         <kbd class="link-kbd" aria-hidden="true">⌘I</kbd>
+        {#if sharingAvailable}
+          <button
+            type="button"
+            class="btn share-btn"
+            disabled={!shareUrl || loadingInvite || rotating}
+            onclick={handleShare}
+          >
+            <Icon name="share" size={13} />
+            <span>Share</span>
+          </button>
+        {/if}
         <button
           type="button"
           class="btn btn-primary copy-btn {copied ? 'copied' : ''}"
@@ -1033,6 +1056,11 @@
     height: 30px;
     min-width: 78px;
     padding: 0 12px;
+    flex-shrink: 0;
+  }
+
+  .share-btn {
+    height: 30px;
     flex-shrink: 0;
   }
 
@@ -1497,6 +1525,10 @@
     .copy-btn {
       height: 44px;
       min-width: 76px;
+    }
+
+    .share-btn {
+      height: 44px;
     }
 
     .chip-box {

@@ -162,6 +162,12 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
 - **Programmatic focus:** never call a bare `focus()` on a field; use `focusInView(el)` (`web/src/lib/focusInView.ts`), which focuses with `preventScroll: true` and scrolls only the field's own scroll container, or `focus({ preventScroll: true })` when the target is known to be visible.
 - **Mobile Toasts (`ToastHost.svelte`):** Docked at top below the header so notifications never cover the bottom composer, sheets, or drawers.
 
+## Sharing & Home Screen
+
+- **Share (`web/src/lib/share.ts`):** the invite link (`InviteModal`) and expense share link (`ExpenseItems`) show `Share` beside `Copy` when `navigator.share` exists and the primary pointer is coarse; mouse desktops keep Copy only. Dismissing the share sheet is silent. These links contain secret tokens: never log or toast them, or the browser's share error.
+- **Expired tap:** the expense link is created on demand. If that request outlives the tap and the browser rejects the share, the button reads `Tap to share` and the next tap shares the held link without awaiting anything. Resetting the link drops it.
+- **Home screen:** `web/public/manifest.webmanifest` (`display: standalone`), `apple-touch-icon.png` (180px, full-bleed) and `web/public/icons/` use the favicon mark; the `<head>` tags live in `web/index.html`. The iOS status bar style is `default`, so the page starts below it; `#app` also pads by `safe-area-inset-top` in standalone mode. No service worker and no install prompts.
+
 ## Public Legal Pages (`/terms` & `/privacy`)
 
 - **Routes & Instant Render:** `App.svelte` matches `/terms` and `/privacy` (allowing an optional trailing slash) **before** the `!appState.authChecked` boot screen and skips `appState.init()` on direct visits so both pages load immediately with zero auth dependency (initializing lazily if the visitor navigates back to `/`). Global workspace shortcuts (`handleKeydown`) and background sync (`canRunBackgroundSync`) are gated off while on a legal page.

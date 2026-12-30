@@ -33,6 +33,7 @@
     UpdateExpenseItemInput,
   } from '../types';
   import { focusInView } from '../focusInView';
+  import { canShare, shareLink } from '../share';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const ARC_RADIUS = 14;
@@ -182,6 +183,8 @@
     }) => Promise<void>;
     onCopyLink?: () => Promise<boolean>;
     onResetLink?: () => Promise<boolean | void>;
+    /** Returns the share link; enables the native Share button. */
+    onGetShareLink?: () => Promise<string>;
     onAddPerson?: (displayName: string) => Promise<void>;
     onDeleteExpense?: () => Promise<void>;
     onSettleMember?: (memberId: string, amountMinor: number) => void;
@@ -203,6 +206,7 @@
     onUpdateCharges,
     onCopyLink,
     onResetLink,
+    onGetShareLink,
     onAddPerson,
     onDeleteExpense,
     onSettleMember,
@@ -574,9 +578,36 @@
     }
   }
 
+  const sharingAvailable = canShare();
+  let preparingShare = $state(false);
+  // Set when the fetch outlived the tap: the next tap shares without waiting.
+  let readyShare = $state<{ expenseId: string; url: string } | null>(null);
+  let shareReady = $derived(readyShare?.expenseId === detail.expense.id);
+
+  async function handleShareClick(): Promise<void> {
+    if (!onGetShareLink || preparingShare) return;
+    const expenseId = detail.expense.id;
+    const held = readyShare?.expenseId === expenseId ? readyShare.url : null;
+    let url = held;
+    if (!url) {
+      preparingShare = true;
+      url = (await runMutation(onGetShareLink, 'Could not create share link.')) ?? null;
+      preparingShare = false;
+      if (!url) return;
+    }
+
+    const result = await shareLink(url, detail.expense.title);
+    const retry = result === 'gesture-expired' && !held;
+    readyShare = retry ? { expenseId, url } : null;
+    if (result === 'failed' || (result === 'gesture-expired' && held)) {
+      showError(null, 'Could not open sharing. Use Copy link instead.');
+    }
+  }
+
   async function handleResetLinkClick(): Promise<void> {
     if (!onResetLink || resettingLink) return;
     resettingLink = true;
+    readyShare = null;
     try {
       const ok = await runMutation(async () => {
         await onResetLink();
@@ -1348,8 +1379,19 @@
   <!-- Header -->
   {#if !hideHeader}
     <div class="ei-head">
-      <div class="ei-title-row">
+      <div class={['ei-title-row', canAssignOthers && onGetShareLink && sharingAvailable && 'ei-has-share']}>
         <h2 class="ei-title" title={detail.expense.title}>{detail.expense.title}</h2>
+        {#if canAssignOthers && onGetShareLink && sharingAvailable}
+          <button
+            type="button"
+            class="ei-btn"
+            disabled={preparingShare}
+            onclick={handleShareClick}
+          >
+            <Icon name="share" size={13} />
+            <span>{shareReady ? 'Tap to share' : 'Share'}</span>
+          </button>
+        {/if}
         {#if canAssignOthers && onCopyLink}
           <button
             type="button"
@@ -2613,6 +2655,17 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* Phone: Share and Copy link would squeeze the title, so it takes its own line */
+  @media (max-width: 639px) {
+    .ei-title-row.ei-has-share {
+      flex-wrap: wrap;
+    }
+
+    .ei-has-share .ei-title {
+      flex-basis: 100%;
+    }
   }
 
   .ei-total {
