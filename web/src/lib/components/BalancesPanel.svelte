@@ -65,7 +65,7 @@
   const HOVER_CLOSE_DELAY_MS = 150;
   const AMT_TIP_CLOSE_DELAY_MS = 120;
   const HIGHER_OVERLAY_SELECTOR =
-    '.modal-backdrop, .cp-backdrop, .gh-popover, .qa-sheet-backdrop, .ps-menu, .sp-popover';
+    '.modal-backdrop, [data-sheet-blocking], .cp-backdrop, .gh-popover, .ps-menu, .sp-popover';
   const SPEND_DRAWER_BLOCKING_OVERLAY_SELECTOR =
     `${HIGHER_OVERLAY_SELECTOR}, .bp-breakdown-popover, .bp-amt-breakdown-tip`;
   const instanceId = Math.random().toString(36).slice(2, 8);

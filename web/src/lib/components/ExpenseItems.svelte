@@ -23,6 +23,7 @@
     FALLBACK_MEMBER_BADGE,
     type MemberBadge,
   } from '../memberBadges';
+  import { useOverlay } from '../overlays/stack.svelte';
   import type {
     ExpenseItem,
     ExpenseItemInput,
@@ -306,6 +307,10 @@
   let taxInputEl = $state<HTMLInputElement | null>(null);
 
   let receiptLightboxOpen = $state(false);
+  useOverlay(() => ({
+    open: receiptLightboxOpen && Boolean(detail.receipt_id),
+    onClose: () => (receiptLightboxOpen = false),
+  }));
   let peopleOpen = $state(false);
   let isNarrowViewport = $state(
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,

@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { formatMinor } from '../currency';
   import { resolveGroupEmoji } from '../groupEmoji';
   import {
@@ -197,16 +198,7 @@
     }
   }
 
-  $effect(() => {
-    if (!mobileOpen) return;
-    const onKeydown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCloseMobile?.();
-      }
-    };
-    window.addEventListener('keydown', onKeydown);
-    return () => window.removeEventListener('keydown', onKeydown);
-  });
+  useOverlay(() => ({ open: mobileOpen, onClose: () => onCloseMobile?.() }));
 </script>
 
 {#if mobileOpen}

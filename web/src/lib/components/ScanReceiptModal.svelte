@@ -14,6 +14,7 @@
   import { compressReceiptImage } from '../imageCompress';
   import { resolveGroupEmoji } from '../groupEmoji';
   import { MAX_ITEM_QUANTITY, MAX_ITEMS_PER_EXPENSE } from '../itemized';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { extractErrorMessage } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
@@ -100,6 +101,10 @@
   let previewUrl = $state<string | null>(null);
   let previewExpanded = $state(false);
   let lightboxOpen = $state(false);
+  useOverlay(() => ({
+    open: lightboxOpen && Boolean(previewUrl),
+    onClose: () => (lightboxOpen = false),
+  }));
   let discrepancies = $state<ReceiptDiscrepancy[]>([]);
   let extractedTotalMinor = $state<number | null>(null);
   let extractedSubtotalMinor = $state<number | null>(null);

@@ -7,6 +7,7 @@
   import BulkActionBar from './lib/components/BulkActionBar.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import CreateGroupModal from './lib/components/CreateGroupModal.svelte';
+  import DiscardPrompt from './lib/components/DiscardPrompt.svelte';
   import ExpenseInspector from './lib/components/ExpenseInspector.svelte';
   import ExpenseTable from './lib/components/ExpenseTable.svelte';
   import GroupHeader from './lib/components/GroupHeader.svelte';
@@ -26,6 +27,7 @@
   import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import ToastHost from './lib/components/ToastHost.svelte';
+  import { hasOpenOverlay } from './lib/overlays/stack.svelte';
   import { appState, extractErrorMessage } from './lib/stores/app.svelte';
   import { toast } from './lib/stores/toast.svelte';
   import type {
@@ -703,9 +705,13 @@
     if (!activeGroup || !quickAddRef) return;
     exitSidebarFocus();
     pendingFocusFirstExpense = false;
+    clearFocusedExpense();
+    await quickAddRef.focusTitle();
+  }
+
+  function clearFocusedExpense(): void {
     appState.setFocusedExpenseById(null);
     selectionAnchorIndex = -1;
-    await quickAddRef.focusTitle();
   }
 
   function canRunBackgroundSync(): boolean {
@@ -1111,7 +1117,7 @@
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .ep-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
+        '.ps-menu, .sp-popover, .ep-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], [data-sheet-blocking], .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
@@ -1175,58 +1181,9 @@
         ) {
           return;
         }
-        if (commandPaletteOpen) {
-          e.preventDefault();
-          commandPaletteOpen = false;
-          return;
-        }
-        if (shortcutsOpen) {
-          e.preventDefault();
-          shortcutsOpen = false;
-          return;
-        }
-        if (onboardingPayoutOpen) {
-          e.preventDefault();
-          onboardingPayoutOpen = false;
-          return;
-        }
-        if (settleContext !== null) {
-          e.preventDefault();
-          settleContext = null;
-          return;
-        }
-        if (inviteOpen) {
-          e.preventDefault();
-          inviteOpen = false;
-          return;
-        }
-        if (createGroupOpen) {
-          e.preventDefault();
-          closeCreateGroup();
-          return;
-        }
-        if (scanReceiptOpen) {
-          if (
-            document.querySelector(
-              '.sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"], [data-modal-busy="true"]',
-            )
-          ) {
-            return;
-          }
-          e.preventDefault();
-          scanReceiptOpen = false;
-          return;
-        }
-        if (settingsOpen) {
-          e.preventDefault();
-          settingsOpen = false;
-          return;
-        }
-        if (mobileSidebarOpen) {
-          e.preventDefault();
-          mobileSidebarOpen = false;
-          return;
-        }
+        // Dialogs, sheets, the palette and the groups drawer: the overlay stack closes the topmost one,
+        // asking first if it has unsaved work.
+        if (hasOpenOverlay()) return;
         if (isTypingTarget(e.target)) {
           (document.activeElement as HTMLElement | null)?.blur?.();
           return;
@@ -1626,10 +1583,7 @@
       onfocusin={(e) => {
         pendingFocusFirstExpense = false;
         if (focusPane === 'sidebar') exitSidebarFocus();
-        if ((e.target as Element | null)?.closest?.('.qa-bar, .qa-sheet')) {
-          appState.setFocusedExpenseById(null);
-          selectionAnchorIndex = -1;
-        }
+        if ((e.target as Element | null)?.closest?.('.qa-bar')) clearFocusedExpense();
       }}
     >
       {#if appState.groups.length === 0}
@@ -1713,6 +1667,7 @@
           submitting={creatingExpense}
           onCreateExpense={handleCreateExpense}
           onOpenScanReceipt={openScanReceipt}
+          onSheetFocus={clearFocusedExpense}
         />
 
         <div class="sheet-stage">
@@ -1921,6 +1876,8 @@
     onClose={() => (onboardingPayoutOpen = false)}
   />
 {/if}
+
+<DiscardPrompt />
 
 <ToastHost bottomOffset={appState.selectedExpenseIds.length > 0} />
 

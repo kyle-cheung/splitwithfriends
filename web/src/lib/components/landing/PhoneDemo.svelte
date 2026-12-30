@@ -198,7 +198,7 @@
     const { afterMs = 360, onTap, fauxFocus = false, clickEl = false } = options;
 
     // Ensure element is visible inside scrollable sheet/list without scrolling page
-    const scrollParent = el.closest<HTMLElement>('.bp-scroll, .phone-list, .qa-sheet-body');
+    const scrollParent = el.closest<HTMLElement>('.bp-scroll, .phone-list, [data-sheet-body]');
     if (scrollParent) {
       const pr = scrollParent.getBoundingClientRect();
       const er = el.getBoundingClientRect();
@@ -937,6 +937,8 @@
   }
 
   .phone-screen {
+    /* Clears the phone's drawn home indicator */
+    --sheet-bottom-inset: 22px;
     position: relative;
     width: 100%;
     height: 100%;
@@ -1204,7 +1206,7 @@
 
   .phone-frame.is-stacked.is-playing .phone-list,
   .phone-frame.is-stacked.is-playing :global(.bp-scroll),
-  .phone-frame.is-stacked.is-playing :global(.qa-sheet-body) {
+  .phone-frame.is-stacked.is-playing :global([data-sheet-body]) {
     overflow: hidden;
   }
 
@@ -1215,21 +1217,6 @@
   /* Tight mobile refinements for real components inside the 320px phone screen */
   .phone-screen :global(.qa-mobile-trigger-wrap.qa-force-mobile) {
     padding: 9px 14px;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained) {
-    z-index: 80;
-    border-radius: 0;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained .qa-sheet) {
-    max-height: 86%;
-    border-top-left-radius: 16px;
-    border-top-right-radius: 16px;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained .qa-sheet-footer) {
-    padding-bottom: 22px;
   }
 
   .phone-screen :global(.et-wrap.et-force-mobile) {

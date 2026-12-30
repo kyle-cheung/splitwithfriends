@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { formatMinor, minorToInputString } from '../currency';
   import { resolveGroupEmoji } from '../groupEmoji';
   import type { Expense, Group, GroupMember } from '../types';
@@ -64,6 +65,8 @@
     onOpenProfile,
     onOpenShortcuts,
   }: Props = $props();
+
+  useOverlay(() => ({ open, onClose }));
 
   let query = $state('');
   let highlightedIndex = $state(0);
