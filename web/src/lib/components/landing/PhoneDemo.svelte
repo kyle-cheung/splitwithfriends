@@ -16,7 +16,7 @@
   interface QuickAddHandle {
     focusTitle: () => Promise<void>;
     openSheet: () => Promise<void>;
-    closeSheet: () => void;
+    clearDraft: () => void;
     setDemoValues: (values: {
       title?: string;
       amount?: string;
@@ -54,6 +54,7 @@
   // Guided fingertip choreography state
   const STOP = Symbol('demo-stop');
   let abortToken = 0;
+  const pendingWaits = new Map<ReturnType<typeof setTimeout>, (reason: unknown) => void>();
   let playing = $state(false);
   let tipVisible = $state(false);
   let tipDown = $state(false);
@@ -98,17 +99,28 @@
       .forEach((el) => el.classList.remove('demo-press', 'demo-faux-focus'));
   }
 
-  function closeAllOverlays(): void {
-    quickAddRef?.closeSheet();
+  /** Closes every sheet and drops any half-entered QuickAdd draft so a fresh run starts clean. */
+  function resetDemoSurface(): void {
+    quickAddRef?.clearDraft();
     balancesSheetOpen = false;
     inspectedExpenseId = null;
     sheetDragY = 0;
     sheetDragging = false;
   }
 
+  /** Invalidates the current run and settles its pending waits now instead of when their timers fire. */
+  function abortRun(): void {
+    abortToken += 1;
+    for (const [id, reject] of pendingWaits) {
+      clearTimeout(id);
+      reject(STOP);
+    }
+    pendingWaits.clear();
+  }
+
   export function cancelAutoplay(): void {
     if (!playing && !tipVisible) return;
-    abortToken += 1;
+    abortRun();
     tipVisible = false;
     tipDown = false;
     clearFauxClasses();
@@ -121,12 +133,15 @@
 
   function wait(ms: number, token: number): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (token !== abortToken) {
+        reject(STOP);
+        return;
+      }
       const id = setTimeout(() => {
-        if (token === abortToken) resolve();
-        else reject(STOP);
+        pendingWaits.delete(id);
+        resolve();
       }, ms);
-      // Safety: if aborted immediately we still resolve/reject cleanly on timer
-      void id;
+      pendingWaits.set(id, reject);
     });
   }
 
@@ -266,10 +281,11 @@
       return;
     }
 
-    const token = ++abortToken;
+    abortRun();
+    const token = abortToken;
     playingScenarioId = store.scenarioId;
     setDemoStatus('playing');
-    closeAllOverlays();
+    resetDemoSurface();
     clearFauxClasses();
     await tick();
 
@@ -380,13 +396,14 @@
     } catch (err) {
       if (err !== STOP) throw err;
     } finally {
-      clearFauxClasses();
+      // A superseded run must not strip the press/focus classes the newer run just applied.
+      if (token === abortToken) clearFauxClasses();
     }
   }
 
   export function replayDemo(): void {
     cancelAutoplay();
-    closeAllOverlays();
+    resetDemoSurface();
     if (store.scenarioId === 'custom') {
       store.switchScenario(store.mapScene, { reset: true });
     } else {
@@ -403,7 +420,7 @@
 
   export function onScenarioChanged(autoPlay: boolean): void {
     cancelAutoplay();
-    closeAllOverlays();
+    resetDemoSurface();
     if (swapTimer !== null) clearTimeout(swapTimer);
     swapping = true;
     swapTimer = setTimeout(() => {
@@ -582,7 +599,7 @@
   });
 
   onDestroy(() => {
-    abortToken += 1;
+    abortRun();
     if (swapTimer !== null) clearTimeout(swapTimer);
   });
 </script>
