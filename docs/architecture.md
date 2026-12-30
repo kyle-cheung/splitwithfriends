@@ -119,7 +119,10 @@ users (1) ──< sessions
 ## Railway Deployment & Scaling to Postgres
 
 - **Build & Runtime ([`Dockerfile`](../Dockerfile), [`railway.toml`](../railway.toml)):**
-  - 3-stage Docker build: `node:24-alpine` (`npm run build`) → `golang:1.25-alpine` (`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"`) → `alpine:3.21` running as non-root `app` (`uid 10001`).
+  - 3-stage Docker build: `node:24-alpine` (`npm run build`) → `golang:1.25-alpine` (`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"`) → `alpine:3.21`, with the server running as non-root `app` (`uid 10001`).
+  - **Volume ownership ([`docker-entrypoint.sh`](../docker-entrypoint.sh)):** Railway mounts volumes as `root` at container start, which hides the image's `/data` ownership. The container therefore starts as root, and the entrypoint gives `app` only the `DB_PATH` directory and the SQLite files (`split.db`, `-wal`, `-shm`, `-journal`), then uses `su-exec` to `exec` the server as `app`, so the server is PID 1 and receives `SIGTERM`. If `DB_PATH` is not absolute or a path cannot be made writable, startup stops with a `docker-entrypoint:` error naming it.
+  - **Deploying:** leave the Railway start command unset; an override can bypass the entrypoint and run the server as root. `RAILWAY_RUN_UID` is not needed. To remove a temporary `RAILWAY_RUN_UID=0`, deploy this image first, then delete the variable and redeploy; existing root-owned database files are fixed at startup. Do not set it to a non-root UID, because the entrypoint then cannot fix ownership.
+  - **Verifying:** `/healthz` returns `200` even when the database is read-only, so also confirm that a login succeeds. `make test-container` checks the production image against fresh and populated root-owned volumes (requires Docker).
   - Persistent Railway volume mounted at `/data` (`DB_PATH=/data/split.db`, `PORT=8080`, `APP_ENV=production`).
   - Healthcheck: `GET /healthz` (`healthcheckTimeout = 30`, `restartPolicyType = "ON_FAILURE"`).
 - **Environment variables ([`internal/config/config.go`](../internal/config/config.go)):**
