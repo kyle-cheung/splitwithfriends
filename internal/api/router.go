@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+	contentSecurityPolicy = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
 
 	defaultAuthRatePerSec       = 20.0 / 60.0  // 20 req/min sustained
 	defaultAuthRateBurst        = 30
@@ -101,7 +101,7 @@ func NewRouterWithServices(st *store.Store, cfg config.Config, distFS fs.FS, fxS
 	RegisterOpenAPIRoutes(mux)
 
 	if distFS != nil {
-		mux.Handle("/", NewSPAHandler(distFS, cfg.BaseURL))
+		mux.Handle("/", NewSPAHandlerWithAnalytics(distFS, cfg.BaseURL, cfg.CloudflareWebAnalyticsToken))
 	}
 
 	authLimiter := newIPRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)

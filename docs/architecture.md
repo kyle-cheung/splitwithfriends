@@ -40,7 +40,8 @@ Wired in [`internal/api/router.go`](../internal/api/router.go) (`NewRouter`). Re
 ```text
 Incoming HTTP Request
   1. securityHeadersMiddleware   # X-Content-Type-Options: nosniff, X-Frame-Options: DENY,
-                                 # Referrer-Policy: no-referrer, strict CSP (img-src 'self' data: blob:)
+                                 # Referrer-Policy: no-referrer, strict CSP (img-src 'self' data: blob:;
+                                 # exact Cloudflare Web Analytics beacon hosts in script-src & connect-src)
   2. accessLogMiddleware         # JSON slog access log (method, canonicalized & redacted path, status, bytes, duration_ms);
                                  # skips healthy GET /healthz (<400);
                                  # canonicalizes path before redacting /join/<tok>, /api/v1/join/<tok>,
@@ -60,10 +61,11 @@ Incoming HTTP Request
                                  #   / -> NewSPAHandler(distFS)
 ```
 
-`NewSPAHandler` ([`internal/api/spa.go`](../internal/api/spa.go)):
+`NewSPAHandler` / `NewSPAHandlerWithAnalytics` ([`internal/api/spa.go`](../internal/api/spa.go)):
 - Returns JSON `404` for any unmatched `/api` or `/api/*` path (never serves `index.html` for missing API routes).
 - Serves `/assets/*` with `Cache-Control: public, max-age=31536000, immutable`.
-- Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, etc.).
+- Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, etc.), setting `X-Robots-Tag: noindex, nofollow` on secret-token routes (`/join/*`, `/e/*`, `/claim/*`).
+- When `CLOUDFLARE_WEB_ANALYTICS_TOKEN` is configured, injects the external Cloudflare Web Analytics `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" ...>` before `</body>` on non-secret routes only (always omitted on `/join/*`, `/e/*`, `/claim/*`).
 
 Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout: 30s`, `WriteTimeout: 60s` (sized for multimodal AI receipt scans), `IdleTimeout: 120s`, graceful shutdown `10s` on `SIGINT`/`SIGTERM`.
 
@@ -132,7 +134,7 @@ users (1) ──< user_identities (provider, provider_subject)
   - Persistent Railway volume mounted at `/data` (`DB_PATH=/data/split.db`, `PORT=8080`, `APP_ENV=production`).
   - Healthcheck: `GET /healthz` (`healthcheckTimeout = 30`, `restartPolicyType = "ON_FAILURE"`).
 - **Environment variables ([`internal/config/config.go`](../internal/config/config.go)):**
-  - **Core:** `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for `/join/...` invite, `/e/...` shared expense, and Google OAuth callback URLs; defaults to `http://localhost:<PORT>` when unset), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`), `TRUST_PROXY_HEADERS` (`auto` | `cloudflare` | `xff` | `none`, default `auto` — `auto`/`xff` picks the rightmost public IP in `X-Forwarded-For` to defeat left-side spoofing while skipping internal proxy hops; `cloudflare` trusts `CF-Connecting-IP`).
+  - **Core:** `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for `/join/...` invite, `/e/...` shared expense, and Google OAuth callback URLs; defaults to `http://localhost:<PORT>` when unset), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`), `TRUST_PROXY_HEADERS` (`auto` | `cloudflare` | `xff` | `none`, default `auto` — `auto`/`xff` picks the rightmost public IP in `X-Forwarded-For` to defeat left-side spoofing while skipping internal proxy hops; `cloudflare` trusts `CF-Connecting-IP`), `CLOUDFLARE_WEB_ANALYTICS_TOKEN` (optional — enables manual Cloudflare Web Analytics beacon injection on non-secret SPA routes; leave Cloudflare automatic setup disabled so `/join/*`, `/e/*`, `/claim/*` are never tracked).
   - **Auth & Google SSO:** `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` (optional — enables Google OAuth 2.0 + OIDC PKCE when both are set; hidden otherwise), `AUTH_PASSWORD_ENABLED` (default `true`; set `false` to restrict sign-in/sign-up to Google SSO only).
   - **Receipt AI Extraction:** `RECEIPT_AI_PROVIDER` (`auto` | `gemini` | `openai` | `mock`, default `auto` — selects Gemini if `GEMINI_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else returns `503 RECEIPT_SCAN_UNAVAILABLE`), `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-4o-mini`), `RECEIPT_SCAN_TIMEOUT_SECONDS` (default `30`, clamped `5–55` to stay cleanly inside the HTTP server's `WriteTimeout: 60s`), `RECEIPT_MAX_UPLOAD_BYTES` (default `5242880` / 5 MiB, clamped `256 KiB–5 MiB`, aligned with `http.MaxBytesReader`), `RECEIPT_USER_DAILY_LIMIT` (default `50`, clamped `1–1000`), `RECEIPT_GLOBAL_DAILY_LIMIT` (default `500`, clamped `0–100000`, `0` disables global cap), plus optional `GEMINI_BASE_URL` / `OPENAI_BASE_URL` overrides.
 - **When to stay on SQLite vs. move to Postgres:**
