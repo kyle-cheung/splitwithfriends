@@ -17,7 +17,8 @@
   interface Props {
     initialMode?: 'login' | 'register';
     subtitle?: string;
-    pendingGroupName?: string;
+    /** Expense typed on the landing page, added once the visitor has an account */
+    pendingExpense?: string;
     nextPath?: string;
     onAuthenticated?: () => void;
     onBackToLanding?: () => void;
@@ -28,7 +29,7 @@
   let {
     initialMode = 'login',
     subtitle,
-    pendingGroupName = '',
+    pendingExpense = '',
     nextPath,
     onAuthenticated,
     onBackToLanding,
@@ -38,7 +39,6 @@
 
   let googleEnabled = $derived(appState.authProviders.google);
   let passwordEnabled = $derived(appState.authProviders.password);
-  let trimmedPendingGroupName = $derived(pendingGroupName.trim());
 
   let mode = $state<'login' | 'register'>('login');
   let showEmailForm = $state(false);
@@ -58,14 +58,9 @@
 
   let emailFormVisible = $derived(passwordEnabled && (showEmailForm || !googleEnabled));
 
-  let headingText = $derived.by(() => {
-    if (trimmedPendingGroupName) {
-      return mode === 'register'
-        ? `Save “${trimmedPendingGroupName}”`
-        : 'Log in to Receipt Club';
-    }
-    return mode === 'register' ? 'Sign up for Receipt Club' : 'Log in to Receipt Club';
-  });
+  let headingText = $derived(
+    mode === 'register' ? 'Sign up for Receipt Club' : 'Log in to Receipt Club',
+  );
 
   function switchMode(next: 'login' | 'register'): void {
     mode = next;
@@ -168,11 +163,11 @@
         <h1 class="auth-title">{headingText}</h1>
         {#if subtitle}
           <p class="auth-sub">{subtitle}</p>
-        {:else if trimmedPendingGroupName}
+        {:else if pendingExpense}
           <p class="auth-sub">
             {mode === 'register'
-              ? 'Create an account to save your club and invite friends.'
-              : `Log in to create “${trimmedPendingGroupName}”.`}
+              ? `Create a free account to add “${pendingExpense}” and split it with friends.`
+              : `Log in to add “${pendingExpense}”.`}
           </p>
         {/if}
       </div>

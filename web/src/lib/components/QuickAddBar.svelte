@@ -304,6 +304,13 @@
     mobileSheetOpen = false;
   }
 
+  /** Opens the composer with a title and amount already filled in, ready to review and submit. */
+  export async function startDraft(draft: { title: string; amount: string }): Promise<void> {
+    title = draft.title;
+    amountInput = draft.amount;
+    await focusTitle();
+  }
+
   function openItemizedModal(initialTab: 'scan' | 'manual'): void {
     if (submitting) return;
     mobileSheetOpen = false;

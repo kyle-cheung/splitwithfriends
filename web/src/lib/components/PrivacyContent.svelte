@@ -37,7 +37,14 @@
   <aside class="legal-summary" aria-label="Summary">
     <p class="legal-summary-title">The short version</p>
     <ul>
-      <li>We don't sell your data, show ads or use analytics trackers.</li>
+      {#if LEGAL_CONFIG.cloudflareWebAnalytics}
+        <li>
+          We don't sell your data or show ads. We count visits with Cloudflare Web Analytics, which uses no
+          cookies and doesn't track you across sites.
+        </li>
+      {:else}
+        <li>We don't sell your data, show ads or use analytics trackers.</li>
+      {/if}
       <li>People in your groups can see what you add there, including your payout handle.</li>
       <li>Receipt photos you scan are sent to an AI provider, and stored by us if the scan succeeds.</li>
       <li>We use Google sign-in only to create your account and sign you in.</li>
@@ -230,11 +237,28 @@
           <td>Hosting, database storage and server logs</td>
           <td>All data stored in {LEGAL_CONFIG.productName}, plus connection data such as IP addresses</td>
         </tr>
-        {#if LEGAL_CONFIG.cloudflareProxied}
+        {#if LEGAL_CONFIG.cloudflareProxied || LEGAL_CONFIG.cloudflareWebAnalytics}
           <tr>
             <td><strong>Cloudflare</strong></td>
-            <td>Security and content delivery</td>
-            <td>All traffic to the site, including IP addresses</td>
+            <td>
+              {#if LEGAL_CONFIG.cloudflareProxied && LEGAL_CONFIG.cloudflareWebAnalytics}
+                Security, content delivery and cookieless visit statistics (Web Analytics)
+              {:else if LEGAL_CONFIG.cloudflareProxied}
+                Security and content delivery
+              {:else}
+                Cookieless visit statistics (Web Analytics)
+              {/if}
+            </td>
+            <td>
+              {#if LEGAL_CONFIG.cloudflareProxied && LEGAL_CONFIG.cloudflareWebAnalytics}
+                All traffic to the site, including IP addresses; for statistics: page path (excluding
+                invite and share links), referrer, browser/device type and country
+              {:else if LEGAL_CONFIG.cloudflareProxied}
+                All traffic to the site, including IP addresses
+              {:else}
+                Page path (excluding invite and share links), referrer, browser/device type and country
+              {/if}
+            </td>
           </tr>
         {/if}
         <tr>
@@ -300,7 +324,10 @@
   <p>We don't sell personal information or share it for targeted advertising.</p>
 
   <h2 id="cookies">6. Cookies and browser storage</h2>
-  <p>We use only what the app needs to work. There are no advertising or analytics cookies.</p>
+  <p>
+    We use only what the app needs to work. There are no advertising or analytics cookies.{#if LEGAL_CONFIG.cloudflareWebAnalytics}{' '}Cloudflare
+      Web Analytics sets no cookies or local storage.{/if}
+  </p>
   <div class="table-wrap">
     <table>
       <thead>
