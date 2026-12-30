@@ -571,6 +571,63 @@ func (s *Service) UpdateUserProfile(ctx context.Context, userID, name, paymentMe
 	return s.GetUserByID(ctx, userID)
 }
 
+// UpdateUserProfileForSession updates a user's profile atomically only while the
+// authorizing browser session still exists and has not expired (closing the mid-request
+// TOCTOU window if the session is revoked by logout or first-time OAuth linking).
+func (s *Service) UpdateUserProfileForSession(ctx context.Context, userID, sessionTokenHash, name, paymentMethod, paymentHandle string) (*domain.User, error) {
+	userID = strings.TrimSpace(userID)
+	sessionTokenHash = strings.TrimSpace(sessionTokenHash)
+	if userID == "" {
+		return nil, ErrUserNotFound
+	}
+	if sessionTokenHash == "" {
+		return nil, ErrSessionNotFound
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, ErrInvalidName
+	}
+
+	paymentMethod = strings.ToLower(strings.TrimSpace(paymentMethod))
+	if !domain.IsValidPaymentMethod(paymentMethod, true) {
+		return nil, ErrInvalidPaymentMethod
+	}
+	paymentHandle = strings.TrimSpace(paymentHandle)
+
+	now := formatTime(time.Now().UTC())
+	res, err := s.store.DB().ExecContext(
+		ctx,
+		`UPDATE users
+		 SET name = ?, payment_method = ?, payment_handle = ?
+		 WHERE id = ?
+		   AND EXISTS (
+		     SELECT 1 FROM sessions
+		     WHERE token_hash = ? AND user_id = ? AND expires_at > ?
+		   )`,
+		name,
+		paymentMethod,
+		paymentHandle,
+		userID,
+		sessionTokenHash,
+		userID,
+		now,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("update user profile for session: %w", err)
+	}
+
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("check updated user rows: %w", err)
+	}
+	if affected == 0 {
+		return nil, ErrSessionNotFound
+	}
+
+	return s.GetUserByID(ctx, userID)
+}
+
 // CreateSession creates a new persisted session for userID and returns the plaintext
 // session token, CSRF token, and expiration timestamp.
 func (s *Service) CreateSession(ctx context.Context, userID string, ttl time.Duration) (sessionToken, csrfToken string, expiresAt time.Time, err error) {
@@ -603,6 +660,60 @@ func (s *Service) CreateSession(ctx context.Context, userID string, ttl time.Dur
 	)
 	if err != nil {
 		return "", "", time.Time{}, fmt.Errorf("insert session: %w", err)
+	}
+
+	return sessionToken, csrfToken, expiresAt, nil
+}
+
+// CreateSessionForPasswordHash creates a persisted session only if userID still has
+// the exact non-empty password_hash verified during AuthenticateUser, closing the race
+// window where first-time Google OAuth linking clears password_hash mid-login.
+func (s *Service) CreateSessionForPasswordHash(ctx context.Context, userID, expectedPasswordHash string, ttl time.Duration) (sessionToken, csrfToken string, expiresAt time.Time, err error) {
+	if strings.TrimSpace(expectedPasswordHash) == "" {
+		return "", "", time.Time{}, ErrInvalidCredentials
+	}
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+
+	sessionToken, _, tokenHash, err := GenerateToken("ses")
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+
+	csrfToken, _, _, err = GenerateToken("csrf")
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	expiresAt = now.Add(ttl)
+
+	res, err := s.store.DB().ExecContext(
+		ctx,
+		`INSERT INTO sessions (token_hash, user_id, csrf_token, expires_at, created_at)
+		 SELECT ?, ?, ?, ?, ?
+		 WHERE EXISTS (
+		   SELECT 1 FROM users
+		   WHERE id = ? AND password_hash = ? AND password_hash <> ''
+		 )`,
+		tokenHash,
+		userID,
+		csrfToken,
+		formatTime(expiresAt),
+		formatTime(now),
+		userID,
+		expectedPasswordHash,
+	)
+	if err != nil {
+		return "", "", time.Time{}, fmt.Errorf("insert conditional session: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return "", "", time.Time{}, fmt.Errorf("check conditional session rows: %w", err)
+	}
+	if affected == 0 {
+		return "", "", time.Time{}, ErrInvalidCredentials
 	}
 
 	return sessionToken, csrfToken, expiresAt, nil
@@ -728,6 +839,76 @@ func (s *Service) CreateAPIToken(ctx context.Context, userID, name string, scope
 	)
 	if err != nil {
 		return "", nil, fmt.Errorf("insert api token: %w", err)
+	}
+
+	return plaintext, tok, nil
+}
+
+// CreateAPITokenForSession creates a scoped personal access token atomically only
+// while the authorizing browser session is still active and unexpired.
+func (s *Service) CreateAPITokenForSession(ctx context.Context, userID, sessionTokenHash, name string, scopes []string) (plaintext string, token *domain.APIToken, err error) {
+	sessionTokenHash = strings.TrimSpace(sessionTokenHash)
+	if sessionTokenHash == "" {
+		return "", nil, ErrSessionNotFound
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", nil, ErrInvalidName
+	}
+
+	cleanScopes, err := ValidateScopes(scopes)
+	if err != nil {
+		return "", nil, err
+	}
+
+	scopesJSON, err := json.Marshal(cleanScopes)
+	if err != nil {
+		return "", nil, fmt.Errorf("marshal scopes: %w", err)
+	}
+
+	plaintext, prefixShort, tokenHash, err := GenerateToken("swf")
+	if err != nil {
+		return "", nil, err
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	tok := &domain.APIToken{
+		ID:          store.NewID("tok"),
+		UserID:      userID,
+		Name:        name,
+		TokenPrefix: prefixShort,
+		Scopes:      cleanScopes,
+		CreatedAt:   now,
+	}
+
+	res, err := s.store.DB().ExecContext(
+		ctx,
+		`INSERT INTO api_tokens (id, user_id, name, token_prefix, token_hash, scopes, created_at)
+		 SELECT ?, ?, ?, ?, ?, ?, ?
+		 WHERE EXISTS (
+		   SELECT 1 FROM sessions
+		   WHERE token_hash = ? AND user_id = ? AND expires_at > ?
+		 )`,
+		tok.ID,
+		tok.UserID,
+		tok.Name,
+		tok.TokenPrefix,
+		tokenHash,
+		string(scopesJSON),
+		formatTime(tok.CreatedAt),
+		sessionTokenHash,
+		userID,
+		formatTime(now),
+	)
+	if err != nil {
+		return "", nil, fmt.Errorf("insert api token for session: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return "", nil, fmt.Errorf("check inserted api token rows: %w", err)
+	}
+	if affected == 0 {
+		return "", nil, ErrSessionNotFound
 	}
 
 	return plaintext, tok, nil

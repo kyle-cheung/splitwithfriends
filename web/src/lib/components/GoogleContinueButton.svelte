@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { getGoogleAuthStartUrl } from '../api/client';
 
   interface Props {
@@ -20,6 +21,16 @@
   }: Props = $props();
 
   let redirecting = $state(false);
+
+  onMount(() => {
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) {
+        redirecting = false;
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  });
 
   function resolveNextPath(): string {
     if (nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//')) {

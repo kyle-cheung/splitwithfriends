@@ -210,8 +210,20 @@ func TestGoogleOIDCClient_VerifyAndExchange(t *testing.T) {
 			wantErr: ErrInvalidIDToken,
 		},
 		{
+			name:    "missing iat",
+			token:   signTestJWT(t, otherKey, map[string]any{"alg": "RS256", "kid": "key-2"}, map[string]any{"iss": "https://accounts.google.com", "sub": "s", "aud": "client-id-123", "nonce": expectedNonce, "exp": now.Add(time.Hour).Unix(), "email": "a@b.com", "email_verified": true}),
+			nonce:   expectedNonce,
+			wantErr: ErrInvalidIDToken,
+		},
+		{
+			name:    "wrong azp with matching single aud",
+			token:   signTestJWT(t, otherKey, map[string]any{"alg": "RS256", "kid": "key-2"}, map[string]any{"iss": "https://accounts.google.com", "sub": "s", "aud": "client-id-123", "azp": "other-client", "nonce": expectedNonce, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "email": "a@b.com", "email_verified": true}),
+			nonce:   expectedNonce,
+			wantErr: ErrInvalidIDToken,
+		},
+		{
 			name:    "unverified email",
-			token:   signTestJWT(t, otherKey, map[string]any{"alg": "RS256", "kid": "key-2"}, map[string]any{"iss": "https://accounts.google.com", "sub": "s", "aud": "client-id-123", "nonce": expectedNonce, "exp": now.Add(time.Hour).Unix(), "email": "a@b.com", "email_verified": false}),
+			token:   signTestJWT(t, otherKey, map[string]any{"alg": "RS256", "kid": "key-2"}, map[string]any{"iss": "https://accounts.google.com", "sub": "s", "aud": "client-id-123", "nonce": expectedNonce, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "email": "a@b.com", "email_verified": false}),
 			nonce:   expectedNonce,
 			wantErr: ErrEmailNotVerified,
 		},

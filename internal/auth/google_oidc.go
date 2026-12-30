@@ -262,7 +262,10 @@ func (c *GoogleOIDCClient) VerifyIDToken(ctx context.Context, rawJWT, expectedNo
 	if claims.ExpiresAt <= 0 || now.After(time.Unix(claims.ExpiresAt, 0).UTC().Add(googleClockSkewLeeway)) {
 		return nil, fmt.Errorf("%w: token expired", ErrInvalidIDToken)
 	}
-	if claims.IssuedAt > 0 && time.Unix(claims.IssuedAt, 0).UTC().After(now.Add(5*time.Minute)) {
+	if claims.IssuedAt <= 0 {
+		return nil, fmt.Errorf("%w: missing iat", ErrInvalidIDToken)
+	}
+	if time.Unix(claims.IssuedAt, 0).UTC().After(now.Add(5 * time.Minute)) {
 		return nil, fmt.Errorf("%w: token issued in the future", ErrInvalidIDToken)
 	}
 
@@ -302,7 +305,13 @@ func verifyAudience(raw json.RawMessage, azp, expectedClientID string) bool {
 	}
 	var single string
 	if err := json.Unmarshal(raw, &single); err == nil {
-		return subtle.ConstantTimeCompare([]byte(single), []byte(expectedClientID)) == 1
+		if subtle.ConstantTimeCompare([]byte(single), []byte(expectedClientID)) != 1 {
+			return false
+		}
+		if azp != "" && subtle.ConstantTimeCompare([]byte(azp), []byte(expectedClientID)) != 1 {
+			return false
+		}
+		return true
 	}
 	var multi []string
 	if err := json.Unmarshal(raw, &multi); err == nil && len(multi) > 0 {

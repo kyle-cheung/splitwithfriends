@@ -33,7 +33,7 @@ export const LEGAL_CONFIG: LegalConfig = {
   logRetention: 'up to 30 days (Railway plan default)',
   backupRetention: 'up to 7 days',
   activeAIProvider: 'both',
-  cloudflareProxied: false,
+  cloudflareProxied: true,
 };
 
 const PLACEHOLDER_RE = /\[[A-Z_]{4,}\]/;

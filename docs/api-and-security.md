@@ -181,7 +181,7 @@ BEGIN;
 DELETE FROM sessions         WHERE user_id = :uid;
 DELETE FROM api_tokens       WHERE user_id = :uid;
 DELETE FROM user_identities  WHERE user_id = :uid;
-DELETE FROM idempotency_keys;
+DELETE FROM idempotency_keys WHERE user_id = :uid;
 DELETE FROM expense_receipts WHERE uploaded_by = :uid;
 UPDATE group_members SET display_name = 'Deleted member' WHERE user_id = :uid;
 UPDATE users

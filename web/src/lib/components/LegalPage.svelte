@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
   import PrivacyContent from './PrivacyContent.svelte';
   import TermsContent from './TermsContent.svelte';
@@ -84,10 +85,7 @@
   <header class="legal-header">
     <div class="legal-header-inner">
       <a class="legal-brand" href="/" onclick={handleHomeClick}>
-        <span class="legal-brand-mark" aria-hidden="true">
-          <Icon name="scale" size={14} strokeWidth={2.1} />
-        </span>
-        <span class="legal-brand-name">{LEGAL_CONFIG.productName}</span>
+        <BrandMark size="sm" />
       </a>
 
       <nav class="legal-nav" aria-label="Legal documents">
@@ -168,27 +166,8 @@
   .legal-brand {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
     color: var(--ink-primary);
     text-decoration: none;
-  }
-
-  .legal-brand-mark {
-    width: 24px;
-    height: 24px;
-    border-radius: var(--radius-sm);
-    background: var(--action-primary);
-    color: var(--ink-inverse);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .legal-brand-name {
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: -0.015em;
   }
 
   .legal-nav {

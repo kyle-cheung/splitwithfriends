@@ -124,8 +124,12 @@ func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionToken, csrfToken, expiresAt, err := h.authSvc.CreateSession(r.Context(), user.ID, h.sessionTTL)
+	sessionToken, csrfToken, expiresAt, err := h.authSvc.CreateSessionForPasswordHash(r.Context(), user.ID, user.PasswordHash, h.sessionTTL)
 	if err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password", nil)
+			return
+		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create session", nil)
 		return
 	}
@@ -161,8 +165,12 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionToken, csrfToken, expiresAt, err := h.authSvc.CreateSession(r.Context(), user.ID, h.sessionTTL)
+	sessionToken, csrfToken, expiresAt, err := h.authSvc.CreateSessionForPasswordHash(r.Context(), user.ID, user.PasswordHash, h.sessionTTL)
 	if err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password", nil)
+			return
+		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create session", nil)
 		return
 	}
@@ -232,7 +240,15 @@ func (h *AuthHandlers) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		paymentHandle = *req.PaymentHandle
 	}
 
-	updated, err := h.authSvc.UpdateUserProfile(r.Context(), p.User.ID, name, paymentMethod, paymentHandle)
+	var (
+		updated *domain.User
+		err     error
+	)
+	if p.SessionTokenHash != "" {
+		updated, err = h.authSvc.UpdateUserProfileForSession(r.Context(), p.User.ID, p.SessionTokenHash, name, paymentMethod, paymentHandle)
+	} else {
+		updated, err = h.authSvc.UpdateUserProfile(r.Context(), p.User.ID, name, paymentMethod, paymentHandle)
+	}
 	if err != nil {
 		writeAuthServiceError(w, err)
 		return
@@ -262,7 +278,16 @@ func (h *AuthHandlers) CreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	plaintext, tok, err := h.authSvc.CreateAPIToken(r.Context(), p.User.ID, req.Name, req.Scopes)
+	var (
+		plaintext string
+		tok       *domain.APIToken
+		err       error
+	)
+	if p.SessionTokenHash != "" {
+		plaintext, tok, err = h.authSvc.CreateAPITokenForSession(r.Context(), p.User.ID, p.SessionTokenHash, req.Name, req.Scopes)
+	} else {
+		plaintext, tok, err = h.authSvc.CreateAPIToken(r.Context(), p.User.ID, req.Name, req.Scopes)
+	}
 	if err != nil {
 		writeAuthServiceError(w, err)
 		return
@@ -357,6 +382,8 @@ func writeAuthServiceError(w http.ResponseWriter, err error) {
 			"field":          "scopes",
 			"allowed_scopes": auth.AllScopes,
 		})
+	case errors.Is(err, auth.ErrSessionNotFound), errors.Is(err, auth.ErrSessionExpired):
+		WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required", nil)
 	case errors.Is(err, auth.ErrUserNotFound):
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "User not found", nil)
 	default:

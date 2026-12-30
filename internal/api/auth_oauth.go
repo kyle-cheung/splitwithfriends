@@ -103,14 +103,13 @@ func (h *AuthHandlers) GoogleStart(w http.ResponseWriter, r *http.Request) {
 // GoogleCallback handles GET /api/v1/auth/google/callback.
 func (h *AuthHandlers) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	h.clearOAuthStateCookie(w, r)
 
 	if h.googleClient == nil {
 		WriteError(w, http.StatusServiceUnavailable, "OAUTH_NOT_CONFIGURED", "Google sign-in is not configured on this server", nil)
 		return
 	}
 
-	// Read and verify the signed state cookie first so even error redirects preserve safeNext.
+	// Read and verify the signed state cookie first without clearing a potentially newer sign-in attempt.
 	safeNext := "/"
 	cookie, err := r.Cookie(OAuthStateCookieName)
 	var savedState *oauthStatePayload
@@ -121,8 +120,15 @@ func (h *AuthHandlers) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	queryState := strings.TrimSpace(r.URL.Query().Get("state"))
+	stateMatches := savedState != nil && queryState != "" &&
+		subtle.ConstantTimeCompare([]byte(queryState), []byte(savedState.State)) == 1
+
 	// Handle user cancellation or provider error cleanly.
 	if oauthErr := strings.TrimSpace(r.URL.Query().Get("error")); oauthErr != "" {
+		if stateMatches {
+			h.clearOAuthStateCookie(w, r)
+		}
 		errCode := "google_failed"
 		if strings.EqualFold(oauthErr, "access_denied") {
 			errCode = "google_cancelled"
@@ -137,12 +143,14 @@ func (h *AuthHandlers) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	queryState := strings.TrimSpace(r.URL.Query().Get("state"))
-	if queryState == "" || subtle.ConstantTimeCompare([]byte(queryState), []byte(savedState.State)) != 1 {
+	if !stateMatches {
 		slog.Default().Warn("google oauth callback rejected: state mismatch")
 		http.Redirect(w, r, appendQueryParam(safeNext, "auth_error", "google_state_expired"), http.StatusFound)
 		return
 	}
+
+	// State matched this exact attempt — consume the one-time state cookie now.
+	h.clearOAuthStateCookie(w, r)
 
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
@@ -290,16 +298,26 @@ func sanitizeNextPath(raw string) string {
 	if parsed.Scheme != "" || parsed.Host != "" || parsed.User != nil {
 		return "/"
 	}
+	// Validate decoded path as well so percent-encoded backslashes (%5c), double slashes, or control chars cannot escape origin.
 	if !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
 		return "/"
+	}
+	for i := 0; i < len(parsed.Path); i++ {
+		c := parsed.Path[i]
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return "/"
+		}
 	}
 	lowerPath := strings.ToLower(parsed.Path)
 	if lowerPath == "/api" || strings.HasPrefix(lowerPath, "/api/") {
 		return "/"
 	}
 
-	// Rebuild cleanly without fragment or scheme/host components.
-	out := parsed.Path
+	// Rebuild cleanly using EscapedPath without fragment or scheme/host components.
+	out := parsed.EscapedPath()
+	if !strings.HasPrefix(out, "/") || strings.HasPrefix(out, "//") {
+		return "/"
+	}
 	if parsed.RawQuery != "" {
 		out += "?" + parsed.RawQuery
 	}

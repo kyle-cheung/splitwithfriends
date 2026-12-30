@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math/big"
 	"mime/multipart"
@@ -453,5 +454,78 @@ func TestSecurityHardening_ClientIPModesAndPasswordToggleAndGlobalScanCap(t *tes
 	}
 	if errEnv := decodeErrorEnvelope(t, r3); errEnv.Error.Code != "RATE_LIMITED" {
 		t.Fatalf("expected RATE_LIMITED on global cap, got %+v", errEnv)
+	}
+}
+
+func TestSecurityHardening_SanitizeNextPathAndSessionRevocationRace(t *testing.T) {
+	// 1. sanitizeNextPath blocks percent-encoded backslashes, double slashes, and /api routes.
+	badPaths := []string{
+		"//evil.com",
+		"/\\evil.com",
+		"/%5cevil.com",
+		"/%5C/evil.com",
+		"/%2f/evil.com",
+		"https://evil.com/join/abc",
+		"/api/v1/auth/me",
+		"/join/abc%0aSet-Cookie:x=1",
+	}
+	for _, raw := range badPaths {
+		if got := sanitizeNextPath(raw); got != "/" {
+			t.Fatalf("sanitizeNextPath(%q) = %q, want \"/\"", raw, got)
+		}
+	}
+	if got := sanitizeNextPath("/join/tok_123?tab=1"); got != "/join/tok_123?tab=1" {
+		t.Fatalf("sanitizeNextPath valid join path = %q", got)
+	}
+
+	// 2. First-time Google link invalidates in-flight session writes & password login session issuance.
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	authSvc := auth.NewService(st)
+	ctx := context.Background()
+
+	victim, err := authSvc.CreateUser(ctx, "Victim", "victim@example.com", "attacker-pw-123", "venmo", "@attacker")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	// Attacker obtains a session before victim links Google.
+	attackerSess, _, _, err := authSvc.CreateSession(ctx, victim.ID, time.Hour)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	attackerSessHash := auth.HashToken(attackerSess)
+
+	// Attacker also authenticates with password right before victim links Google.
+	authedBeforeLink, err := authSvc.AuthenticateUser(ctx, "victim@example.com", "attacker-pw-123")
+	if err != nil {
+		t.Fatalf("authenticate before link: %v", err)
+	}
+
+	// Victim completes first Google link -> wipes password_hash, sessions, tokens, payout.
+	res, err := authSvc.FindOrCreateOAuthUser(ctx, "google", "google-sub-victim", "victim@example.com", "Victim")
+	if err != nil {
+		t.Fatalf("first google link: %v", err)
+	}
+	if !res.LinkedFromPassword {
+		t.Fatalf("expected LinkedFromPassword=true")
+	}
+
+	// In-flight profile/payout write with revoked session hash MUST fail with ErrSessionNotFound.
+	if _, err := authSvc.UpdateUserProfileForSession(ctx, victim.ID, attackerSessHash, "Victim", "venmo", "@attacker-again"); !errors.Is(err, auth.ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound on revoked session profile update, got %v", err)
+	}
+
+	// In-flight API token creation with revoked session hash MUST fail with ErrSessionNotFound.
+	if _, _, err := authSvc.CreateAPITokenForSession(ctx, victim.ID, attackerSessHash, "backdoor", []string{auth.ScopeReadGroups}); !errors.Is(err, auth.ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound on revoked session token creation, got %v", err)
+	}
+
+	// In-flight password login session issuance MUST fail once password_hash was cleared.
+	if _, _, _, err := authSvc.CreateSessionForPasswordHash(ctx, authedBeforeLink.ID, authedBeforeLink.PasswordHash, time.Hour); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials on stale password login session issuance, got %v", err)
 	}
 }
