@@ -1,7 +1,9 @@
 <script lang="ts">
   import AuthView from './AuthView.svelte';
+  import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
   import { api, APIError } from '../api/client';
+  import { resolveGroupEmoji } from '../groupEmoji';
   import { appState, extractErrorMessage, getInitials } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type { InvitePreviewResponse } from '../types';
@@ -173,10 +175,7 @@
   <div class="join-container">
     <!-- Subtle brand bar -->
     <div class="join-brand">
-      <span class="brand-mark" aria-hidden="true">
-        <Icon name="scale" size={13} strokeWidth={2.1} />
-      </span>
-      <span class="brand-name">Receipt Club</span>
+      <BrandMark size="md" />
     </div>
 
     {#if loading}
@@ -202,7 +201,16 @@
       <!-- Group Preview Header Card -->
       <section class="join-card preview-card" aria-label="Group invitation">
         <div class="invite-eyebrow">You're invited to join</div>
-        <h1 class="preview-group-name">{preview.group_name}</h1>
+        <h1 class="preview-group-name">
+          <span class="preview-group-emoji" aria-hidden="true">
+            {resolveGroupEmoji({
+              id: preview.group_id,
+              name: preview.group_name,
+              emoji: preview.emoji,
+            })}
+          </span>
+          <span>{preview.group_name}</span>
+        </h1>
         <div class="preview-meta">
           <span class="meta-pill">
             <Icon name="users" size={12} />
@@ -411,26 +419,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
     margin-bottom: 4px;
-  }
-
-  .brand-mark {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-sm);
-    background: var(--action-primary);
-    color: var(--ink-inverse);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .brand-name {
-    font-size: 13.5px;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    color: var(--ink-primary);
   }
 
   .join-card {
@@ -457,11 +446,21 @@
   }
 
   .preview-group-name {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
     font-size: 20px;
     font-weight: 600;
     letter-spacing: -0.025em;
     color: var(--ink-primary);
     line-height: 1.25;
+  }
+
+  .preview-group-emoji {
+    font-size: 21px;
+    line-height: 1;
+    flex-shrink: 0;
   }
 
   .preview-meta {

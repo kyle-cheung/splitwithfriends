@@ -11,8 +11,9 @@
     parseToMinor,
   } from '../currency';
   import { compressReceiptImage } from '../imageCompress';
+  import { resolveGroupEmoji } from '../groupEmoji';
   import { MAX_ITEM_QUANTITY, MAX_ITEMS_PER_EXPENSE } from '../itemized';
-  import { extractErrorMessage, getGroupColor } from '../stores/app.svelte';
+  import { extractErrorMessage } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
     CreateItemizedExpenseInput,
@@ -542,7 +543,7 @@
       value: g.id,
       label: g.name,
       badge: g.default_currency,
-      dotColor: getGroupColor(g.id),
+      emoji: resolveGroupEmoji(g),
     })),
   ]);
 

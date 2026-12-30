@@ -49,17 +49,15 @@ func setupAuditFixture(t *testing.T) *auditFixture {
 		}
 	}
 
-	grp, members, err := st.CreateGroup(
-		ctx,
-		aliceID,
-		"Alice",
-		"Audit Trip",
-		"USD",
-		[]string{"USD", "CAD"},
-		domain.SplitTypeEqual,
-		true,
-		nil,
-	)
+	grp, members, err := st.CreateGroup(ctx, CreateGroupInput{
+		UserID:              aliceID,
+		UserName:            "Alice",
+		Name:                "Audit Trip",
+		DefaultCurrency:     "USD",
+		AvailableCurrencies: []string{"USD", "CAD"},
+		DefaultSplitType:    domain.SplitTypeEqual,
+		SimplifyDebts:       true,
+	})
 	if err != nil {
 		t.Fatalf("create group: %v", err)
 	}

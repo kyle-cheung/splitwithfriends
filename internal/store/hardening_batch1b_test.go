@@ -671,7 +671,15 @@ func TestF27_GuestCannotBePromotedToOwnerAndNotCountedAsGroupOwner(t *testing.T)
 	}
 
 	// Create a second group with zero expenses so RemoveMember hits owner-count check rather than activity check.
-	grp2, members2, err := env.s.CreateGroup(ctx, env.aliceUserID, "Kyle", "Solo Group", "USD", []string{"USD"}, domain.SplitTypeEqual, true, nil)
+	grp2, members2, err := env.s.CreateGroup(ctx, CreateGroupInput{
+		UserID:              env.aliceUserID,
+		UserName:            "Kyle",
+		Name:                "Solo Group",
+		DefaultCurrency:     "USD",
+		AvailableCurrencies: []string{"USD"},
+		DefaultSplitType:    domain.SplitTypeEqual,
+		SimplifyDebts:       true,
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}

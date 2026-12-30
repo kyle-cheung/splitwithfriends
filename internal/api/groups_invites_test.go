@@ -1233,3 +1233,240 @@ func loadSplitsForTest(t *testing.T, st *store.Store, expenseID string) []domain
 	}
 	return out
 }
+
+func TestGroupEmojiAPIAndInvitePreview(t *testing.T) {
+	env := newGroupTestEnv(t, config.Config{BaseURL: "https://split.example.com"})
+	alice := env.registerUser(t, "Alice", "alice-emoji@example.com", "", "")
+
+	// 1. Create group without emoji -> returns "".
+	recEmpty := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
+		"name":             "Auto Inferred Group",
+		"default_currency": "USD",
+	}, alice.headers(), alice.cookie)
+	if recEmpty.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for empty emoji group, got %d: %s", recEmpty.Code, recEmpty.Body.String())
+	}
+	var emptyCreated groupDTO
+	if err := json.Unmarshal(recEmpty.Body.Bytes(), &emptyCreated); err != nil {
+		t.Fatalf("unmarshal empty emoji group: %v", err)
+	}
+	if emptyCreated.Emoji != "" {
+		t.Fatalf("expected empty emoji, got %q", emptyCreated.Emoji)
+	}
+
+	// 2. Create groups with explicit single, flag, variation-selector, and ZWJ emojis.
+	for _, tc := range []struct {
+		name  string
+		emoji string
+		want  string
+	}{
+		{name: "Tokyo", emoji: "  🗼  ", want: "🗼"},
+		{name: "Japan Flag", emoji: "🇯🇵", want: "🇯🇵"},
+		{name: "Island", emoji: "🏝️", want: "🏝️"},
+		{name: "Family", emoji: "👨‍👩‍👧‍👦", want: "👨‍👩‍👧‍👦"},
+	} {
+		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
+			"name":             tc.name,
+			"emoji":            tc.emoji,
+			"default_currency": "USD",
+		}, alice.headers(), alice.cookie)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s (%q) failed: %d %s", tc.name, tc.emoji, rec.Code, rec.Body.String())
+		}
+		var created groupDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+			t.Fatalf("unmarshal created %s: %v", tc.name, err)
+		}
+		if created.Emoji != tc.want {
+			t.Fatalf("created %s emoji = %q, want %q", tc.name, created.Emoji, tc.want)
+		}
+	}
+
+	// 3. Create group with 🗼 and verify GET /groups, GET /groups/{id}, GET /join/{token}.
+	recTokyo := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
+		"name":             "Tokyo 2026",
+		"emoji":            "🗼",
+		"default_currency": "JPY",
+	}, alice.headers(), alice.cookie)
+	if recTokyo.Code != http.StatusCreated {
+		t.Fatalf("create Tokyo 2026 failed: %d %s", recTokyo.Code, recTokyo.Body.String())
+	}
+	var tokyo groupDTO
+	if err := json.Unmarshal(recTokyo.Body.Bytes(), &tokyo); err != nil {
+		t.Fatalf("unmarshal Tokyo 2026: %v", err)
+	}
+
+	// GET /api/v1/groups/{id}
+	recGet := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+tokyo.ID, nil, nil, alice.cookie)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET group failed: %d %s", recGet.Code, recGet.Body.String())
+	}
+	var gotGroup groupDTO
+	if err := json.Unmarshal(recGet.Body.Bytes(), &gotGroup); err != nil {
+		t.Fatalf("unmarshal GET group: %v", err)
+	}
+	if gotGroup.Emoji != "🗼" {
+		t.Fatalf("GET /groups/{id} emoji = %q, want 🗼", gotGroup.Emoji)
+	}
+
+	// GET /api/v1/groups
+	recList := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups", nil, nil, alice.cookie)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /groups failed: %d %s", recList.Code, recList.Body.String())
+	}
+	var listResp struct {
+		Groups []groupDTO `json:"groups"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal GET /groups: %v", err)
+	}
+	foundTokyo := false
+	for _, g := range listResp.Groups {
+		if g.ID == tokyo.ID {
+			foundTokyo = true
+			if g.Emoji != "🗼" {
+				t.Fatalf("GET /groups item emoji = %q, want 🗼", g.Emoji)
+			}
+		}
+	}
+	if !foundTokyo {
+		t.Fatalf("expected Tokyo group %s in GET /groups", tokyo.ID)
+	}
+
+	// GET /api/v1/groups/{id}/invites -> GET /api/v1/join/{token} (public preview)
+	recInv := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+tokyo.ID+"/invites", nil, nil, alice.cookie)
+	if recInv.Code != http.StatusOK {
+		t.Fatalf("GET invite failed: %d %s", recInv.Code, recInv.Body.String())
+	}
+	var invResp inviteResponse
+	if err := json.Unmarshal(recInv.Body.Bytes(), &invResp); err != nil {
+		t.Fatalf("unmarshal invite: %v", err)
+	}
+
+	recPreview := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/join/"+invResp.InviteToken, nil, nil)
+	if recPreview.Code != http.StatusOK {
+		t.Fatalf("GET /join/{token} failed: %d %s", recPreview.Code, recPreview.Body.String())
+	}
+	var preview invitePreviewResponse
+	if err := json.Unmarshal(recPreview.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("unmarshal invite preview: %v", err)
+	}
+	if preview.Emoji != "🗼" {
+		t.Fatalf("GET /join/{token} emoji = %q, want 🗼", preview.Emoji)
+	}
+
+	// 4. PATCH /api/v1/groups/{id} updates emoji, preserves emoji on name-only patch, and clears to "".
+	recPatch := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
+		"emoji": "🇯🇵",
+	}, alice.headers(), alice.cookie)
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH emoji failed: %d %s", recPatch.Code, recPatch.Body.String())
+	}
+	var patched groupDTO
+	if err := json.Unmarshal(recPatch.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("unmarshal PATCH emoji: %v", err)
+	}
+	if patched.Emoji != "🇯🇵" {
+		t.Fatalf("PATCH emoji = %q, want 🇯🇵", patched.Emoji)
+	}
+
+	// Name-only patch preserves emoji.
+	recNameOnly := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
+		"name": "Japan 2026",
+	}, alice.headers(), alice.cookie)
+	if recNameOnly.Code != http.StatusOK {
+		t.Fatalf("PATCH name only failed: %d %s", recNameOnly.Code, recNameOnly.Body.String())
+	}
+	var namePatched groupDTO
+	if err := json.Unmarshal(recNameOnly.Body.Bytes(), &namePatched); err != nil {
+		t.Fatalf("unmarshal PATCH name only: %v", err)
+	}
+	if namePatched.Emoji != "🇯🇵" {
+		t.Fatalf("PATCH name only unexpectedly modified emoji: got %q, want 🇯🇵", namePatched.Emoji)
+	}
+
+	// Clear emoji back to "".
+	recClear := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
+		"emoji": "",
+	}, alice.headers(), alice.cookie)
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("PATCH clear emoji failed: %d %s", recClear.Code, recClear.Body.String())
+	}
+	var cleared groupDTO
+	if err := json.Unmarshal(recClear.Body.Bytes(), &cleared); err != nil {
+		t.Fatalf("unmarshal PATCH clear emoji: %v", err)
+	}
+	if cleared.Emoji != "" {
+		t.Fatalf("PATCH clear emoji = %q, want empty string", cleared.Emoji)
+	}
+
+	// Invite preview reflects cleared emoji.
+	recPreview2 := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/join/"+invResp.InviteToken, nil, nil)
+	if recPreview2.Code != http.StatusOK {
+		t.Fatalf("GET /join/{token} after clear failed: %d %s", recPreview2.Code, recPreview2.Body.String())
+	}
+	var preview2 invitePreviewResponse
+	if err := json.Unmarshal(recPreview2.Body.Bytes(), &preview2); err != nil {
+		t.Fatalf("unmarshal invite preview 2: %v", err)
+	}
+	if preview2.Emoji != "" {
+		t.Fatalf("GET /join/{token} after clear emoji = %q, want empty string", preview2.Emoji)
+	}
+
+	// 5. Reject invalid emojis (too long / control chars) with 400 on POST and PATCH.
+	for _, bad := range []string{
+		"this is way too long to be an emoji",
+		"123456789",
+		"🗼\n",
+		"\t🗼",
+		"🗼\x00",
+		"🗼\x7f",
+	} {
+		recBadPost := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
+			"name":  "Bad Emoji",
+			"emoji": bad,
+		}, alice.headers(), alice.cookie)
+		if recBadPost.Code != http.StatusBadRequest {
+			t.Fatalf("POST invalid emoji %q: expected 400, got %d: %s", bad, recBadPost.Code, recBadPost.Body.String())
+		}
+		var errEnv ErrorEnvelope
+		if err := json.Unmarshal(recBadPost.Body.Bytes(), &errEnv); err != nil {
+			t.Fatalf("unmarshal POST error envelope: %v", err)
+		}
+		if errEnv.Error.Code != "VALIDATION_ERROR" {
+			t.Fatalf("POST invalid emoji %q: code = %q, want VALIDATION_ERROR", bad, errEnv.Error.Code)
+		}
+
+		recBadPatch := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
+			"emoji": bad,
+		}, alice.headers(), alice.cookie)
+		if recBadPatch.Code != http.StatusBadRequest {
+			t.Fatalf("PATCH invalid emoji %q: expected 400, got %d: %s", bad, recBadPatch.Code, recBadPatch.Body.String())
+		}
+		var patchErrEnv ErrorEnvelope
+		if err := json.Unmarshal(recBadPatch.Body.Bytes(), &patchErrEnv); err != nil {
+			t.Fatalf("unmarshal PATCH error envelope: %v", err)
+		}
+		if patchErrEnv.Error.Code != "VALIDATION_ERROR" {
+			t.Fatalf("PATCH invalid emoji %q: code = %q, want VALIDATION_ERROR", bad, patchErrEnv.Error.Code)
+		}
+	}
+
+	// 6. Verify OpenAPI schema documents emoji on Group, CreateGroupRequest, UpdateGroupRequest, and InvitePreview.
+	spec := buildOpenAPISpec()
+	components := spec["components"].(map[string]any)
+	schemas := components["schemas"].(map[string]any)
+	for _, schemaName := range []string{"Group", "CreateGroupRequest", "UpdateGroupRequest", "InvitePreview"} {
+		schemaObj, ok := schemas[schemaName].(map[string]any)
+		if !ok {
+			t.Fatalf("expected OpenAPI schema %q to exist", schemaName)
+		}
+		props, ok := schemaObj["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected OpenAPI schema %q to have properties", schemaName)
+		}
+		if _, ok := props["emoji"]; !ok {
+			t.Fatalf("expected OpenAPI schema %q to document emoji property", schemaName)
+		}
+	}
+}

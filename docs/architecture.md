@@ -19,6 +19,7 @@ internal/
       002_fx_rates.sql             # Historical daily FX rate cache table + pair/date index
       003_itemized_expenses.sql    # Itemized columns/tables, durable share_token, discrete unit claims, receipts, access_scope, share grants + indexes
       004_expense_audit_events.sql # Per-expense immutable audit trail table + hash chain + indexes
+      005_group_emoji.sql          # Optional persisted group emoji column (`groups.emoji`)
     audit.go                       # Transactional audit event writer & paginated history query
   api/                      # HTTP router, middleware, rate limiter, idempotency, handlers, OpenAPI 3.1, SPA server
 web/
@@ -70,9 +71,9 @@ Managed in [`internal/store/db.go`](../internal/store/db.go):
 - **Embedded migrations:** `//go:embed migrations/*.sql` runs pending files alphabetically inside per-file transactions, tracked in `schema_migrations(version, applied_at)`. Before applying pending migrations, the runner executes `PRAGMA foreign_keys=OFF;` outside transactions so SQLite table rebuilds (e.g., rebuilding `expenses` in `003_itemized_expenses.sql`) succeed cleanly, then immediately re-enables `PRAGMA foreign_keys=ON;` and validates `PRAGMA foreign_key_check;` (aborting startup if any violation exists).
 - **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`, `itm_`, `rcp_`, `evt_`).
 
-## Relational Schema (17 Tables Across 4 Migrations)
+## Relational Schema (17 Tables Across 5 Migrations)
 
-Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), and [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql) (`schema_migrations` plus 16 application tables):
+Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql), and [`internal/store/migrations/005_group_emoji.sql`](../internal/store/migrations/005_group_emoji.sql) (`schema_migrations` plus 16 application tables):
 
 ```text
 users (1) ──< sessions
@@ -96,7 +97,7 @@ users (1) ──< sessions
 | `sessions` | Browser sessions keyed by SHA-256 `token_hash` (`user_id`, `csrf_token`, `expires_at`). |
 | `api_tokens` | Scoped personal access tokens (`id`, `user_id`, `name`, `token_prefix`, `token_hash` UNIQUE, `scopes` JSON array, `last_used_at`, `revoked_at`). |
 | `idempotency_keys` | Cached POST responses keyed by `(key, user_id)` storing `(method, path, response_code, response_body)`. |
-| `groups` | Spend groups (`id`, `name`, `default_currency`, `available_currencies` JSON array, `default_split_type`, `simplify_debts` 0/1, `invite_token` UNIQUE, `created_by`). |
+| `groups` | Spend groups (`id`, `name`, `emoji` optional persisted icon / `''` for auto-inferred, `default_currency`, `available_currencies` JSON array, `default_split_type`, `simplify_debts` 0/1, `invite_token` UNIQUE, `created_by`). |
 | `group_members` | **Indirection layer for placeholder seats & scoped guests.** Every expense payer, split participant, item claimant, and settlement party references `group_members.id` — **never `users.id` directly**. Unclaimed placeholders have `user_id = NULL` and `claimed_at = NULL`; claiming a seat sets `user_id` & `claimed_at` atomically without rewriting historical records. `access_scope` (`'group'` \| `'expense_only'`) isolates share-link guests from full group access. `UNIQUE(group_id, user_id)` prevents duplicate membership while allowing multiple NULL placeholder rows. |
 | `expenses` | Expense headers (`paid_currency`, `paid_amount_minor`, `settle_currency`, `settle_amount_minor`, optional `fx_rate_micros` & `fx_source`, `paid_by_member_id`, `split_type` in `equal`/`exact`/`percentage`/`itemized`, `split_scope`, itemized columns `subtotal_minor`, `tax_minor`, `tip_minor`, `fee_minor`, `discount_minor`, nullable UNIQUE `share_token` for 1-click expense sharing, `expense_date` `YYYY-MM-DD`, `deleted_at`). |
 | `expense_splits` | Per-member allocations (`share_minor`, optional `input_value_minor` for exact/bps, `settled_minor` constrained `0 <= settled_minor <= share_minor`, `settled_at`). Always live for all split types including `itemized` (compiled immediately on creation and reconciled in place on edits). |

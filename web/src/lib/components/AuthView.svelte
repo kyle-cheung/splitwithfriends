@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
   import {
@@ -131,10 +132,7 @@
     <div class="auth-card">
       {#if !embedded}
         <div class="auth-brand">
-          <span class="brand-mark" aria-hidden="true">
-            <Icon name="scale" size={14} strokeWidth={2.1} />
-          </span>
-          <span class="brand-name">Receipt Club</span>
+          <BrandMark size="md" />
         </div>
       {/if}
 
@@ -345,27 +343,7 @@
   .auth-brand {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-
-  .brand-mark {
-    width: 24px;
-    height: 24px;
-    border-radius: var(--radius-sm);
-    background: var(--action-primary);
-    color: var(--ink-inverse);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .brand-name {
-    font-size: 14.5px;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    color: var(--ink-primary);
+    margin-bottom: 10px;
   }
 
   .auth-subtitle {
