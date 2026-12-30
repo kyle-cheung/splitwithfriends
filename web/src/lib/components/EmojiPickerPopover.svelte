@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { GROUP_EMOJI_CATEGORIES, type GroupEmojiItem } from '../groupEmoji';
 
   interface Props {
@@ -22,6 +23,8 @@
     onClose,
     align = 'left',
   }: Props = $props();
+
+  useOverlay(() => ({ open, onClose: () => onClose(true) }));
 
   let searchQuery = $state('');
   let placedAbove = $state(false);

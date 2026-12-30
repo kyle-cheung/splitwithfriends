@@ -7,6 +7,7 @@
   import { flushSync, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
+  import Sheet from './Sheet.svelte';
   import type { ScanReceiptOpenOptions } from './ScanReceiptModal.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
   import {
@@ -31,6 +32,7 @@
   const desktopAmountErrorId = `qa-amt-err-${instanceId}`;
   const desktopFxErrorId = `qa-fx-err-${instanceId}`;
   const mobileAmountErrorId = `qa-m-amt-err-${instanceId}`;
+  const mobileFormId = `qa-m-form-${instanceId}`;
   const mobileFxErrorId = `qa-m-fx-err-${instanceId}`;
 
   interface Props {
@@ -46,6 +48,8 @@
     defaultDate?: string;
     onCreateExpense: (payload: CreateExpensePayload) => boolean | void | Promise<boolean | void>;
     onOpenScanReceipt?: (opts?: 'scan' | 'manual' | ScanReceiptOpenOptions) => void;
+    /** Focus moved into the mobile sheet, which renders outside this component's parent. */
+    onSheetFocus?: () => void;
   }
 
   let {
@@ -61,6 +65,7 @@
     defaultDate,
     onCreateExpense,
     onOpenScanReceipt,
+    onSheetFocus,
   }: Props = $props();
 
   let title = $state('');
@@ -825,38 +830,26 @@
 </form>
 
 <!-- Mobile Bottom-Sheet Composer -->
-{#if mobileSheetOpen}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="qa-sheet-backdrop {containedSheet ? 'qa-sheet-contained' : ''}"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) mobileSheetOpen = false;
+<Sheet
+  open={mobileSheetOpen}
+  onClose={() => (mobileSheetOpen = false)}
+  title="New expense"
+  busy={submitting}
+  contained={containedSheet}
+  autoFocus={false}
+  data-demo="qa-sheet"
+  onfocusin={onSheetFocus}
+>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <form
+    id={mobileFormId}
+    class="qa-sheet-form"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void handleSubmit();
     }}
+    onkeydown={handleFormKeydown}
   >
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <form
-      class="qa-sheet"
-      data-demo="qa-sheet"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void handleSubmit();
-      }}
-      onkeydown={handleFormKeydown}
-    >
-      <div class="qa-sheet-header">
-        <span class="qa-sheet-title">New expense</span>
-        <button
-          type="button"
-          class="btn-icon"
-          aria-label="Close composer"
-          onclick={() => (mobileSheetOpen = false)}
-        >
-          <Icon name="x" size={15} />
-        </button>
-      </div>
-
-      <div class="qa-sheet-body">
         <label class="qa-sheet-field">
           <span class="qa-sheet-label">Description</span>
           <input
@@ -997,28 +990,21 @@
             onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
           />
         </div>
-      </div>
+  </form>
 
-      <div class="qa-sheet-footer">
-        <button
-          type="button"
-          class="btn"
-          onclick={() => (mobileSheetOpen = false)}
-        >
-          Cancel
-        </button>
-        <button
-          type="submit"
-          data-demo="qa-submit"
-          class="btn btn-primary"
-          disabled={!canSubmit}
-        >
-          {submitting ? 'Adding...' : 'Add expense'}
-        </button>
-      </div>
-    </form>
-  </div>
-{/if}
+  {#snippet footer({ close })}
+    <button type="button" class="btn" disabled={submitting} onclick={close}>Cancel</button>
+    <button
+      type="submit"
+      form={mobileFormId}
+      data-demo="qa-submit"
+      class="btn btn-primary"
+      disabled={!canSubmit}
+    >
+      {submitting ? 'Adding...' : 'Add expense'}
+    </button>
+  {/snippet}
+</Sheet>
 
 <style>
   .qa-bar {
@@ -1512,54 +1498,7 @@
     }
   }
 
-  .qa-sheet-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: var(--z-modal);
-    background: rgba(17, 24, 39, 0.36);
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-  }
-
-  .qa-sheet-backdrop.qa-sheet-contained {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-  }
-
-  .qa-sheet {
-    width: 100%;
-    max-height: 90vh;
-    background: var(--bg-canvas);
-    border-top-left-radius: 14px;
-    border-top-right-radius: 14px;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    box-shadow: var(--shadow-modal);
-  }
-
-  .qa-sheet-backdrop.qa-sheet-contained .qa-sheet {
-    max-height: 88%;
-  }
-
-  .qa-sheet-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border-hairline);
-  }
-
-  .qa-sheet-title {
-    font-size: 14px;
-    font-weight: 600;
-  }
-
-  .qa-sheet-body {
-    padding: 14px 16px;
-    overflow-y: auto;
+  .qa-sheet-form {
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -1621,15 +1560,6 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-  }
-
-  .qa-sheet-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    padding: 12px 16px;
-    border-top: 1px solid var(--border-hairline);
-    background: var(--bg-sidebar);
   }
 
   @media (prefers-reduced-motion: reduce) {

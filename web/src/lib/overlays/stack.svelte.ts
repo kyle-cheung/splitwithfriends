@@ -1,0 +1,142 @@
+import { tick, untrack } from 'svelte';
+import { createOverlayHistory, type OverlayHistory } from './history';
+import { mobileViewport } from './viewport';
+
+/**
+ * Every open overlay, in the order it opened. Decides what Escape and browser Back close, and asks before
+ * closing something with unsaved work.
+ *
+ * Back closes overlays opened on, or carried over to, a phone-width screen. Desktop history is left alone.
+ */
+
+export interface OverlayOptions {
+  open: boolean;
+  /** Must set `open` to false. Called only once closing has been allowed. */
+  onClose: () => void;
+  /** Unsaved work: every close route asks "Discard changes?" first. */
+  dirty?: boolean;
+  /** Saving: every close route does nothing. */
+  busy?: boolean;
+  /** Whether Back closes it on a phone. Default true. */
+  back?: boolean;
+  /** Whether Escape closes it. Default true. */
+  escape?: boolean;
+}
+
+export interface OverlayHandle {
+  /** Close the way a user would: does nothing while busy, asks first when dirty. */
+  requestClose: () => void;
+}
+
+interface Layer {
+  options: () => OverlayOptions;
+  /** Sticks once set, so turning a phone sideways doesn't drop Back support from an open sheet. */
+  usesBack: boolean;
+}
+
+/** Popovers that handle Escape themselves and aren't in the stack. */
+const ESCAPE_OWNERS =
+  '.ps-menu, .sp-popover, .ep-popover, .im-backfill-tooltip, .sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"]';
+
+/** Plain on purpose: an effect's teardown sees a signal's previous value, and would drop a layer just added. */
+let layers: readonly Layer[] = [];
+let openCount = $state(0);
+let discarding = $state.raw<Layer | null>(null);
+let history: OverlayHistory | null = null;
+
+function setLayers(next: readonly Layer[]): void {
+  layers = next;
+  openCount = next.length;
+}
+
+function requestLayerClose(layer: Layer): void {
+  const { busy, dirty, onClose } = layer.options();
+  if (busy) return;
+  if (dirty) discarding = layer;
+  else onClose();
+}
+
+/** One user action closes one thing: the discard question if it's showing, otherwise the topmost overlay. */
+function dismissTop(from: 'back' | 'escape'): void {
+  if (discarding) {
+    discarding = null;
+    return;
+  }
+  const top = layers.at(-1);
+  if (top && (from === 'back' || top.options().escape !== false)) requestLayerClose(top);
+}
+
+function handleBack(steps: number): void {
+  if (steps === 1 || discarding) {
+    dismissTop('back');
+    return;
+  }
+  // Holding the Back button can jump several entries at once. Stop at the first overlay that has to ask.
+  for (const layer of layers.slice(-steps).reverse()) {
+    requestLayerClose(layer);
+    if (discarding) return;
+  }
+}
+
+function handleKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || layers.length === 0) return;
+  if (!discarding && document.querySelector(ESCAPE_OWNERS)) return;
+  e.preventDefault();
+  dismissTop('escape');
+}
+
+/** Call once at startup, before the app adds its own `popstate` listener. */
+export function installOverlays(): void {
+  if (history) return;
+  history = createOverlayHistory({
+    wantedDepth: () => layers.filter((layer) => layer.usesBack).length,
+    onBack: handleBack,
+    settled: tick,
+  });
+  window.addEventListener('keydown', handleKeydown);
+}
+
+/** Call during component setup. The overlay joins the stack while `options().open` is true. */
+export function useOverlay(options: () => OverlayOptions): OverlayHandle {
+  const layer: Layer = { options: () => untrack(options), usesBack: false };
+  const open = $derived(options().open);
+  const wantsBack = $derived(open && options().back !== false && mobileViewport.current);
+
+  $effect(() => {
+    if (!open) return;
+    setLayers([...layers, layer]);
+    return () => {
+      setLayers(layers.filter((other) => other !== layer));
+      if (discarding === layer) discarding = null;
+      layer.usesBack = false;
+      history?.scheduleSync();
+    };
+  });
+
+  $effect(() => {
+    if (!wantsBack) return;
+    layer.usesBack = true;
+    history?.scheduleSync();
+  });
+
+  return { requestClose: () => requestLayerClose(layer) };
+}
+
+/** Whether anything in the stack is open. Reactive. While it is, Escape belongs to the stack. */
+export function hasOpenOverlay(): boolean {
+  return openCount > 0;
+}
+
+export const discardPrompt = {
+  get open(): boolean {
+    return discarding !== null;
+  },
+  keepEditing(): void {
+    discarding = null;
+  },
+  discard(): void {
+    const layer = discarding;
+    discarding = null;
+    layer?.options().onClose();
+  },
+};

@@ -58,6 +58,7 @@
 <Modal
   {open}
   {onClose}
+  closeOnBack
   size="lg"
   title="Keyboard shortcuts"
   subtitle="Navigate, edit inline, and settle expenses without lifting your hands."
