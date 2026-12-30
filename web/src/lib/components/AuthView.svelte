@@ -1,6 +1,7 @@
 <script lang="ts">
-  import BrandMark from './BrandMark.svelte';
+  import GoogleContinueButton from './GoogleContinueButton.svelte';
   import Icon from './Icon.svelte';
+  import LegalLinks from './LegalLinks.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
   import {
     appState,
@@ -15,23 +16,31 @@
     initialMode?: 'login' | 'register';
     subtitle?: string;
     pendingGroupName?: string;
+    nextPath?: string;
     onAuthenticated?: () => void;
     onBackToLanding?: () => void;
     embedded?: boolean;
+    frameless?: boolean;
   }
 
   let {
     initialMode = 'login',
     subtitle,
     pendingGroupName = '',
+    nextPath,
     onAuthenticated,
     onBackToLanding,
     embedded = false,
+    frameless = false,
   }: Props = $props();
 
+  let googleEnabled = $derived(appState.authProviders.google);
+  let passwordEnabled = $derived(appState.authProviders.password);
   let trimmedPendingGroupName = $derived(pendingGroupName.trim());
 
   let mode = $state<'login' | 'register'>('login');
+  let showEmailForm = $state(false);
+  let showOptionalPayout = $state(false);
   let name = $state('');
   let email = $state('');
   let password = $state('');
@@ -42,6 +51,17 @@
 
   $effect(() => {
     mode = initialMode;
+  });
+
+  let emailFormVisible = $derived(passwordEnabled && (showEmailForm || !googleEnabled));
+
+  let headingText = $derived.by(() => {
+    if (trimmedPendingGroupName) {
+      return mode === 'register'
+        ? `Save “${trimmedPendingGroupName}”`
+        : 'Log in to Receipt Club';
+    }
+    return mode === 'register' ? 'Sign up for Receipt Club' : 'Log in to Receipt Club';
   });
 
   function switchMode(next: 'login' | 'register'): void {
@@ -114,370 +134,535 @@
         err,
         mode === 'login' ? 'Sign in failed. Please check your credentials.' : 'Could not create account.',
       );
+      if (mode === 'login' && googleEnabled && !errorMessage.toLowerCase().includes('google')) {
+        errorMessage = `${errorMessage} Signed up or linked with Google? Use Continue with Google.`;
+      }
     } finally {
       submitting = false;
     }
   }
 </script>
 
-<div class="auth-shell {embedded ? 'embedded' : ''}">
+<div class="auth-shell {embedded ? 'embedded' : ''} {frameless ? 'frameless' : ''}">
+  {#if !embedded && !frameless && onBackToLanding}
+    <button
+      type="button"
+      class="auth-back-top"
+      onclick={onBackToLanding}
+    >
+      <Icon name="chevron-left" size={14} />
+      <span>Receipt Club</span>
+    </button>
+  {/if}
+
   <div class="auth-stack">
-    {#if !embedded && onBackToLanding}
-      <button type="button" class="auth-back-link" onclick={onBackToLanding}>
-        <Icon name="chevron-left" size={14} strokeWidth={2} />
-        <span>Back to Receipt Club</span>
-      </button>
+    {#if !embedded && !frameless}
+      <div class="auth-head">
+        <span class="auth-mark" aria-hidden="true">
+          <Icon name="receipt" size={18} strokeWidth={2.05} />
+        </span>
+        <h1 class="auth-title">{headingText}</h1>
+        {#if subtitle}
+          <p class="auth-sub">{subtitle}</p>
+        {:else if trimmedPendingGroupName}
+          <p class="auth-sub">
+            {mode === 'register'
+              ? 'Create an account to save your club and invite friends.'
+              : `Log in to create “${trimmedPendingGroupName}”.`}
+          </p>
+        {/if}
+      </div>
+    {:else if subtitle}
+      <p class="auth-sub embedded-sub">{subtitle}</p>
     {/if}
 
-    <div class="auth-card">
-      {#if !embedded}
-        <div class="auth-brand">
-          <BrandMark size="md" />
+    {#if !googleEnabled && !passwordEnabled}
+      <div class="auth-error" role="alert">
+        <Icon name="alert-circle" size={14} />
+        <span>No authentication provider is currently enabled on this server.</span>
+      </div>
+    {:else if !emailFormVisible}
+      <!-- Sleek Linear-style primary choice view -->
+      <div class="choice-stack">
+        {#if googleEnabled}
+          <GoogleContinueButton variant="primary" pill {nextPath} disabled={submitting} />
+        {/if}
+
+        {#if passwordEnabled}
+          <button
+            type="button"
+            class="email-choice-btn"
+            onclick={() => {
+              showEmailForm = true;
+              errorMessage = '';
+            }}
+          >
+            Continue with email
+          </button>
+        {/if}
+      </div>
+
+      {#if passwordEnabled}
+        <p class="auth-switch">
+          {#if mode === 'login'}
+            Don’t have an account?
+            <button type="button" class="auth-switch-btn" onclick={() => switchMode('register')}>
+              Sign up
+            </button>
+          {:else}
+            Already have an account?
+            <button type="button" class="auth-switch-btn" onclick={() => switchMode('login')}>
+              Log in
+            </button>
+          {/if}
+        </p>
+      {/if}
+    {:else}
+      <!-- Progressive email & password step -->
+      {#if errorMessage}
+        <div class="auth-error" role="alert">
+          <Icon name="alert-circle" size={14} />
+          <span>{errorMessage}</span>
         </div>
       {/if}
 
-      {#if subtitle}
-        <p class="auth-subtitle">{subtitle}</p>
-      {:else if trimmedPendingGroupName}
-        <p class="auth-subtitle">
-          {mode === 'register'
-            ? `Create your account to save “${trimmedPendingGroupName}” and invite friends.`
-            : `Sign in to save “${trimmedPendingGroupName}” and invite friends.`}
-        </p>
-      {:else if !embedded}
-        <p class="auth-subtitle">
-          {mode === 'login'
-            ? 'Sign in to track shared expenses and balances.'
-            : 'Create an account to start splitting expenses cleanly.'}
-        </p>
-      {/if}
-
-    <div class="mode-tabs" role="tablist" aria-label="Authentication mode">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={mode === 'login'}
-        class="mode-tab {mode === 'login' ? 'active' : ''}"
-        onclick={() => switchMode('login')}
-      >
-        Sign in
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={mode === 'register'}
-        class="mode-tab {mode === 'register' ? 'active' : ''}"
-        onclick={() => switchMode('register')}
-      >
-        Create account
-      </button>
-    </div>
-
-    {#if errorMessage}
-      <div class="auth-error" role="alert">
-        <Icon name="alert-circle" size={14} />
-        <span>{errorMessage}</span>
-      </div>
-    {/if}
-
-    <form class="auth-form" onsubmit={handleSubmit} novalidate>
-      {#if mode === 'register'}
-        <div class="field">
-          <label class="field-label" for="auth-name">Name</label>
+      <form class="auth-form" onsubmit={handleSubmit} novalidate>
+        {#if mode === 'register'}
           <input
             id="auth-name"
             class="input auth-input"
             type="text"
             bind:value={name}
-            placeholder="Alex Chen"
+            placeholder="Your name"
+            aria-label="Your name"
             autocomplete="name"
             required
             disabled={submitting}
           />
-        </div>
-      {/if}
+        {/if}
 
-      <div class="field">
-        <label class="field-label" for="auth-email">Email</label>
         <input
           id="auth-email"
           class="input auth-input"
           type="email"
           bind:value={email}
-          placeholder="you@example.com"
+          placeholder="Email address"
+          aria-label="Email address"
           autocomplete="email"
           required
           disabled={submitting}
         />
-      </div>
 
-      <div class="field">
-        <label class="field-label" for="auth-password">Password</label>
         <input
           id="auth-password"
           class="input auth-input"
           type="password"
           bind:value={password}
-          placeholder={mode === 'register' ? 'At least 6 characters' : 'Enter password'}
+          placeholder={mode === 'register' ? 'Password (6+ characters)' : 'Password'}
+          aria-label="Password"
           minlength={mode === 'register' ? 6 : undefined}
           autocomplete={mode === 'register' ? 'new-password' : 'current-password'}
           required
           disabled={submitting}
         />
-      </div>
 
-      {#if mode === 'register'}
-        <div class="payment-section">
-          <div class="payment-section-header">
-            <span class="field-label">Default payment method</span>
-            <span class="optional-tag">Optional</span>
-          </div>
-
-          <PopoverSelect
-            options={AUTH_PAYMENT_METHOD_OPTIONS}
-            value={paymentMethod}
-            onSelect={handlePaymentMethodSelect}
-            placeholder="None"
-            ariaLabel="Default payment method"
-            disabled={submitting}
-            class="auth-select-full"
-          />
-
-          {#if paymentMethod}
-            <div class="field handle-field">
-              <label class="field-label" for="auth-payment-handle">
-                {getPaymentHandleLabel(paymentMethod)}
-              </label>
-              <input
-                id="auth-payment-handle"
-                class="input auth-input"
-                type="text"
-                bind:value={paymentHandle}
-                placeholder={getPaymentHandlePlaceholder(paymentMethod)}
-                aria-describedby={!paymentHandle.trim() ? 'auth-payment-handle-hint' : undefined}
+        {#if mode === 'register'}
+          {#if !showOptionalPayout}
+            <button
+              type="button"
+              class="payout-toggle"
+              onclick={() => (showOptionalPayout = true)}
+            >
+              + Add default payout method (optional)
+            </button>
+          {:else}
+            <div class="payment-section">
+              <PopoverSelect
+                options={AUTH_PAYMENT_METHOD_OPTIONS}
+                value={paymentMethod}
+                onSelect={handlePaymentMethodSelect}
+                placeholder="Default payout method (optional)"
+                ariaLabel="Default payment method"
                 disabled={submitting}
+                class="auth-select-full"
               />
-              {#if !paymentHandle.trim()}
-                <span id="auth-payment-handle-hint" class="field-hint">
-                  Leave blank to skip for now — you can add it later in Settings.
-                </span>
+
+              {#if paymentMethod}
+                <input
+                  id="auth-payment-handle"
+                  class="input auth-input"
+                  type="text"
+                  bind:value={paymentHandle}
+                  placeholder={getPaymentHandlePlaceholder(paymentMethod)}
+                  aria-label={getPaymentHandleLabel(paymentMethod)}
+                  disabled={submitting}
+                />
               {/if}
             </div>
           {/if}
-        </div>
-      {/if}
-
-      <button type="submit" class="btn btn-primary auth-submit" disabled={submitting}>
-        {#if submitting}
-          {mode === 'login' ? 'Signing in...' : 'Creating account...'}
-        {:else}
-          {mode === 'login' ? 'Sign in' : 'Create account'}
         {/if}
-      </button>
-    </form>
-    </div>
+
+        <button type="submit" class="auth-submit-pill" disabled={submitting}>
+          {#if submitting}
+            {mode === 'login' ? 'Logging in…' : 'Creating account…'}
+          {:else}
+            {mode === 'login' ? 'Log in' : 'Create account'}
+          {/if}
+        </button>
+      </form>
+
+      <div class="email-step-links">
+        {#if googleEnabled}
+          <button
+            type="button"
+            class="auth-back-options"
+            onclick={() => {
+              showEmailForm = false;
+              errorMessage = '';
+            }}
+          >
+            <Icon name="chevron-left" size={13} />
+            <span>Other sign-in options</span>
+          </button>
+        {/if}
+
+        <p class="auth-switch">
+          {#if mode === 'login'}
+            Don’t have an account?
+            <button type="button" class="auth-switch-btn" onclick={() => switchMode('register')}>
+              Sign up
+            </button>
+          {:else}
+            Already have an account?
+            <button type="button" class="auth-switch-btn" onclick={() => switchMode('login')}>
+              Log in
+            </button>
+          {/if}
+        </p>
+      </div>
+    {/if}
+
+    {#if googleEnabled || passwordEnabled}
+      <div class="auth-legal-wrap">
+        <LegalLinks variant="consent" newTab compact={embedded || frameless} />
+      </div>
+    {/if}
   </div>
 </div>
 
 <style>
   .auth-shell {
-    min-height: 100%;
+    position: relative;
+    min-height: 100dvh;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 24px 16px;
-    background: var(--bg-sidebar);
+    padding: 40px 20px;
+    background: var(--bg-canvas);
   }
 
   .auth-shell.embedded {
     min-height: auto;
-    padding: 0;
+    padding: 20px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .auth-shell.frameless {
+    min-height: auto;
+    padding: 4px 0 0;
     background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .auth-back-top {
+    position: absolute;
+    top: 22px;
+    left: 24px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: var(--radius-full);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
+  }
+
+  .auth-back-top:hover {
+    background: var(--bg-subtle);
+    color: var(--ink-primary);
   }
 
   .auth-stack {
     width: 100%;
-    max-width: 396px;
+    max-width: 332px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .auth-shell.embedded .auth-stack,
+  .auth-shell.frameless .auth-stack {
+    max-width: none;
+  }
+
+  .auth-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    margin-bottom: 26px;
+  }
+
+  .auth-mark {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    background: var(--action-primary);
+    color: var(--ink-inverse);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 18px;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 6px 16px -6px rgba(17, 24, 39, 0.35);
+  }
+
+  .auth-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+    color: var(--ink-primary);
+  }
+
+  .auth-sub {
+    margin: 8px 0 0;
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--ink-secondary);
+  }
+
+  .embedded-sub {
+    margin: 0 0 16px;
+    text-align: center;
+    font-size: 13px;
+  }
+
+  .choice-stack {
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
 
-  .auth-shell.embedded .auth-stack {
-    max-width: none;
-  }
-
-  .auth-back-link {
-    align-self: flex-start;
+  .email-choice-btn {
+    width: 100%;
+    height: 44px;
+    padding: 0 16px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 13.5px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 4px 6px 4px 2px;
-    border-radius: var(--radius-sm);
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-    transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
-  }
-
-  .auth-back-link:hover {
-    color: var(--ink-primary);
-    background: var(--bg-hover);
-  }
-
-  .auth-card {
-    width: 100%;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-lg);
-    padding: 24px;
-    box-shadow: var(--shadow-sm);
-  }
-
-  .auth-shell.embedded .auth-card {
-    max-width: none;
-    box-shadow: none;
-    padding: 20px;
-  }
-
-  .auth-brand {
-    display: flex;
-    align-items: center;
-    margin-bottom: 10px;
-  }
-
-  .auth-subtitle {
-    font-size: 12.5px;
-    color: var(--ink-secondary);
-    margin-bottom: 16px;
-    line-height: 1.45;
-  }
-
-  .mode-tabs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 3px;
-    padding: 3px;
-    background: var(--bg-subtle);
-    border-radius: var(--radius-md);
-    margin-bottom: 16px;
-  }
-
-  .mode-tab {
-    height: 30px;
-    border-radius: var(--radius-sm);
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
+    justify-content: center;
+    box-shadow: var(--shadow-xs);
     transition:
       background var(--dur-fast) ease,
-      color var(--dur-fast) ease,
-      box-shadow var(--dur-fast) ease;
+      border-color var(--dur-fast) ease,
+      transform var(--dur-fast) ease;
   }
 
-  .mode-tab:hover:not(.active) {
-    color: var(--ink-primary);
+  .email-choice-btn:hover {
+    background: var(--bg-sidebar);
+    border-color: #9ca3af;
   }
 
-  .mode-tab.active {
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
-    box-shadow: var(--shadow-xs);
+  .email-choice-btn:active {
+    transform: scale(0.99);
+  }
+
+  .email-choice-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
   }
 
   .auth-error {
     display: flex;
     align-items: flex-start;
     gap: 7px;
-    padding: 9px 10px;
-    margin-bottom: 14px;
-    border-radius: var(--radius-sm);
+    padding: 9px 11px;
+    margin-bottom: 12px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--neg-border);
     background: var(--neg-bg);
     color: var(--neg-ink);
     font-size: 12px;
-    line-height: 1.4;
+    line-height: 1.45;
   }
 
   .auth-error :global(.ic) {
     margin-top: 1px;
+    flex-shrink: 0;
   }
 
   .auth-form {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-  }
-
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .field-label {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--ink-secondary);
+    gap: 10px;
   }
 
   .auth-input {
-    height: 34px;
+    height: 42px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 13.5px;
+  }
+
+  .payout-toggle {
+    align-self: flex-start;
+    padding: 2px 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    transition: color var(--dur-fast) ease;
+  }
+
+  .payout-toggle:hover {
+    color: var(--ink-primary);
   }
 
   .payment-section {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding-top: 10px;
-    margin-top: 2px;
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .payment-section-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .optional-tag {
-    font-size: 11px;
-    color: var(--ink-muted);
-  }
-
-  .handle-field {
-    margin-top: 2px;
-  }
-
-  .field-hint {
-    font-size: 11px;
-    color: var(--ink-muted);
-    line-height: 1.35;
   }
 
   .auth-form :global(.auth-select-full) {
     width: 100%;
-    height: 34px;
+    height: 42px;
+    border-radius: 10px;
   }
 
-  .auth-submit {
+  .auth-submit-pill {
     width: 100%;
-    height: 36px;
+    height: 44px;
     margin-top: 4px;
+    border-radius: var(--radius-full);
+    border: 1px solid #0b111d;
+    background: var(--action-primary);
+    color: var(--ink-inverse);
+    font-size: 13.5px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 2px 6px -2px rgba(17, 24, 39, 0.3);
+    transition:
+      background var(--dur-fast) ease,
+      transform var(--dur-fast) ease;
+  }
+
+  .auth-submit-pill:hover:not(:disabled) {
+    background: var(--action-primary-hover);
+  }
+
+  .auth-submit-pill:active:not(:disabled) {
+    transform: scale(0.99);
+  }
+
+  .auth-submit-pill:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .email-step-links {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .auth-back-options {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    transition: color var(--dur-fast) ease;
+  }
+
+  .auth-back-options:hover {
+    color: var(--ink-primary);
+  }
+
+  .auth-switch {
+    margin: 18px 0 0;
+    text-align: center;
     font-size: 13px;
+    color: var(--ink-secondary);
+  }
+
+  .email-step-links .auth-switch {
+    margin-top: 0;
+  }
+
+  .auth-switch-btn {
+    color: var(--ink-primary);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-color: var(--border-strong);
+    transition: text-decoration-color var(--dur-fast) ease;
+  }
+
+  .auth-switch-btn:hover {
+    text-decoration-color: var(--ink-primary);
+  }
+
+  /* Wider than the 332px button stack so the consent line settles on two balanced lines */
+  .auth-legal-wrap {
+    align-self: center;
+    width: min(372px, calc(100vw - 40px));
+    margin-top: 26px;
+  }
+
+  .auth-shell.embedded .auth-legal-wrap,
+  .auth-shell.frameless .auth-legal-wrap {
+    align-self: stretch;
+    width: auto;
+    margin-top: 18px;
   }
 
   @media (max-width: 767px) {
-    .auth-card {
-      padding: 20px 18px;
+    .auth-back-top {
+      top: 14px;
+      left: 12px;
     }
 
-    .mode-tab {
-      height: 38px;
+    .email-choice-btn,
+    .auth-submit-pill {
+      height: 46px;
+      font-size: 14px;
     }
 
     .auth-input,
-    .auth-submit,
     .auth-form :global(.auth-select-full) {
       height: 44px;
       font-size: 14px;

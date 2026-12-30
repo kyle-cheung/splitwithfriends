@@ -29,14 +29,12 @@
   interface Props {
     store: LandingDemoStore;
     stacked?: boolean;
-    onStatusChange?: (status: 'playing' | 'interactive') => void;
     onSaveCustomClub?: (clubName: string) => void;
   }
 
   let {
     store,
     stacked = false,
-    onStatusChange,
     onSaveCustomClub,
   }: Props = $props();
 
@@ -63,6 +61,7 @@
   let tipX = $state(268);
   let tipY = $state(580);
   let seenScenarios = new Set<string>();
+  let playingScenarioId: string | null = null;
   let lastWindowKeydownAt = 0;
   let swapTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -90,7 +89,6 @@
 
   function setDemoStatus(next: 'playing' | 'interactive'): void {
     playing = next === 'playing';
-    onStatusChange?.(next);
   }
 
   function clearFauxClasses(): void {
@@ -115,7 +113,8 @@
     tipDown = false;
     clearFauxClasses();
     if (playing) {
-      seenScenarios.add(store.scenarioId);
+      if (playingScenarioId) seenScenarios.add(playingScenarioId);
+      playingScenarioId = null;
       setDemoStatus('interactive');
     }
   }
@@ -135,14 +134,22 @@
     if (token !== abortToken) throw STOP;
   }
 
+  /** Viewport px per phone-local px: client rects include the frame's CSS `zoom`, local lengths don't. */
+  function frameZoom(): number {
+    if (!screenEl || screenEl.offsetWidth === 0) return 1;
+    return screenEl.getBoundingClientRect().width / screenEl.offsetWidth || 1;
+  }
+
   function pointInScreen(el: Element): { x: number; y: number } {
     if (!screenEl) return { x: 160, y: 320 };
+    const zoom = frameZoom();
     const s = screenEl.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    const offsetX = r.width > 200 ? r.width * 0.56 : r.width / 2;
+    const width = r.width / zoom;
+    const offsetX = width > 200 ? width * 0.56 : width / 2;
     return {
-      x: r.left - s.left + offsetX,
-      y: r.top - s.top + r.height / 2 + 2,
+      x: (r.left - s.left) / zoom + offsetX,
+      y: (r.top - s.top + r.height / 2) / zoom + 2,
     };
   }
 
@@ -181,7 +188,7 @@
       const pr = scrollParent.getBoundingClientRect();
       const er = el.getBoundingClientRect();
       if (er.bottom > pr.bottom - 12 || er.top < pr.top + 12) {
-        const delta = er.top - pr.top - scrollParent.clientHeight * 0.4;
+        const delta = (er.top - pr.top) / frameZoom() - scrollParent.clientHeight * 0.4;
         scrollParent.scrollTop = Math.max(0, scrollParent.scrollTop + delta);
         await wait(140, token);
       }
@@ -260,6 +267,7 @@
     }
 
     const token = ++abortToken;
+    playingScenarioId = store.scenarioId;
     setDemoStatus('playing');
     closeAllOverlays();
     clearFauxClasses();
@@ -366,7 +374,8 @@
       const endRest = tipRestPoint();
       await moveTipTo(endRest.x - 12, endRest.y + 12, token, 480);
       tipVisible = false;
-      seenScenarios.add(store.scenarioId);
+      seenScenarios.add(playingScenarioId ?? store.scenarioId);
+      playingScenarioId = null;
       setDemoStatus('interactive');
     } catch (err) {
       if (err !== STOP) throw err;
@@ -465,11 +474,12 @@
   function handleSheetDragStart(e: PointerEvent, closeFn: () => void): void {
     if (e.button !== 0) return;
     const startY = e.clientY;
+    const zoom = frameZoom();
     sheetDragging = true;
     sheetDragY = 0;
 
     const onMove = (ev: PointerEvent) => {
-      sheetDragY = Math.max(0, ev.clientY - startY);
+      sheetDragY = Math.max(0, (ev.clientY - startY) / zoom);
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
@@ -843,10 +853,15 @@
 </section>
 
 <style>
+  /* Fixed 340×700 logical phone (~1:2.06, true iPhone proportions). Desktop sizes it with CSS `zoom`,
+     which re-lays out text at native resolution (crisp), unlike transform: scale(). */
   .phone-frame {
     position: relative;
-    width: clamp(340px, 26vw, 376px);
-    height: clamp(620px, 84dvh, 740px);
+    box-sizing: border-box;
+    flex-shrink: 0;
+    width: 340px;
+    height: 700px;
+    zoom: var(--phone-zoom, 1);
     padding: 10px;
     display: flex;
     border-radius: 54px;
@@ -868,8 +883,10 @@
   }
 
   .phone-frame.is-stacked {
-    width: min(360px, calc(100vw - 32px));
-    height: 660px;
+    width: var(--phone-w, min(360px, calc(100vw - 32px)));
+    height: auto;
+    aspect-ratio: 340 / 700;
+    zoom: 1;
   }
 
   /* Side hardware buttons */

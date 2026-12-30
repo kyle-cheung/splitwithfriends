@@ -27,6 +27,11 @@ export interface AuthSessionResponse {
   csrf_token?: string;
 }
 
+export interface AuthProvidersResponse {
+  google: boolean;
+  password: boolean;
+}
+
 export interface GroupMember {
   id: string;
   group_id: string;

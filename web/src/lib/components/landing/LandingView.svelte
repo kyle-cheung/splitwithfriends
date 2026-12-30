@@ -1,11 +1,17 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import LegalLinks from '../LegalLinks.svelte';
   import PhoneDemo from './PhoneDemo.svelte';
   import {
     createLandingDemoStore,
     type DemoPresetScenarioId,
   } from '../../landing/demoStore.svelte';
   import { attachPaperGrain } from '../../landing/grain';
+  import {
+    createCapsuleLens,
+    supportsBackdropRefraction,
+    type GlassLens,
+  } from '../../landing/liquidGlass';
   import {
     getDowntownMapData,
     getTokyoMapData,
@@ -36,6 +42,8 @@
 
   let grainCanvas = $state<HTMLCanvasElement | null>(null);
   let phoneStageEl = $state<HTMLDivElement | null>(null);
+  let controlsEl = $state<HTMLDivElement | null>(null);
+  let glassLens = $state<GlassLens | null>(null);
   let ctaInputEl = $state<HTMLInputElement | null>(null);
   let phoneDemoRef = $state<{
     replayDemo: () => void;
@@ -46,13 +54,28 @@
   let clubNameInput = $state('');
   let placeholderIndex = $state(0);
   let ctaFocused = $state(false);
-  let demoStatus = $state<'playing' | 'interactive'>('playing');
   let reducedMotion = $state(prefersReducedMotion());
 
-  // Responsive layout & backdrop map scale (phone itself uses native CSS sizing with zero scale/3D transform)
+  // Desktop phone sizing: a fixed-proportion phone fitted to the viewport height via CSS `zoom`
+  const PHONE_LOGICAL_HEIGHT = 700;
+  const PHONE_MIN_HEIGHT = 504;
+  const PHONE_MAX_HEIGHT = 740;
+  const PHONE_STAGE_CHROME = 112; // 44px capsule + 14px gap + 27px breathing room top and bottom
+  const SIGN_IN_CLEARANCE = 40; // drops the stage where the phone and "Sign in" share horizontal space
+  const SIGN_IN_OVERLAP_WIDTH = 1280;
+
+  // Responsive layout, backdrop map scale & phone zoom
   let isStacked = $state(false);
   let mapScale = $state(0.95);
+  let phoneZoom = $state(1);
+  let stageTop = $state(0);
 
+  // Keep refraction below the bezel width: above it the lens folds the map over itself and smears
+  const GLASS_BEZEL_PX = 15;
+  const GLASS_REFRACTION_PX = 13;
+
+  // Stacked, the capsule sits on bare paper: nothing to refract, and the lens would streak the grain
+  let activeLens = $derived(isStacked ? null : glassLens);
   let activeMap = $derived(store.mapScene);
   let currentPlaceholder = $derived(HERO_PLACEHOLDERS[placeholderIndex]);
 
@@ -60,13 +83,19 @@
     if (typeof window === 'undefined') return;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const stacked = w < 960 || w / Math.max(h, 1) <= 1.1;
+    const stacked = w < 960 || w / Math.max(h, 1) <= 1.1 || (w < 1200 && h < 660);
     isStacked = stacked;
     if (stacked) {
       mapScale = Math.max(0.76, Math.min(1.04, (w - 32) / 360));
+      phoneZoom = 1;
+      stageTop = 0;
     } else {
       const raw = Math.min((h * 0.88) / 700, (w * 0.28) / 360);
       mapScale = Math.max(0.78, Math.min(1.12, raw));
+      stageTop = w < SIGN_IN_OVERLAP_WIDTH ? SIGN_IN_CLEARANCE : 0;
+      const fitted = h - PHONE_STAGE_CHROME - stageTop;
+      phoneZoom =
+        Math.max(PHONE_MIN_HEIGHT, Math.min(PHONE_MAX_HEIGHT, fitted)) / PHONE_LOGICAL_HEIGHT;
     }
   }
 
@@ -128,6 +157,19 @@
     const onResize = () => computeLayout();
     window.addEventListener('resize', onResize, { passive: true });
 
+    // The lens map must match the capsule's size, which changes with layout and font loading
+    const lensObserver = supportsBackdropRefraction()
+      ? new ResizeObserver(() => {
+          if (!controlsEl) return;
+          glassLens = createCapsuleLens(
+            controlsEl.offsetWidth,
+            controlsEl.offsetHeight,
+            GLASS_BEZEL_PX,
+          );
+        })
+      : null;
+    if (controlsEl) lensObserver?.observe(controlsEl);
+
     const placeholderInterval = setInterval(() => {
       if (reducedMotion || ctaFocused || clubNameInput.trim().length > 0) return;
       placeholderIndex = (placeholderIndex + 1) % HERO_PLACEHOLDERS.length;
@@ -135,6 +177,7 @@
 
     return () => {
       cleanupGrain?.();
+      lensObserver?.disconnect();
       mq?.removeEventListener?.('change', onMotionChange);
       window.removeEventListener('resize', onResize);
       clearInterval(placeholderInterval);
@@ -150,7 +193,7 @@
   class="landing-root {isStacked ? 'is-stacked' : ''}"
   data-scene={activeMap}
   data-map={activeMap}
-  style="--map-scale: {mapScale};"
+  style="--map-scale: {mapScale}; --phone-zoom: {phoneZoom}; --stage-top: {stageTop}px;"
 >
   <!-- Calm light paper ground + subtle Night Out warmth shift -->
   <div class="paper-tint day" aria-hidden="true"></div>
@@ -546,9 +589,50 @@
         />
         <button type="submit">{HERO_CTA_LABEL}</button>
       </form>
+    </section>
 
-      <div class="landing-controls">
-        <div class="landing-scenes" role="radiogroup" aria-label="Live phone demo scenario">
+    <!-- Right Live Phone Stage + Liquid Glass Demo Controls -->
+    <div bind:this={phoneStageEl} class="landing-stage">
+      {#if activeLens}
+        <svg class="landing-lens-defs" width="0" height="0" aria-hidden="true">
+          <filter
+            id="landing-glass-lens"
+            filterUnits="userSpaceOnUse"
+            primitiveUnits="userSpaceOnUse"
+            x="0"
+            y="0"
+            width={activeLens.width}
+            height={activeLens.height}
+            color-interpolation-filters="sRGB"
+          >
+            <feImage
+              href={activeLens.mapUrl}
+              x="0"
+              y="0"
+              width={activeLens.width}
+              height={activeLens.height}
+              preserveAspectRatio="none"
+              result="lens"
+            />
+            <feDisplacementMap
+              in="SourceGraphic"
+              in2="lens"
+              scale={GLASS_REFRACTION_PX}
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+        </svg>
+      {/if}
+      <div bind:this={controlsEl} class="landing-controls {activeLens ? 'has-lens' : ''}">
+        <span class="landing-glass-rim" aria-hidden="true"></span>
+        <div
+          class="landing-scenes"
+          role="radiogroup"
+          aria-label="Live phone demo scenario"
+          data-active={store.scenarioId}
+        >
+          <span class="landing-glass-pill" aria-hidden="true"></span>
           <button
             type="button"
             role="radio"
@@ -569,11 +653,19 @@
             onclick={() => handleSelectScenario('night')}
             onkeydown={(e) => handleScenarioKeydown(e, 'night')}
           >
-            Night out downtown
+            Night out
           </button>
         </div>
 
-        <button type="button" class="landing-replay" onclick={handleReplay}>
+        <span class="landing-controls-divider" aria-hidden="true"></span>
+
+        <button
+          type="button"
+          class="landing-replay"
+          aria-label="Replay demo"
+          title="Replay demo"
+          onclick={handleReplay}
+        >
           <svg
             viewBox="0 0 16 16"
             fill="none"
@@ -586,28 +678,23 @@
             <path d="M2.5 8a5.5 5.5 0 1 0 1.7-4" />
             <path d="M2.3 1.8v3h3" />
           </svg>
-          <span>Replay</span>
         </button>
-
-        <span class="landing-status" aria-live="polite">
-          <span class="landing-status-dot {demoStatus === 'playing' ? 'is-live' : ''}" aria-hidden="true"></span>
-          <span>{demoStatus === 'playing' ? 'Playing demo' : 'Your turn'}</span>
-        </span>
       </div>
-    </section>
 
-    <!-- Right Live Phone Stage -->
-    <div bind:this={phoneStageEl} class="landing-stage">
       <div class="landing-phone-anchor">
         <PhoneDemo
           bind:this={phoneDemoRef}
           {store}
           stacked={isStacked}
-          onStatusChange={(s) => (demoStatus = s)}
           onSaveCustomClub={handleSaveCustomClub}
         />
       </div>
     </div>
+
+    <!-- Quiet Legal Footer -->
+    <footer class="landing-legal-foot">
+      <LegalLinks variant="footer" />
+    </footer>
   </main>
 </div>
 
@@ -793,7 +880,7 @@
     position: absolute;
     z-index: 4;
     left: calc(var(--u) * 88);
-    top: 52%;
+    top: 50%;
     transform: translateY(-50%);
     max-width: min(50vw, calc(var(--u) * 600));
   }
@@ -893,113 +980,306 @@
     transform: scale(0.975);
   }
 
-  /* Quiet scenario switcher + Replay + calm status */
+  /*
+   * Clear Liquid Glass scenario control. The map must stay readable through it, so the body has almost
+   * no white fill or blur; the rim, bevel and shadows do the work of making it look like glass.
+   *
+   * The body and bevel are sibling layers on purpose: an element with `backdrop-filter` becomes the
+   * backdrop root for its children, which would stop the nested pill from sampling the map.
+   */
   .landing-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px 20px;
-    margin-top: calc(var(--u) * 28);
-    font-size: clamp(13px, calc(var(--u) * 14), 15px);
-    color: #6b7280;
-  }
-
-  .landing-scenes {
+    --glass-rim: linear-gradient(
+      128deg,
+      #ffffff 0%,
+      rgba(255, 255, 255, 0.85) 18%,
+      rgba(255, 255, 255, 0.28) 42%,
+      rgba(150, 176, 206, 0.42) 62%,
+      rgba(255, 255, 255, 0.8) 84%,
+      #ffffff 100%
+    );
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
     display: inline-flex;
     align-items: center;
-    gap: 20px;
+    height: 44px;
+    padding: 4px;
+    margin: 0;
+    border-radius: 999px;
+    pointer-events: auto;
+    box-shadow:
+      0 0 0 0.5px rgba(17, 24, 39, 0.2),
+      0 1px 2px rgba(17, 24, 39, 0.1),
+      0 12px 22px -10px rgba(17, 24, 39, 0.26);
+  }
+
+  /* Out of flow, or it would add an extra flex gap to the phone stage */
+  .landing-lens-defs {
+    position: absolute;
+  }
+
+  .landing-controls::before,
+  .landing-controls::after,
+  .landing-glass-rim {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  /* Clear body: no blur at all, because even 0.5px erases the map's hairline streets in Safari */
+  .landing-controls::before {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.02) 50%,
+      rgba(255, 255, 255, 0.1) 100%
+    );
+    -webkit-backdrop-filter: saturate(1.6) brightness(1.03);
+    backdrop-filter: saturate(1.6) brightness(1.03);
+    box-shadow:
+      inset 0 2px 3px -1px rgba(255, 255, 255, 0.95),
+      inset 0 -3px 5px -2px rgba(71, 105, 145, 0.34),
+      inset 5px 0 7px -5px rgba(255, 255, 255, 0.9),
+      inset -5px 0 7px -5px rgba(71, 105, 145, 0.26);
+  }
+
+  .landing-controls.has-lens::before {
+    backdrop-filter: url('#landing-glass-lens') saturate(1.6) brightness(1.03);
+  }
+
+  /* Bevel for browsers without the lens: the curved edge smears what is behind it */
+  .landing-controls::after {
+    padding: 3px;
+    -webkit-backdrop-filter: blur(1.5px);
+    backdrop-filter: blur(1.5px);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+
+  .landing-controls.has-lens::after {
+    display: none;
+  }
+
+  /* Specular rim: a gradient hairline masked to the edge, brightest where light enters and leaves */
+  .landing-glass-rim,
+  .landing-glass-pill::before,
+  .landing-replay::before {
+    padding: 1.25px;
+    background: var(--glass-rim);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+
+  /* Above the bevel layer, which would otherwise blur it away */
+  .landing-glass-rim {
+    z-index: 0;
+  }
+
+  .landing-glass-pill::before,
+  .landing-replay::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  /* Equal columns let the active pill slide with pure CSS (no measuring) */
+  .landing-scenes {
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: 1fr 1fr;
+    height: 100%;
+  }
+
+  /* Raised clear pill. The leading edge moves faster than the trailing one, so it stretches like liquid. */
+  .landing-glass-pill {
+    --lead: 260ms;
+    --trail: 460ms;
+    position: absolute;
+    z-index: 0;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 50%;
+    border-radius: 999px;
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.4) 0%,
+      rgba(255, 255, 255, 0.14) 48%,
+      rgba(255, 255, 255, 0.28) 100%
+    );
+    -webkit-backdrop-filter: brightness(1.03);
+    backdrop-filter: brightness(1.03);
+    box-shadow:
+      inset 0 2px 3px -1px #ffffff,
+      inset 0 -3px 5px -2px rgba(71, 105, 145, 0.3),
+      0 0 0 0.5px rgba(17, 24, 39, 0.2),
+      0 1px 2px rgba(17, 24, 39, 0.14),
+      0 5px 10px -4px rgba(17, 24, 39, 0.28);
+    transition:
+      left var(--lead) var(--ease-out),
+      right var(--trail) var(--ease-out),
+      opacity 200ms ease,
+      scale 200ms var(--ease-out);
+    pointer-events: none;
+  }
+
+  .landing-scenes[data-active='night'] .landing-glass-pill {
+    left: 50%;
+    right: 0;
+    transition:
+      left var(--trail) var(--ease-out),
+      right var(--lead) var(--ease-out),
+      opacity 200ms ease,
+      scale 200ms var(--ease-out);
+  }
+
+  /* A visitor's own club matches neither preset */
+  .landing-scenes[data-active='custom'] .landing-glass-pill {
+    opacity: 0;
+    scale: 0.92;
+  }
+
+  .landing-scenes:active .landing-glass-pill {
+    scale: 0.97;
+  }
+
+  /* Labels sit directly over map lines, so they carry a soft light halo instead of a foggy background */
+  .landing-scenes [role='radio'],
+  .landing-replay {
+    color: var(--ink-primary);
   }
 
   .landing-scenes [role='radio'] {
     position: relative;
-    padding: 6px 0;
-    letter-spacing: -0.008em;
-    color: #6b7280;
-    transition: color 180ms ease;
-  }
-
-  .landing-scenes [role='radio']::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 2px;
-    height: 1px;
-    background: currentColor;
-    transform: scaleX(0);
-    transform-origin: 0 50%;
-    transition: transform 420ms var(--ease-out);
-  }
-
-  .landing-scenes [role='radio']:hover {
-    color: var(--ink-primary);
-  }
-
-  .landing-scenes [aria-checked='true'] {
-    color: var(--ink-primary);
+    z-index: 1;
+    height: 100%;
+    padding: 0 16px;
+    border-radius: 999px;
+    font-size: 13px;
     font-weight: 500;
+    letter-spacing: -0.008em;
+    white-space: nowrap;
+    text-shadow:
+      0 0 1px rgba(255, 255, 255, 0.9),
+      0 0 2px rgba(255, 255, 255, 0.9),
+      0 0 5px rgba(255, 255, 255, 0.85),
+      0 0 10px rgba(255, 255, 255, 0.6);
   }
 
-  .landing-scenes [aria-checked='true']::after {
-    transform: scaleX(1);
+  .landing-controls-divider {
+    width: 1px;
+    height: 18px;
+    margin: 0 4px 0 6px;
+    background: linear-gradient(
+      180deg,
+      rgba(17, 24, 39, 0) 0%,
+      rgba(17, 24, 39, 0.26) 50%,
+      rgba(17, 24, 39, 0) 100%
+    );
+    box-shadow: 1px 0 0 rgba(255, 255, 255, 0.6);
   }
 
   .landing-replay {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 12px 0 9px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-    background: rgba(255, 255, 255, 0.58);
-    box-shadow: 0 0 0 1px rgba(17, 24, 39, 0.08);
+    position: relative;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: transparent;
     transition:
-      background 180ms ease,
-      color 180ms ease;
+      background 200ms ease,
+      box-shadow 200ms ease,
+      scale 200ms var(--ease-out);
+  }
+
+  .landing-replay::before {
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+
+  .landing-replay:hover::before {
+    opacity: 1;
   }
 
   .landing-replay:hover {
-    background: #ffffff;
-    color: var(--ink-primary);
+    background: rgba(255, 255, 255, 0.24);
+    box-shadow:
+      inset 0 2px 3px -1px #ffffff,
+      inset 0 -3px 5px -2px rgba(71, 105, 145, 0.3),
+      0 0 0 0.5px rgba(17, 24, 39, 0.18),
+      0 5px 10px -4px rgba(17, 24, 39, 0.26);
+  }
+
+  .landing-replay:active {
+    scale: 0.92;
+    box-shadow:
+      inset 0 2px 5px -1px rgba(17, 24, 39, 0.24),
+      0 0 0 0.5px rgba(17, 24, 39, 0.16);
   }
 
   .landing-replay svg {
-    width: 13px;
-    height: 13px;
+    width: 15px;
+    height: 15px;
+    filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.8));
     transition: transform 550ms var(--ease-out);
   }
 
   .landing-replay:hover svg {
-    transform: rotate(-180deg);
+    transform: rotate(-360deg);
   }
 
-  .landing-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: #6b7280;
-    letter-spacing: -0.006em;
-    user-select: none;
+  .landing-scenes [role='radio']:focus-visible,
+  .landing-replay:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
 
-  .landing-status-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #9ca3af;
-    transition: background 240ms ease;
+  @media (prefers-reduced-transparency: reduce) {
+    .landing-controls::before,
+    .landing-controls.has-lens::before {
+      background: #f3f4f6;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .landing-glass-pill {
+      background: #ffffff;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 
-  .landing-status-dot.is-live {
-    background: var(--pos-ink);
-    box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.16);
+  @media (forced-colors: active) {
+    .landing-controls {
+      border: 1px solid ButtonText;
+    }
+
+    .landing-scenes [aria-checked='true'] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 
-  /* Right Phone Stage (native flex centering — zero CSS transforms on phone) */
+  /* Right Phone Stage (flex centering, zero CSS transforms on phone) */
   .landing-stage {
     position: absolute;
     z-index: 3;
@@ -1007,9 +1287,12 @@
     bottom: 0;
     left: calc(var(--cx) - 210px);
     width: 420px;
+    padding-top: var(--stage-top, 0px);
     display: flex;
+    flex-direction: column-reverse;
     align-items: center;
     justify-content: center;
+    gap: 14px;
     pointer-events: none;
   }
 
@@ -1020,9 +1303,25 @@
     pointer-events: auto;
   }
 
+  .landing-legal-foot {
+    position: absolute;
+    z-index: 4;
+    left: 0;
+    right: 0;
+    bottom: 20px;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .landing-legal-foot :global(a) {
+    pointer-events: auto;
+  }
+
   /* ── Stacked / Mobile & Portrait Layout ────────────────────────────── */
   .landing-root.is-stacked {
     --cx: 50%;
+    --phone-w: min(360px, calc(100vw - 32px));
     height: 100%;
     overflow-y: auto;
     overflow-x: clip;
@@ -1032,7 +1331,7 @@
   .landing-root.is-stacked .landing-hero {
     height: auto;
     min-height: 100dvh;
-    padding: 0 20px 52px;
+    padding: 0 20px 20px;
     display: flex;
     flex-direction: column;
     overflow: visible;
@@ -1048,6 +1347,19 @@
 
   .landing-root.is-stacked .landing-wordmark {
     font-size: 30px;
+  }
+
+  .landing-root.is-stacked .landing-legal-foot {
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    margin-top: 20px;
+    pointer-events: auto;
+  }
+
+  .landing-root.is-stacked .landing-legal-foot :global(.legal-link) {
+    min-height: 44px;
   }
 
   .landing-root.is-stacked .landing-signin {
@@ -1096,19 +1408,19 @@
   }
 
   .landing-root.is-stacked .landing-controls {
-    margin-top: 18px;
-    gap: 10px 16px;
+    height: 52px;
+    padding: 4px;
   }
 
   .landing-root.is-stacked .landing-scenes [role='radio'] {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
+    height: 44px;
+    padding: 0 16px;
+    font-size: 13.5px;
   }
 
   .landing-root.is-stacked .landing-replay {
-    min-height: 36px;
-    padding: 0 14px 0 11px;
+    width: 44px;
+    height: 44px;
   }
 
   .landing-root.is-stacked .landing-stage {
@@ -1118,10 +1430,12 @@
     bottom: auto;
     width: 100%;
     height: auto;
-    margin: 28px auto 0;
+    margin: 24px auto 0;
     display: flex;
+    flex-direction: column;
     justify-content: center;
     align-items: center;
+    gap: 14px;
   }
 
   .landing-root.is-stacked .landing-phone-anchor {
@@ -1137,15 +1451,18 @@
 
   .landing-root.is-stacked .map-svg {
     top: auto;
-    bottom: calc(52px + 330px - 550px);
+    /* 84px footer block + half the phone height (340:700) - half the 1100px map */
+    bottom: calc(84px + var(--phone-w) * 350 / 340 - 550px);
     margin-top: 0;
   }
 
   @media (prefers-reduced-motion: reduce) {
     .paper-tint,
     .map-scene,
+    .landing-replay,
     .landing-replay svg,
-    .landing-scenes [role='radio']::after,
+    .landing-scenes [role='radio'],
+    .landing-scenes .landing-glass-pill,
     .landing-cta,
     .landing-cta button {
       transition-duration: 0.01ms !important;

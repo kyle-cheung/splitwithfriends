@@ -215,13 +215,6 @@ type createReceiptFirstExpenseResponse struct {
 func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 	p := PrincipalFromContext(r.Context())
 
-	if h.scanUserLimiter != nil {
-		if allowed, retryAfter := h.scanUserLimiter.allow(p.User.ID); !allowed {
-			writeRateLimited(w, retryAfter)
-			return
-		}
-	}
-
 	maxUploadBytes := h.receiptSvc.MaxUploadBytes()
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+multipartOverheadBytes)
 
@@ -287,6 +280,20 @@ func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		groupIDPtr = &gid
 		if fallbackCurrency == "" {
 			fallbackCurrency = group.DefaultCurrency
+		}
+	}
+
+	// Charge per-user and global scan quotas only after upload validation and group authorization succeed.
+	if h.scanUserLimiter != nil {
+		if allowed, retryAfter := h.scanUserLimiter.allow(p.User.ID); !allowed {
+			writeRateLimited(w, retryAfter)
+			return
+		}
+	}
+	if h.scanGlobalLimiter != nil {
+		if allowed, retryAfter := h.scanGlobalLimiter.allow("global"); !allowed {
+			writeRateLimited(w, retryAfter)
+			return
 		}
 	}
 

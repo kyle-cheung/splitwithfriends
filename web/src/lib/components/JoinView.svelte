@@ -2,6 +2,7 @@
   import AuthView from './AuthView.svelte';
   import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
+  import LegalLinks from './LegalLinks.svelte';
   import { api, APIError } from '../api/client';
   import { resolveGroupEmoji } from '../groupEmoji';
   import { appState, extractErrorMessage, getInitials } from '../stores/app.svelte';
@@ -231,6 +232,7 @@
           <AuthView
             embedded
             initialMode="register"
+            nextPath={`/join/${encodeURIComponent(token)}`}
             subtitle="Sign in or create an account to join {preview.group_name}"
             onAuthenticated={handleAuthComplete}
           />
@@ -393,6 +395,10 @@
         </section>
       {/if}
     {/if}
+
+    <div class="join-legal-foot">
+      <LegalLinks variant="footer" newTab />
+    </div>
   </div>
 </div>
 
@@ -728,6 +734,10 @@
     width: 100%;
     height: 38px;
     font-size: 13px;
+  }
+
+  .join-legal-foot {
+    margin-top: 6px;
   }
 
   /* Loading skeletons */

@@ -24,6 +24,7 @@ type ItemizedHandlers struct {
 	cfg                 config.Config
 	receiptSvc          *receipt.Service
 	scanUserLimiter     *userDailyRateLimiter
+	scanGlobalLimiter   *userDailyRateLimiter
 	lastOrphanPurgeUnix atomic.Int64
 }
 
@@ -32,11 +33,20 @@ func NewItemizedHandlers(st *store.Store, cfg config.Config, receiptSvc *receipt
 	if receiptSvc == nil {
 		receiptSvc = receipt.NewService(nil, cfg.ReceiptMaxUploadBytes)
 	}
+	userDailyLimit := cfg.ReceiptUserDailyLimit
+	if userDailyLimit < 1 {
+		userDailyLimit = defaultUserDailyScanLimit
+	}
+	var globalLimiter *userDailyRateLimiter
+	if cfg.ReceiptGlobalDailyLimit > 0 {
+		globalLimiter = newUserDailyRateLimiter(cfg.ReceiptGlobalDailyLimit, defaultUserDailyScanWindow)
+	}
 	return &ItemizedHandlers{
-		store:           st,
-		cfg:             cfg,
-		receiptSvc:      receiptSvc,
-		scanUserLimiter: newUserDailyRateLimiter(defaultUserDailyScanLimit, defaultUserDailyScanWindow),
+		store:             st,
+		cfg:               cfg,
+		receiptSvc:        receiptSvc,
+		scanUserLimiter:   newUserDailyRateLimiter(userDailyLimit, defaultUserDailyScanWindow),
+		scanGlobalLimiter: globalLimiter,
 	}
 }
 
@@ -589,6 +599,18 @@ func buildItemizedDetailResponse(
 	members := detail.Members
 	if members == nil {
 		members = []domain.GroupMember{}
+	} else if !canAssignOthers {
+		// Expense-only share-link guests may only view the expense payer's payout details.
+		payerID := detail.Expense.PaidByMemberID
+		sanitized := make([]domain.GroupMember, len(members))
+		for i, m := range members {
+			if m.ID != payerID {
+				m.PaymentMethod = ""
+				m.PaymentHandle = ""
+			}
+			sanitized[i] = m
+		}
+		members = sanitized
 	}
 	summary := detail.Summary
 	if summary.Members == nil {

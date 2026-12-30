@@ -106,6 +106,66 @@ func buildOpenAPISpec() map[string]any {
 					},
 				},
 			},
+			"/api/v1/auth/providers": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Auth"},
+					"summary":     "List enabled authentication providers",
+					"operationId": "getAuthProviders",
+					"security":    []map[string]any{},
+					"responses": map[string]any{
+						"200": map[string]any{
+							"description": "Enabled authentication providers",
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{
+										"type": "object",
+										"properties": map[string]any{
+											"google":   map[string]any{"type": "boolean"},
+											"password": map[string]any{"type": "boolean"},
+										},
+										"required": []string{"google", "password"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			"/api/v1/auth/google/start": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Auth"},
+					"summary":     "Start Google OAuth 2.0 + OIDC (PKCE) sign-in flow",
+					"operationId": "startGoogleOAuth",
+					"security":    []map[string]any{},
+					"parameters": []map[string]any{
+						{
+							"name":        "next",
+							"in":          "query",
+							"required":    false,
+							"description": "Safe same-origin relative path to return to after Google sign-in (e.g. /join/<token> or /e/<token>)",
+							"schema":      map[string]any{"type": "string"},
+						},
+					},
+					"responses": map[string]any{
+						"302": map[string]any{"description": "Redirect to Google authorization endpoint"},
+						"429": errorResponse("Rate limited"),
+						"503": errorResponse("Google OAuth is not configured"),
+					},
+				},
+			},
+			"/api/v1/auth/google/callback": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Auth"},
+					"summary":     "Handle Google OAuth 2.0 + OIDC callback and mint browser session",
+					"operationId": "googleOAuthCallback",
+					"security":    []map[string]any{},
+					"responses": map[string]any{
+						"302": map[string]any{"description": "Redirect back to safe next path with session cookie set (and ?welcome=1 for newly created accounts)"},
+						"429": errorResponse("Rate limited"),
+						"503": errorResponse("Google OAuth is not configured"),
+					},
+				},
+			},
 			"/api/v1/auth/signup": map[string]any{
 				"post": map[string]any{
 					"tags":        []string{"Auth"},

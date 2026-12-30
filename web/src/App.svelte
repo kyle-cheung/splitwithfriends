@@ -14,6 +14,8 @@
   import InviteModal from './lib/components/InviteModal.svelte';
   import JoinView from './lib/components/JoinView.svelte';
   import LandingView from './lib/components/landing/LandingView.svelte';
+  import LegalPage from './lib/components/LegalPage.svelte';
+  import OnboardingPayoutModal from './lib/components/OnboardingPayoutModal.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
   import ScanReceiptModal, {
     type ScanReceiptOpenOptions,
@@ -72,6 +74,11 @@
   );
   let pendingGroupName = $state(readPendingGroupName());
 
+  let legalPage = $derived.by<'terms' | 'privacy' | null>(() => {
+    const match = pathname.match(/^\/(terms|privacy)\/?$/);
+    return match ? (match[1] as 'terms' | 'privacy') : null;
+  });
+
   let joinToken = $derived.by<string | null>(() => {
     const match = pathname.match(/^\/join\/([^/?#]+)\/?$/);
     if (!match) return null;
@@ -113,7 +120,9 @@
   let settingsInitialTab = $state<'profile' | 'tokens'>('profile');
   let commandPaletteOpen = $state(false);
   let shortcutsOpen = $state(false);
+  let onboardingPayoutOpen = $state(false);
   let settleContext = $state<SettleContext | null>(null);
+  let handledOAuthQuery = false;
 
   let mobileSidebarOpen = $state(false);
   let mobileRightPanelOpen = $state(false);
@@ -175,8 +184,13 @@
       : (activeGroup?.simplify_debts ?? true),
   );
 
+  let initStarted = false;
+
   onMount(() => {
-    void appState.init();
+    if (legalPage === null) {
+      initStarted = true;
+      void appState.init();
+    }
 
     const handlePopstate = () => {
       pathname = window.location.pathname;
@@ -249,6 +263,76 @@
       document.removeEventListener('visibilitychange', handleBackgroundSync);
       window.removeEventListener('focus', handleBackgroundSync);
     };
+  });
+
+  // Lazily initialize app session when navigating from a public legal page back into the app
+  $effect(() => {
+    if (legalPage === null && !initStarted && !appState.authChecked) {
+      initStarted = true;
+      void appState.init();
+    }
+  });
+
+  // Handle one-shot OAuth callback query parameters (?auth_error=..., ?welcome=1, ?linked=1)
+  $effect(() => {
+    if (!appState.authChecked || handledOAuthQuery || typeof window === 'undefined') return;
+    handledOAuthQuery = true;
+
+    const url = new URL(window.location.href);
+    const authError = url.searchParams.get('auth_error');
+    const welcome = url.searchParams.get('welcome');
+    const linked = url.searchParams.get('linked');
+    let mutated = false;
+
+    if (authError) {
+      mutated = true;
+      url.searchParams.delete('auth_error');
+      switch (authError) {
+        case 'google_cancelled':
+          toast.info('Google sign-in was cancelled.');
+          break;
+        case 'google_state_expired':
+          toast.error('Google sign-in expired. Please try again.');
+          break;
+        case 'google_email_unverified':
+          toast.error('Your Google account email must be verified to sign in.');
+          break;
+        case 'google_account_conflict':
+          toast.error('This email is already linked to a different Google account.');
+          break;
+        default:
+          toast.error('Could not complete Google sign-in. Please try again.');
+          break;
+      }
+    }
+
+    if (linked === '1') {
+      mutated = true;
+      url.searchParams.delete('linked');
+      toast.info(
+        'Google account linked. For security, your old password, sessions, API tokens, and payout details were cleared.',
+      );
+      if (appState.user && !appState.user.payment_method) {
+        onboardingPayoutOpen = true;
+      }
+    }
+
+    if (welcome === '1') {
+      mutated = true;
+      url.searchParams.delete('welcome');
+      if (appState.user && !appState.user.payment_method) {
+        onboardingPayoutOpen = true;
+      }
+    }
+
+    if (mutated) {
+      const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+      try {
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {
+        // Ignore history restrictions.
+      }
+    }
   });
 
   // Reset transient UI state when switching active groups
@@ -460,9 +544,27 @@
 
   function handleNavigateHome(): void {
     navigateToRoot();
+    if (!initStarted && !appState.authChecked) {
+      initStarted = true;
+      void appState.init();
+      return;
+    }
     if (appState.user && appState.groups.length === 0) {
       void appState.loadGroups();
     }
+  }
+
+  function handleNavigateLegal(page: 'terms' | 'privacy', hash?: string): void {
+    const targetPath = `/${page}`;
+    const targetUrl = hash ? `${targetPath}${hash.startsWith('#') ? hash : `#${hash}`}` : targetPath;
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.pushState({}, '', targetUrl);
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+    pathname = targetPath;
   }
 
   async function handleSharedAuthenticated(user: User): Promise<void> {
@@ -586,7 +688,7 @@
 
   function canRunBackgroundSync(): boolean {
     if (!appState.authChecked || !appState.user || !appState.activeGroupId) return false;
-    if (joinToken !== null || sharedToken !== null) return false;
+    if (legalPage !== null || joinToken !== null || sharedToken !== null) return false;
     if (
       appState.loadingGroup ||
       creatingExpense ||
@@ -971,6 +1073,7 @@
     return (
       commandPaletteOpen ||
       shortcutsOpen ||
+      onboardingPayoutOpen ||
       createGroupOpen ||
       scanReceiptOpen ||
       inviteOpen ||
@@ -992,7 +1095,15 @@
   }
 
   $effect(() => {
-    if (!appState.authChecked || !appState.user || joinToken !== null || sharedToken !== null) return;
+    if (
+      legalPage !== null ||
+      !appState.authChecked ||
+      !appState.user ||
+      joinToken !== null ||
+      sharedToken !== null
+    ) {
+      return;
+    }
 
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
@@ -1050,6 +1161,11 @@
         if (shortcutsOpen) {
           e.preventDefault();
           shortcutsOpen = false;
+          return;
+        }
+        if (onboardingPayoutOpen) {
+          e.preventDefault();
+          onboardingPayoutOpen = false;
           return;
         }
         if (settleContext !== null) {
@@ -1416,7 +1532,13 @@
   });
 </script>
 
-{#if !appState.authChecked}
+{#if legalPage !== null}
+  <LegalPage
+    page={legalPage}
+    onNavigateHome={handleNavigateHome}
+    onNavigateLegal={handleNavigateLegal}
+  />
+{:else if !appState.authChecked}
   <div class="boot-shell" role="status" aria-label="Loading workspace">
     <div class="boot-card">
       <BrandMark size="lg" />
@@ -1771,6 +1893,13 @@
   <ShortcutsModal
     open={shortcutsOpen}
     onClose={() => (shortcutsOpen = false)}
+  />
+{/if}
+
+{#if appState.user}
+  <OnboardingPayoutModal
+    open={onboardingPayoutOpen}
+    onClose={() => (onboardingPayoutOpen = false)}
   />
 {/if}
 

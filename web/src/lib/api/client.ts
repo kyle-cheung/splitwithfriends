@@ -3,6 +3,7 @@ import type {
   APIToken,
   AddMemberPayload,
   AddMemberResponse,
+  AuthProvidersResponse,
   AuthSessionResponse,
   BalanceSearchParams,
   BalanceSearchResponse,
@@ -196,6 +197,9 @@ function captureSessionCSRF(session: AuthSessionResponse): AuthSessionResponse {
 
 export const api = {
   auth: {
+    async providers(): Promise<AuthProvidersResponse> {
+      return request<AuthProvidersResponse>('/auth/providers');
+    },
     async me(): Promise<AuthSessionResponse> {
       const res = await request<AuthSessionResponse>('/auth/me');
       return captureSessionCSRF(res);
@@ -702,6 +706,17 @@ export function getOrCreateExpenseShareLink(
 
 export function getSharedExpense(token: string): Promise<SharedExpenseResponse> {
   return api.shared.get(token);
+}
+
+export function getGoogleAuthStartUrl(nextPath?: string): string {
+  const safeNext =
+    nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//')
+      ? nextPath
+      : '/';
+  if (safeNext === '/') {
+    return `${API_BASE}/auth/google/start`;
+  }
+  return `${API_BASE}/auth/google/start?next=${encodeURIComponent(safeNext)}`;
 }
 
 export function joinSharedExpense(

@@ -944,6 +944,105 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 	}
 }
 
+func TestItemizedV2_GuestPayoutHandlesLimitedToPayer(t *testing.T) {
+	env := newItemizedTestEnv(t, receipt.NewMockExtractor(), 2*1024*1024)
+	alice := env.registerUser(t, "Alice", "alice@example.com", "venmo", "@alice-payer")
+	bob := env.registerUser(t, "Bob", "bob@example.com", "zelle", "bob-private@example.com")
+	charlie := env.registerUser(t, "Charlie", "charlie@example.com", "cashapp", "$charlie-guest")
+
+	// Alice creates a group and invites Bob as a full group member.
+	grp := env.createGroup(t, alice, "Dinner Club", "USD", nil)
+	groupID := grp.ID
+	aliceMemID := memberIDByName(t, grp.Members, "Alice")
+
+	invRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/invites", nil, nil, alice.cookie)
+	if invRec.Code != http.StatusOK {
+		t.Fatalf("get invite link failed (%d): %s", invRec.Code, invRec.Body.String())
+	}
+	var invResp struct {
+		InviteToken string `json:"invite_token"`
+	}
+	if err := json.Unmarshal(invRec.Body.Bytes(), &invResp); err != nil {
+		t.Fatalf("decode invite: %v", err)
+	}
+	bobJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/join/"+invResp.InviteToken, map[string]any{
+		"display_name": "Bob",
+	}, bob.headers(), bob.cookie)
+	if bobJoinRec.Code != http.StatusOK {
+		t.Fatalf("bob join group failed (%d): %s", bobJoinRec.Code, bobJoinRec.Body.String())
+	}
+
+	// Alice creates an itemized expense (she is payer; Bob is NOT on the bill) and generates a share link.
+	expRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses/itemized", map[string]any{
+		"title":             "Sushi Night",
+		"paid_by_member_id": aliceMemID,
+		"items":             []map[string]any{{"description": "Omakase", "quantity": 1, "amount_minor": 6000}},
+	}, alice.headers(), alice.cookie)
+	if expRec.Code != http.StatusCreated {
+		t.Fatalf("create itemized expense failed (%d): %s", expRec.Code, expRec.Body.String())
+	}
+	var expDetail itemizedDetailResponse
+	if err := json.Unmarshal(expRec.Body.Bytes(), &expDetail); err != nil {
+		t.Fatalf("decode expense: %v", err)
+	}
+	expID := expDetail.Expense.ID
+	itemID := expDetail.Items[0].ID
+
+	shareRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+expID+"/share-link", map[string]any{}, alice.headers(), alice.cookie)
+	if shareRec.Code != http.StatusOK {
+		t.Fatalf("create share link failed (%d): %s", shareRec.Code, shareRec.Body.String())
+	}
+	var shareResp shareLinkResponse
+	if err := json.Unmarshal(shareRec.Body.Bytes(), &shareResp); err != nil {
+		t.Fatalf("decode share link: %v", err)
+	}
+
+	// Charlie joins via share link as an expense_only guest.
+	charlieJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+shareResp.ShareToken+"/join", map[string]any{
+		"display_name": "Charlie",
+	}, charlie.headers(), charlie.cookie)
+	if charlieJoinRec.Code != http.StatusOK {
+		t.Fatalf("charlie shared join failed (%d): %s", charlieJoinRec.Code, charlieJoinRec.Body.String())
+	}
+
+	// 1. Guest GET /expenses/{id}/itemized must expose payer's handle ONLY (never Bob's or other members').
+	guestDetailRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+expID+"/itemized", nil, nil, charlie.cookie)
+	if guestDetailRec.Code != http.StatusOK {
+		t.Fatalf("charlie GET itemized failed (%d): %s", guestDetailRec.Code, guestDetailRec.Body.String())
+	}
+	if !strings.Contains(guestDetailRec.Body.String(), "@alice-payer") {
+		t.Fatalf("expected guest itemized response to include payer handle @alice-payer")
+	}
+	if strings.Contains(guestDetailRec.Body.String(), "bob-private@example.com") {
+		t.Fatalf("SECURITY VIOLATION: guest GET /itemized leaked non-payer Bob's payout handle: %s", guestDetailRec.Body.String())
+	}
+
+	// 2. Guest PUT /expenses/{id}/items/{itemId}/claims must also keep non-payer handles blank.
+	onTrue := true
+	guestClaimRec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+itemID+"/claims", map[string]any{
+		"unit_index": 1,
+		"on":         onTrue,
+	}, charlie.headers(), charlie.cookie)
+	if guestClaimRec.Code != http.StatusOK {
+		t.Fatalf("charlie PUT claims failed (%d): %s", guestClaimRec.Code, guestClaimRec.Body.String())
+	}
+	if !strings.Contains(guestClaimRec.Body.String(), "@alice-payer") {
+		t.Fatalf("expected guest claims response to include payer handle @alice-payer")
+	}
+	if strings.Contains(guestClaimRec.Body.String(), "bob-private@example.com") {
+		t.Fatalf("SECURITY VIOLATION: guest PUT /claims leaked non-payer Bob's payout handle: %s", guestClaimRec.Body.String())
+	}
+
+	// 3. Full group member Alice still sees Bob's payout handle.
+	aliceDetailRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+expID+"/itemized", nil, nil, alice.cookie)
+	if aliceDetailRec.Code != http.StatusOK {
+		t.Fatalf("alice GET itemized failed (%d): %s", aliceDetailRec.Code, aliceDetailRec.Body.String())
+	}
+	if !strings.Contains(aliceDetailRec.Body.String(), "bob-private@example.com") {
+		t.Fatalf("expected full group member Alice to still see Bob's payout handle")
+	}
+}
+
 func TestItemizedV2_ReceiptScanErrorCases(t *testing.T) {
 	// Unconfigured provider -> 503 RECEIPT_SCAN_UNAVAILABLE.
 	unconfEnv := newItemizedTestEnv(t, nil, 1024*1024)

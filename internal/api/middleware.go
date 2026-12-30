@@ -23,11 +23,12 @@ const (
 
 // Principal represents the authenticated caller attached to a request context.
 type Principal struct {
-	User       *domain.User
-	AuthMethod string // "session" or "bearer"
-	CSRFToken  string
-	Scopes     map[string]bool
-	TokenID    string
+	User             *domain.User
+	AuthMethod       string // "session" or "bearer"
+	CSRFToken        string
+	SessionTokenHash string
+	Scopes           map[string]bool
+	TokenID          string
 }
 
 // HasScope reports whether the principal is authorized for the given scope.
@@ -99,9 +100,10 @@ func Authenticate(authSvc *auth.Service, next http.Handler) http.Handler {
 		if cookie, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
 			if user, csrfToken, err := authSvc.LookupSession(r.Context(), cookie.Value); err == nil {
 				principal := &Principal{
-					User:       user,
-					AuthMethod: AuthMethodSession,
-					CSRFToken:  csrfToken,
+					User:             user,
+					AuthMethod:       AuthMethodSession,
+					CSRFToken:        csrfToken,
+					SessionTokenHash: auth.HashToken(strings.TrimSpace(cookie.Value)),
 				}
 				r = r.WithContext(ContextWithPrincipal(r.Context(), principal))
 			}

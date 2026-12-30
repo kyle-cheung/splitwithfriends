@@ -12,7 +12,7 @@ internal/
   split/                    # Pure-logic Split Engine (equal/exact/percentage/itemized/backfill) & Ledger/Balances engine
   fx/                       # Historical daily FX providers, singleflight cache service & exact big.Rat conversions
   receipt/                  # Multimodal AI receipt extraction (Gemini/OpenAI/Mock), image validation & deterministic reconciliation
-  auth/                     # Users, bcrypt (with constant-time dummy hash), sessions, scoped swf_ API tokens
+  auth/                     # Users, bcrypt (with constant-time dummy hash), Google OAuth 2.0 + OIDC (PKCE + RS256 JWKS), sessions, scoped swf_ API tokens
   store/                    # SQLite connection, embedded SQL migrations, transactional persistence
     migrations/
       001_init.sql                 # Initial 10-table schema + indexes
@@ -20,6 +20,7 @@ internal/
       003_itemized_expenses.sql    # Itemized columns/tables, durable share_token, discrete unit claims, receipts, access_scope, share grants + indexes
       004_expense_audit_events.sql # Per-expense immutable audit trail table + hash chain + indexes
       005_group_emoji.sql          # Optional persisted group emoji column (`groups.emoji`)
+      006_oauth_identities.sql     # External OAuth/OIDC identities (user_identities) + user_id index
     audit.go                       # Transactional audit event writer & paginated history query
   api/                      # HTTP router, middleware, rate limiter, idempotency, handlers, OpenAPI 3.1, SPA server
 web/
@@ -44,10 +45,11 @@ Incoming HTTP Request
                                  # canonicalizes path before redacting /join/<tok>, /api/v1/join/<tok>,
                                  # /claim/<tok>, /api/v1/claim/<tok>, /e/<tok>, /api/v1/shared/<tok>
   3. RecoverMiddleware           # Catches panics -> logs stack with redacted path -> 500 JSON on /api/* & /healthz
-  4. routeRateLimitMiddleware    # Per-IP token bucket (X-Forwarded-For / RemoteAddr):
-                                 #   /api/v1/auth/{login,signup,register}:             20/min, burst 30
-                                 #   /api/v1/join/*, /api/v1/claim/*, /api/v1/shared/*: 30/min, burst 40
-                                 #   /api/v1/receipts/scan:                            15/min, burst 20
+  4. routeRateLimitMiddleware    # Per-IP token bucket (proxy-safe clientIP via TRUST_PROXY_HEADERS):
+                                 #   /api/v1/auth/{login,signup,register,google/start,google/callback}: 20/min, burst 30
+                                 #   /api/v1/join/*, /api/v1/claim/*, /api/v1/shared/*:                 30/min, burst 40
+                                 #   /api/v1/receipts/scan:                                             15/min, burst 20
+                                 #   /api/v1/* (general fallback):                                      120/min, burst 240
   5. Authenticate                # Checks Authorization: Bearer first (401 immediately if invalid/revoked);
                                  # else checks swf_session cookie -> attaches *Principal to context
   6. http.ServeMux               # Method+path dispatch:
@@ -71,12 +73,13 @@ Managed in [`internal/store/db.go`](../internal/store/db.go):
 - **Embedded migrations:** `//go:embed migrations/*.sql` runs pending files alphabetically inside per-file transactions, tracked in `schema_migrations(version, applied_at)`. Before applying pending migrations, the runner executes `PRAGMA foreign_keys=OFF;` outside transactions so SQLite table rebuilds (e.g., rebuilding `expenses` in `003_itemized_expenses.sql`) succeed cleanly, then immediately re-enables `PRAGMA foreign_keys=ON;` and validates `PRAGMA foreign_key_check;` (aborting startup if any violation exists).
 - **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`, `itm_`, `rcp_`, `evt_`).
 
-## Relational Schema (17 Tables Across 5 Migrations)
+## Relational Schema (18 Tables Across 6 Migrations)
 
-Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql), and [`internal/store/migrations/005_group_emoji.sql`](../internal/store/migrations/005_group_emoji.sql) (`schema_migrations` plus 16 application tables):
+Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql), [`internal/store/migrations/005_group_emoji.sql`](../internal/store/migrations/005_group_emoji.sql), and [`internal/store/migrations/006_oauth_identities.sql`](../internal/store/migrations/006_oauth_identities.sql) (`schema_migrations` plus 17 application tables):
 
 ```text
-users (1) ──< sessions
+users (1) ──< user_identities (provider, provider_subject)
+      (1) ──< sessions
       (1) ──< api_tokens
       (1) ──< idempotency_keys
       (1) ──< group_members (nullable user_id, access_scope) >── (1) groups
@@ -93,7 +96,8 @@ users (1) ──< sessions
 
 | Table | Purpose & Key Columns |
 | :--- | :--- |
-| `users` | Registered accounts (`id`, `name`, `email` UNIQUE, `password_hash`, `payment_method`, `payment_handle`). |
+| `users` | Registered accounts (`id`, `name`, `email` UNIQUE, `password_hash` — empty string for SSO-only accounts, `payment_method`, `payment_handle`). |
+| `user_identities` | Linked OAuth/OIDC identities (`id` `oid_`, `provider` `'google'`, `provider_subject`, `user_id` FK → `users(id)`, `email`, `UNIQUE(provider, provider_subject)`). |
 | `sessions` | Browser sessions keyed by SHA-256 `token_hash` (`user_id`, `csrf_token`, `expires_at`). |
 | `api_tokens` | Scoped personal access tokens (`id`, `user_id`, `name`, `token_prefix`, `token_hash` UNIQUE, `scopes` JSON array, `last_used_at`, `revoked_at`). |
 | `idempotency_keys` | Cached POST responses keyed by `(key, user_id)` storing `(method, path, response_code, response_body)`. |
@@ -115,6 +119,7 @@ users (1) ──< sessions
 - `002_fx_rates.sql`: `idx_fx_rates_pair_date`.
 - `003_itemized_expenses.sql`: `idx_expense_items_expense_pos`, `idx_expense_item_claims_member_id`, `idx_expense_receipts_expense_id`, `idx_expense_receipts_group_id`, `idx_expense_share_grants_member_id`.
 - `004_expense_audit_events.sql`: `idx_expense_audit_events_expense_seq` `(expense_id, seq DESC)`, `idx_expense_audit_events_group_id` `(group_id)`.
+- `005_oauth_identities.sql`: `idx_user_identities_user_id`.
 
 ## Railway Deployment & Scaling to Postgres
 
@@ -126,8 +131,9 @@ users (1) ──< sessions
   - Persistent Railway volume mounted at `/data` (`DB_PATH=/data/split.db`, `PORT=8080`, `APP_ENV=production`).
   - Healthcheck: `GET /healthz` (`healthcheckTimeout = 30`, `restartPolicyType = "ON_FAILURE"`).
 - **Environment variables ([`internal/config/config.go`](../internal/config/config.go)):**
-  - **Core:** `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for `/join/...` invite & `/e/...` shared expense URLs; defaults to `http://localhost:<PORT>` when unset), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`).
-  - **Receipt AI Extraction:** `RECEIPT_AI_PROVIDER` (`auto` | `gemini` | `openai` | `mock`, default `auto` — selects Gemini if `GEMINI_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else returns `503 RECEIPT_SCAN_UNAVAILABLE`), `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-4o-mini`), `RECEIPT_SCAN_TIMEOUT_SECONDS` (default `30`, clamped `5–55` to stay cleanly inside the HTTP server's `WriteTimeout: 60s`), `RECEIPT_MAX_UPLOAD_BYTES` (default `5242880` / 5 MiB, clamped `256 KiB–5 MiB`, aligned with `http.MaxBytesReader`), plus optional `GEMINI_BASE_URL` / `OPENAI_BASE_URL` overrides.
+  - **Core:** `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for `/join/...` invite, `/e/...` shared expense, and Google OAuth callback URLs; defaults to `http://localhost:<PORT>` when unset), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`), `TRUST_PROXY_HEADERS` (`auto` | `cloudflare` | `xff` | `none`, default `auto` — `auto`/`xff` picks the rightmost public IP in `X-Forwarded-For` to defeat left-side spoofing while skipping internal proxy hops; `cloudflare` trusts `CF-Connecting-IP`).
+  - **Auth & Google SSO:** `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` (optional — enables Google OAuth 2.0 + OIDC PKCE when both are set; hidden otherwise), `AUTH_PASSWORD_ENABLED` (default `true`; set `false` to restrict sign-in/sign-up to Google SSO only).
+  - **Receipt AI Extraction:** `RECEIPT_AI_PROVIDER` (`auto` | `gemini` | `openai` | `mock`, default `auto` — selects Gemini if `GEMINI_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else returns `503 RECEIPT_SCAN_UNAVAILABLE`), `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-4o-mini`), `RECEIPT_SCAN_TIMEOUT_SECONDS` (default `30`, clamped `5–55` to stay cleanly inside the HTTP server's `WriteTimeout: 60s`), `RECEIPT_MAX_UPLOAD_BYTES` (default `5242880` / 5 MiB, clamped `256 KiB–5 MiB`, aligned with `http.MaxBytesReader`), `RECEIPT_USER_DAILY_LIMIT` (default `50`, clamped `1–1000`), `RECEIPT_GLOBAL_DAILY_LIMIT` (default `500`, clamped `0–100000`, `0` disables global cap), plus optional `GEMINI_BASE_URL` / `OPENAI_BASE_URL` overrides.
 - **When to stay on SQLite vs. move to Postgres:**
   - SQLite WAL on a single Railway service + volume easily handles personal, friend-group, and small public deployments (thousands of groups, sub-millisecond reads, zero external DB ops).
   - Migrate `internal/store` to Postgres **only** if you need multi-replica horizontal scaling behind a load balancer, zero-downtime rolling deploys with concurrent writers across instances, or heavy concurrent write throughput (>~500 write tx/sec).
