@@ -18,7 +18,7 @@ func RegisterOpenAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/openapi.json", ServeOpenAPISpec)
 }
 
-// ServeOpenAPISpec serves the SplitWithFriends OpenAPI 3.1.0 JSON specification.
+// ServeOpenAPISpec serves the Receipt Club OpenAPI 3.1.0 JSON specification.
 func ServeOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	openAPISpecOnce.Do(func() {
 		spec := buildOpenAPISpec()
@@ -71,7 +71,7 @@ func buildOpenAPISpec() map[string]any {
 	return map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
-			"title":   "SplitWithFriends API",
+			"title":   "Receipt Club API",
 			"version": "1.0.0",
 			"description": "Self-hosted group expense splitting API designed for both web clients and programmatic agents. " +
 				"All monetary values are represented as exact integer minor units (`*_minor`, e.g. cents for USD/CAD/EUR, whole units for 0-decimal currencies like VND/JPY/KRW/IDR/TWD). " +

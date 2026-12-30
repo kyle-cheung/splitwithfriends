@@ -1,4 +1,4 @@
-# SplitWithFriends
+# Receipt Club
 
 Self-hosted group expense splitting built as a single Go binary with an embedded Svelte SPA and local SQLite (WAL mode). No external database, Redis, or third-party auth required.
 

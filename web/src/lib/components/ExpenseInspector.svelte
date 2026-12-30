@@ -77,6 +77,12 @@
     currentMemberId: string | null;
     settlements: Settlement[];
     saving?: boolean;
+    forceMobile?: boolean;
+    backLabel?: string;
+    hideBackfillNotice?: boolean;
+    hideBackfill?: boolean;
+    hideSettle?: boolean;
+    inertSettle?: boolean;
     onClose: () => void;
     onUpdateExpense: (
       expenseId: string,
@@ -99,6 +105,12 @@
     currentMemberId,
     settlements,
     saving = false,
+    forceMobile = false,
+    backLabel = 'Balances',
+    hideBackfillNotice = false,
+    hideBackfill = false,
+    hideSettle = false,
+    inertSettle = false,
     onClose,
     onUpdateExpense,
     onDeleteExpense,
@@ -143,7 +155,7 @@
 
   onMount(() => {
     const handleResize = () => {
-      if (window.innerWidth >= 768 && mobileEditing) {
+      if (!forceMobile && window.innerWidth >= 768 && mobileEditing) {
         mobileEditing = false;
       }
     };
@@ -434,10 +446,17 @@
     }),
   );
 
+  function formatYouLabel(name: string, isCurrent: boolean): string {
+    if (isCurrent && name.trim().toLowerCase() !== 'you') {
+      return `${name} (you)`;
+    }
+    return name;
+  }
+
   let memberOptions = $derived<PopoverSelectOption[]>(
     members.map((m) => ({
       value: m.id,
-      label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
+      label: formatYouLabel(m.display_name, m.id === currentMemberId),
       sublabel: m.user_id ? undefined : 'Unclaimed',
     })),
   );
@@ -445,7 +464,7 @@
   function memberDisplayName(memberId: string, fallback?: string): string {
     const m = memberMap.get(memberId);
     const base = m?.display_name ?? fallback ?? 'Member';
-    return memberId === currentMemberId ? `${base} (you)` : base;
+    return formatYouLabel(base, memberId === currentMemberId);
   }
 
   function memberShortName(memberId: string, fallback?: string): string {
@@ -683,12 +702,12 @@
   }
 </script>
 
-<div class="ei-root">
+<div class="ei-root {forceMobile ? 'ei-force-mobile' : ''}">
   <!-- Header -->
   <header class="ei-header">
     <button type="button" class="ei-back-btn" onclick={onClose}>
       <Icon name="chevron-left" size={14} strokeWidth={2} />
-      <span>Balances</span>
+      <span>{backLabel}</span>
     </button>
 
     <div class="ei-header-right">
@@ -841,6 +860,7 @@
               initialSplits={initialSplitsForEditor}
               resetKey={`${expense.id}-${splitResetNonce}`}
               mode="inline"
+              {hideBackfill}
               {settledByMember}
               onChange={(draft) => {
                 editSplitDraft = draft;
@@ -900,7 +920,7 @@
             <dt class="ei-meta-label">Split</dt>
             <dd class="ei-meta-value ei-meta-split">
               <span class="ei-split-badge">{splitBadgeText}</span>
-              {#if isAllGroupBackfill}
+              {#if isAllGroupBackfill && !hideBackfill && !hideBackfillNotice}
                 <span
                   class="ei-backfill-dot"
                   role="img"
@@ -912,7 +932,7 @@
           </div>
         </dl>
 
-        {#if isAllGroupBackfill}
+        {#if isAllGroupBackfill && !hideBackfill && !hideBackfillNotice}
           <p class="ei-backfill-note">
             <span class="ei-backfill-dot" aria-hidden="true"></span>
             <span>All-group equal split — includes future members with backfill enabled.</span>
@@ -1006,7 +1026,7 @@
         <section class="ei-section" aria-label="Split breakdown">
           <div class="ei-section-head">
             <span class="ei-section-title">Split breakdown</span>
-            {#if settlementSummary}
+            {#if !hideSettle && !inertSettle && settlementSummary}
               <span
                 class="ei-section-sub mono-num {settlementSummary.allSettled ? 'text-pos' : ''}"
               >
@@ -1047,13 +1067,29 @@
                   {:else if row.isSettled}
                     <span class="ei-badge settled">Settled ✓</span>
                   {:else if row.remaining > 0}
-                    <button
-                      type="button"
-                      class="ei-settle-btn"
-                      onclick={() => onSettleSplit(expense, row.sp.member_id)}
-                    >
-                      Settle
-                    </button>
+                    {#if !hideSettle}
+                      {#if inertSettle}
+                        <button
+                          type="button"
+                          class="ei-settle-btn ei-settle-inert"
+                          aria-disabled="true"
+                          tabindex={-1}
+                          onclick={(e) => {
+                            e.preventDefault();
+                          }}
+                        >
+                          Settle
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          class="ei-settle-btn"
+                          onclick={() => onSettleSplit(expense, row.sp.member_id)}
+                        >
+                          Settle
+                        </button>
+                      {/if}
+                    {/if}
                   {:else}
                     <span class="ei-badge muted mono-num">
                       {formatMinor(0, expense.settle_currency)}
@@ -1648,6 +1684,16 @@
     color: var(--ink-inverse);
   }
 
+  .ei-settle-btn.ei-settle-inert {
+    cursor: default;
+  }
+
+  .ei-settle-btn.ei-settle-inert:hover {
+    background: var(--bg-canvas);
+    border-color: var(--border-hairline);
+    color: var(--ink-primary);
+  }
+
   /* Linked Settlement History */
   .ei-history-list {
     display: flex;
@@ -1814,6 +1860,15 @@
     color: var(--neg-ink);
     border-color: var(--neg-border);
     background: var(--neg-bg);
+  }
+
+  .ei-root.ei-force-mobile .ei-mobile-edit-btn {
+    display: inline-flex;
+  }
+
+  .ei-root.ei-force-mobile .ei-desktop-only,
+  .ei-root.ei-force-mobile .ei-inline-tip {
+    display: none;
   }
 
   @media (max-width: 767px) {

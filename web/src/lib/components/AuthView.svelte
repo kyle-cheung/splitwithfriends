@@ -13,16 +13,22 @@
   interface Props {
     initialMode?: 'login' | 'register';
     subtitle?: string;
+    pendingGroupName?: string;
     onAuthenticated?: () => void;
+    onBackToLanding?: () => void;
     embedded?: boolean;
   }
 
   let {
     initialMode = 'login',
     subtitle,
+    pendingGroupName = '',
     onAuthenticated,
+    onBackToLanding,
     embedded = false,
   }: Props = $props();
+
+  let trimmedPendingGroupName = $derived(pendingGroupName.trim());
 
   let mode = $state<'login' | 'register'>('login');
   let name = $state('');
@@ -114,25 +120,39 @@
 </script>
 
 <div class="auth-shell {embedded ? 'embedded' : ''}">
-  <div class="auth-card">
-    {#if !embedded}
-      <div class="auth-brand">
-        <span class="brand-mark" aria-hidden="true">
-          <Icon name="scale" size={14} strokeWidth={2.1} />
-        </span>
-        <span class="brand-name">SplitWithFriends</span>
-      </div>
+  <div class="auth-stack">
+    {#if !embedded && onBackToLanding}
+      <button type="button" class="auth-back-link" onclick={onBackToLanding}>
+        <Icon name="chevron-left" size={14} strokeWidth={2} />
+        <span>Back to Receipt Club</span>
+      </button>
     {/if}
 
-    {#if subtitle}
-      <p class="auth-subtitle">{subtitle}</p>
-    {:else if !embedded}
-      <p class="auth-subtitle">
-        {mode === 'login'
-          ? 'Sign in to track shared expenses and balances.'
-          : 'Create an account to start splitting expenses cleanly.'}
-      </p>
-    {/if}
+    <div class="auth-card">
+      {#if !embedded}
+        <div class="auth-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <Icon name="scale" size={14} strokeWidth={2.1} />
+          </span>
+          <span class="brand-name">Receipt Club</span>
+        </div>
+      {/if}
+
+      {#if subtitle}
+        <p class="auth-subtitle">{subtitle}</p>
+      {:else if trimmedPendingGroupName}
+        <p class="auth-subtitle">
+          {mode === 'register'
+            ? `Create your account to save “${trimmedPendingGroupName}” and invite friends.`
+            : `Sign in to save “${trimmedPendingGroupName}” and invite friends.`}
+        </p>
+      {:else if !embedded}
+        <p class="auth-subtitle">
+          {mode === 'login'
+            ? 'Sign in to track shared expenses and balances.'
+            : 'Create an account to start splitting expenses cleanly.'}
+        </p>
+      {/if}
 
     <div class="mode-tabs" role="tablist" aria-label="Authentication mode">
       <button
@@ -257,6 +277,7 @@
         {/if}
       </button>
     </form>
+    </div>
   </div>
 </div>
 
@@ -276,9 +297,38 @@
     background: transparent;
   }
 
-  .auth-card {
+  .auth-stack {
     width: 100%;
     max-width: 396px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .auth-shell.embedded .auth-stack {
+    max-width: none;
+  }
+
+  .auth-back-link {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px 4px 2px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
+  }
+
+  .auth-back-link:hover {
+    color: var(--ink-primary);
+    background: var(--bg-hover);
+  }
+
+  .auth-card {
+    width: 100%;
     background: var(--bg-canvas);
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-lg);

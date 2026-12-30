@@ -1,4 +1,4 @@
-# SplitWithFriends — Agent & Contributor Guide
+# Receipt Club — Agent & Contributor Guide
 
 Self-hosted group expense splitting web app and agent-friendly REST API.
 **Stack:** Go 1.25 (`net/http` `ServeMux`) + pure-Go SQLite WAL (`modernc.org/sqlite`) + Svelte 5 (runes, Vite 6, TypeScript) embedded into a single static binary via `//go:embed all:dist` and deployed on Railway.
@@ -64,7 +64,7 @@ kata close <id> --done         # Mark completed work
 ```
 
 Active epics:
-- `0c9e` — MVP: SplitWithFriends Go Web App & Agent API (closed)
+- `0c9e` — MVP: Receipt Club Go Web App & Agent API (closed)
 - `0ja3` — Epic: Itemized Expenses, Receipt Scanning & Collaborative Allocation
 - `yhgb` — Epic: Use-Case-Driven Interactive Marketing Landing Pages (Vacation Expenses, Night Out Downtown, Splitting Dinner)
 - `9ypj` — Phase 2: Textable Receipt Agent, MCP/CLI & Future Quality-of-Life

@@ -550,8 +550,8 @@
     <!-- Minimal Top Bar only for loading / 404 / error states -->
     <header class="se-topbar">
       <button type="button" class="se-brand" onclick={onGoHome}>
-        <span class="se-logo" aria-hidden="true">S</span>
-        <span class="se-brand-name">SplitWithFriends</span>
+        <span class="se-logo" aria-hidden="true">R</span>
+        <span class="se-brand-name">Receipt Club</span>
       </button>
     </header>
   {/if}

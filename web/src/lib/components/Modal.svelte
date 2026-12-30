@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -12,6 +12,9 @@
     closeOnEscape?: boolean;
     hideCloseButton?: boolean;
     ariaLabel?: string;
+    portalTarget?: HTMLElement | null;
+    variant?: 'dialog' | 'sheet';
+    autoFocus?: boolean;
     children: Snippet;
     headerExtra?: Snippet;
     footer?: Snippet;
@@ -27,6 +30,9 @@
     closeOnEscape = true,
     hideCloseButton = false,
     ariaLabel,
+    portalTarget = null,
+    variant = 'dialog',
+    autoFocus = true,
     children,
     headerExtra,
     footer,
@@ -39,7 +45,8 @@
   const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
 
   function portal(node: HTMLElement): () => void {
-    document.body.appendChild(node);
+    const target = portalTarget ?? document.body;
+    target.appendChild(node);
     return () => {
       if (node.parentNode) {
         node.parentNode.removeChild(node);
@@ -54,29 +61,37 @@
     }
 
     pointerDownOnBackdrop = false;
-    previouslyFocused = document.activeElement as HTMLElement | null;
+    const shouldAutoFocus = untrack(() => autoFocus);
+    previouslyFocused = shouldAutoFocus
+      ? (document.activeElement as HTMLElement | null)
+      : null;
+    const shouldLockBody = !portalTarget;
     const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (shouldLockBody) {
+      document.body.style.overflow = 'hidden';
+    }
 
-    tick().then(() => {
-      if (!dialogEl) return;
-      const bodyEl = dialogEl.querySelector<HTMLElement>('.modal-body');
-      const autoFocusTarget =
-        dialogEl.querySelector<HTMLElement>(
-          '[data-autofocus]:not([disabled]):not([tabindex="-1"])',
-        ) ??
-        bodyEl?.querySelector<HTMLElement>(
-          'input:not([disabled]):not([readonly]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([tabindex="-1"]), textarea:not([disabled]):not([readonly]):not([tabindex="-1"])',
-        ) ??
-        dialogEl.querySelector<HTMLElement>(
-          'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
-        );
-      if (autoFocusTarget) {
-        autoFocusTarget.focus({ preventScroll: true });
-      } else {
-        dialogEl.focus({ preventScroll: true });
-      }
-    });
+    if (shouldAutoFocus) {
+      tick().then(() => {
+        if (!dialogEl) return;
+        const bodyEl = dialogEl.querySelector<HTMLElement>('.modal-body');
+        const autoFocusTarget =
+          dialogEl.querySelector<HTMLElement>(
+            '[data-autofocus]:not([disabled]):not([tabindex="-1"])',
+          ) ??
+          bodyEl?.querySelector<HTMLElement>(
+            'input:not([disabled]):not([readonly]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([tabindex="-1"]), textarea:not([disabled]):not([readonly]):not([tabindex="-1"])',
+          ) ??
+          dialogEl.querySelector<HTMLElement>(
+            'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
+          );
+        if (autoFocusTarget) {
+          autoFocusTarget.focus({ preventScroll: true });
+        } else {
+          dialogEl.focus({ preventScroll: true });
+        }
+      });
+    }
 
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && closeOnEscape) {
@@ -98,8 +113,12 @@
 
     return () => {
       window.removeEventListener('keydown', handleKeydown);
-      document.body.style.overflow = prevOverflow;
-      previouslyFocused?.focus?.({ preventScroll: true });
+      if (shouldLockBody) {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (shouldAutoFocus) {
+        previouslyFocused?.focus?.({ preventScroll: true });
+      }
     };
   });
 
@@ -121,7 +140,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     {@attach portal}
-    class="modal-backdrop"
+    class="modal-backdrop {portalTarget ? 'modal-contained' : ''} {variant === 'sheet' ? 'modal-variant-sheet' : ''}"
     onpointerdown={handleBackdropPointerDown}
     onclick={handleBackdropClick}
   >
@@ -267,6 +286,32 @@
     flex-shrink: 0;
   }
 
+  :global(.modal-backdrop.modal-contained) {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
+  :global(.modal-backdrop.modal-contained .modal-card) {
+    max-height: calc(100% - 24px);
+  }
+
+  :global(.modal-backdrop.modal-variant-sheet) {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  :global(.modal-backdrop.modal-variant-sheet .modal-card) {
+    width: 100%;
+    max-width: 100%;
+    max-height: 90%;
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    animation: modalSheetIn 180ms var(--ease-out);
+  }
+
   @keyframes modalFadeIn {
     from {
       opacity: 0;
@@ -284,6 +329,25 @@
     to {
       opacity: 1;
       transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes modalSheetIn {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :global(.modal-backdrop),
+    :global(.modal-card),
+    :global(.modal-backdrop.modal-variant-sheet .modal-card) {
+      animation: none;
     }
   }
 </style>

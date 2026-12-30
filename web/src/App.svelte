@@ -12,6 +12,7 @@
   import Icon from './lib/components/Icon.svelte';
   import InviteModal from './lib/components/InviteModal.svelte';
   import JoinView from './lib/components/JoinView.svelte';
+  import LandingView from './lib/components/landing/LandingView.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
   import ScanReceiptModal, {
     type ScanReceiptOpenOptions,
@@ -35,10 +36,40 @@
     User,
   } from './lib/types';
 
+  const PENDING_GROUP_STORAGE_KEY = 'swf_pending_group_name';
+
+  function readPendingGroupName(): string {
+    if (typeof window === 'undefined') return '';
+    try {
+      return (window.sessionStorage.getItem(PENDING_GROUP_STORAGE_KEY) ?? '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function writePendingGroupName(name: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const trimmed = name.trim();
+      if (trimmed) {
+        window.sessionStorage.setItem(PENDING_GROUP_STORAGE_KEY, trimmed);
+      } else {
+        window.sessionStorage.removeItem(PENDING_GROUP_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
+  function clearPendingGroupName(): void {
+    writePendingGroupName('');
+  }
+
   // Client-side route state
   let pathname = $state(
     typeof window !== 'undefined' ? window.location.pathname : '/',
   );
+  let pendingGroupName = $state(readPendingGroupName());
 
   let joinToken = $derived.by<string | null>(() => {
     const match = pathname.match(/^\/join\/([^/?#]+)\/?$/);
@@ -60,8 +91,16 @@
     }
   });
 
+  let authRouteMode = $derived.by<'login' | 'register' | null>(() => {
+    const normalized = pathname.replace(/\/+$/, '') || '/';
+    if (normalized === '/login') return 'login';
+    if (normalized === '/signup' || normalized === '/register') return 'register';
+    return null;
+  });
+
   // Modals, overlays, and responsive drawers
   let createGroupOpen = $state(false);
+  let createGroupInitialName = $state('');
   let scanReceiptOpen = $state(false);
   let scanReceiptInitialTab = $state<'scan' | 'manual'>('scan');
   let scanReceiptInitialTitle = $state('');
@@ -140,6 +179,7 @@
 
     const handlePopstate = () => {
       pathname = window.location.pathname;
+      pendingGroupName = readPendingGroupName();
     };
     const handleResize = () => {
       const mobile = window.innerWidth < 768;
@@ -260,6 +300,25 @@
     }
   });
 
+  // Redirect authenticated users off /login, /signup, /register and resume pending club creation
+  $effect(() => {
+    if (!appState.authChecked || !appState.user) return;
+
+    if (authRouteMode !== null) {
+      navigateToPath('/', true);
+    }
+
+    if (joinToken === null) {
+      const pending = readPendingGroupName();
+      if (pending) {
+        clearPendingGroupName();
+        pendingGroupName = '';
+        createGroupInitialName = pending;
+        createGroupOpen = true;
+      }
+    }
+  });
+
   function isMobileViewport(): boolean {
     return typeof window !== 'undefined' && window.innerWidth < 768;
   }
@@ -365,15 +424,30 @@
     }
   }
 
-  function navigateToRoot(): void {
-    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+  function navigateToPath(nextPath: string, replace = false): void {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
       try {
-        window.history.pushState({}, '', '/');
+        if (replace) {
+          window.history.replaceState({}, '', nextPath);
+        } else {
+          window.history.pushState({}, '', nextPath);
+        }
       } catch {
         // Ignore history restrictions
       }
     }
-    pathname = '/';
+    pathname = nextPath;
+  }
+
+  function navigateToRoot(): void {
+    navigateToPath('/');
+  }
+
+  function handleStartAuth(mode: 'login' | 'register', pendingName = ''): void {
+    const trimmed = pendingName.trim();
+    pendingGroupName = trimmed;
+    writePendingGroupName(trimmed);
+    navigateToPath(mode === 'register' ? '/signup' : '/login');
   }
 
   async function handleJoinComplete(groupId: string): Promise<void> {
@@ -1347,7 +1421,7 @@
       <span class="boot-mark" aria-hidden="true">
         <Icon name="scale" size={16} strokeWidth={2.1} />
       </span>
-      <span class="boot-label">SplitWithFriends</span>
+      <span class="boot-label">Receipt Club</span>
     </div>
   </div>
 {:else if joinToken !== null}
@@ -1365,7 +1439,15 @@
     onGoHome={handleNavigateHome}
   />
 {:else if !appState.user}
-  <AuthView />
+  {#if authRouteMode !== null}
+    <AuthView
+      initialMode={authRouteMode}
+      {pendingGroupName}
+      onBackToLanding={() => navigateToPath('/')}
+    />
+  {:else}
+    <LandingView onStartAuth={handleStartAuth} />
+  {/if}
 {:else}
   <div class="app-shell">
     <!-- Left Sidebar (236px desktop; slide-out overlay drawer on < 768px) -->
@@ -1418,7 +1500,7 @@
           >
             <Icon name="menu" size={18} />
           </button>
-          <span class="empty-mobile-brand">SplitWithFriends</span>
+          <span class="empty-mobile-brand">Receipt Club</span>
         </header>
 
         <section class="empty-workspace" aria-label="Get started">
@@ -1608,7 +1690,11 @@
   <!-- Modals & Command Palette -->
   <CreateGroupModal
     open={createGroupOpen}
-    onClose={() => (createGroupOpen = false)}
+    initialName={createGroupInitialName}
+    onClose={() => {
+      createGroupOpen = false;
+      createGroupInitialName = '';
+    }}
   />
 
   <ScanReceiptModal
