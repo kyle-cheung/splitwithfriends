@@ -473,6 +473,7 @@
   // Drag-down-to-dismiss handle for Balances & Inspector sheets
   function handleSheetDragStart(e: PointerEvent, closeFn: () => void): void {
     if (e.button !== 0) return;
+    cancelAutoplay(); // a handle drag never scrolls the page (touch-action: none) and may not end in a click
     const startY = e.clientY;
     const zoom = frameZoom();
     sheetDragging = true;
@@ -525,6 +526,9 @@
     const el = phoneEl;
     const onTrustedTakeover = (e: Event) => {
       if (!e.isTrusted || !playing) return;
+      // A finger landing on the phone may just be scrolling the page past it. Touch takes over on
+      // `click` instead, which browsers fire for taps but never for scroll gestures.
+      if (e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch') return;
       if (e.type === 'focusin') {
         // Only treat focusin as user takeover if it followed a real keyboard event (e.g. Tab into phone)
         // so programmatic modal autofocus during autoplay never cancels the demo.
@@ -537,7 +541,7 @@
       'pointerdown',
       'keydown',
       'wheel',
-      'touchstart',
+      'click',
       'focusin',
     ];
     if (el) {
@@ -856,6 +860,8 @@
   /* Fixed 340×700 logical phone (~1:2.06, true iPhone proportions). Desktop sizes it with CSS `zoom`,
      which re-lays out text at native resolution (crisp), unlike transform: scale(). */
   .phone-frame {
+    /* The takeover click listener makes the whole frame tappable; don't let iOS flash all of it */
+    -webkit-tap-highlight-color: transparent;
     position: relative;
     box-sizing: border-box;
     flex-shrink: 0;
