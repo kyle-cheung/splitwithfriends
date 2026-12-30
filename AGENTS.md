@@ -66,5 +66,6 @@ kata close <id> --done         # Mark completed work
 Active epics:
 - `0c9e` — MVP: Receipt Club Go Web App & Agent API (closed)
 - `0ja3` — Epic: Itemized Expenses, Receipt Scanning & Collaborative Allocation
+- `bca4` — Epic: Mobile Web Rework (compact composer, bottom bar, real bottom sheets)
 - `yhgb` — Epic: Use-Case-Driven Interactive Marketing Landing Pages (Vacation Expenses, Night Out Downtown, Splitting Dinner)
 - `9ypj` — Phase 2: Textable Receipt Agent, MCP/CLI & Future Quality-of-Life
