@@ -393,8 +393,12 @@
       navigateToPath('/', true);
     }
 
-    // Join/share routes own their entry flow; never resume club creation on top of them.
-    if (joinToken !== null || sharedToken !== null) return;
+    // Join/share routes own their entry flow. Arriving there authenticated (including
+    // an OAuth redirect back to the token URL) abandons any landing club name.
+    if (joinToken !== null || sharedToken !== null) {
+      discardPendingGroupName();
+      return;
+    }
 
     const pending = readPendingGroupName();
     if (pending) {
