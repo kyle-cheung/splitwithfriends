@@ -1335,10 +1335,8 @@
   }
 
   .stack-avatar.unclaimed {
-    background: var(--bg-canvas);
-    border: 1.5px dashed var(--border-strong);
+    border-style: dashed;
     box-shadow: none;
-    color: var(--ink-muted);
   }
 
   .stack-avatar.overflow {
@@ -1661,10 +1659,7 @@
   }
 
   :global(.gh-popover .member-avatar.unclaimed) {
-    background: var(--bg-canvas);
     border-style: dashed;
-    border-color: var(--border-strong);
-    color: var(--ink-muted);
   }
 
   :global(.gh-popover .member-info) {

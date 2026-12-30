@@ -1505,9 +1505,7 @@
                     {#each row.visibleParticipants as p (p.id)}
                       <span
                         class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
-                        style={!p.unclaimed
-                          ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
-                          : undefined}
+                        style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
                       >
                         {p.initials}
                       </span>
@@ -1766,9 +1764,7 @@
               <div class="et-shc-member">
                 <span
                   class="et-shc-avatar {p.unclaimed ? 'unclaimed' : ''}"
-                  style={!p.unclaimed
-                    ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
-                    : undefined}
+                  style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
                 >
                   {p.initials}
                 </span>
@@ -2356,9 +2352,7 @@
 
   .et-paid-wrap.is-unclaimed :global(.ps-trigger.et-payer-select .ps-trigger-badge),
   .et-paid-wrap.is-unclaimed :global(.ps-trigger.et-payer-select .ps-placeholder) {
-    background: var(--bg-canvas);
-    border: 1.5px dashed #9ca3af;
-    color: #6b7280;
+    border-style: dashed;
   }
 
   /* Split column (Internal Backfill Dot + Split Mode + Mini Avatar Stack) */
@@ -2469,9 +2463,7 @@
   }
 
   .et-mini-avatar.unclaimed {
-    background: var(--bg-canvas);
-    border: 1px dashed #9ca3af;
-    color: #6b7280;
+    border-style: dashed;
   }
 
   .et-mini-avatar.overflow {
@@ -3011,9 +3003,7 @@
   }
 
   .et-shc-avatar.unclaimed {
-    background: var(--bg-canvas);
-    border: 1px dashed #9ca3af;
-    color: #6b7280;
+    border-style: dashed;
   }
 
   .et-shc-name-wrap {
