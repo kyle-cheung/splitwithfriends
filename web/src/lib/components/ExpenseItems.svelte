@@ -2928,7 +2928,7 @@
   .ei-av-on {
     background: var(--av-bg);
     color: var(--av-ink);
-    border: 1.5px solid var(--av-ring);
+    border: 1.5px var(--av-border, solid) var(--av-ring);
   }
 
   .ei-av-off {

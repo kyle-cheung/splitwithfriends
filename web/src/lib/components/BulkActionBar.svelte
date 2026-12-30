@@ -85,7 +85,6 @@
           placeholder="Set currency"
           compact
           disabled={busy}
-          searchable={currencyOptions.length > 6}
           ariaLabel="Bulk set currency"
           minWidth={154}
           onSelect={(currency) => {
@@ -99,7 +98,6 @@
           placeholder="Set paid by"
           compact
           disabled={busy}
-          searchable={members.length > 6}
           ariaLabel="Bulk set paid by"
           minWidth={168}
           onSelect={(memberId) => {

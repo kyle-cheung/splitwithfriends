@@ -792,7 +792,6 @@
                     options={currencyOptions}
                     value={editCurrency}
                     disabled={hasActiveSettlements}
-                    searchable={currencyOptions.length > 6}
                     ariaLabel="Expense currency"
                     minWidth={136}
                     onSelect={(val) => {
@@ -833,7 +832,6 @@
                 options={memberOptions}
                 value={editPaidByMemberId}
                 disabled={hasActiveSettlements}
-                searchable={members.length > 6}
                 ariaLabel="Paid by member"
                 minWidth={154}
                 onSelect={(val) => {
@@ -951,11 +949,6 @@
             <span>All-group equal split — includes future members with backfill enabled.</span>
           </p>
         {/if}
-
-        <p class="ei-inline-tip">
-          Edit title, date, payer, split, or amount inline in the table (<kbd>E</kbd>
-          <kbd>D</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>A</kbd>).
-        </p>
       </section>
       {/if}
 
@@ -1534,23 +1527,6 @@
     line-height: 1.35;
   }
 
-  .ei-inline-tip {
-    padding-top: 8px;
-    border-top: 1px solid var(--border-subtle);
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--ink-muted);
-  }
-
-  .ei-inline-tip kbd {
-    min-width: 15px;
-    height: 15px;
-    padding: 0 3px;
-    font-size: 9.5px;
-    box-shadow: none;
-    vertical-align: 1px;
-  }
-
   /* Sections */
   .ei-section {
     display: flex;
@@ -1903,8 +1879,7 @@
     display: inline-flex;
   }
 
-  .ei-root.ei-force-mobile .ei-desktop-only,
-  .ei-root.ei-force-mobile .ei-inline-tip {
+  .ei-root.ei-force-mobile .ei-desktop-only {
     display: none;
   }
 
@@ -1913,8 +1888,7 @@
       display: inline-flex;
     }
 
-    .ei-desktop-only,
-    .ei-inline-tip {
+    .ei-desktop-only {
       display: none;
     }
   }

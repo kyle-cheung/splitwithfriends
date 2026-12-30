@@ -616,7 +616,7 @@
     border-radius: 50%;
     background: var(--bg-subtle);
     border: 1px dashed var(--border-strong);
-    color: var(--ink-primary);
+    color: var(--ink-secondary);
     font-size: 11px;
     font-weight: 600;
     display: inline-flex;

@@ -36,6 +36,8 @@ export interface GroupMember {
   id: string;
   group_id: string;
   user_id: string | null;
+  /** Only sent by shared-expense responses, which omit `user_id` for viewers without access. */
+  is_claimed?: boolean;
   display_name: string;
   role: MemberRole;
   access_scope?: MemberAccessScope;

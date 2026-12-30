@@ -6,6 +6,7 @@ export interface MemberBadge {
   fg: string;
   ring: string;
   dot: string;
+  unclaimed: boolean;
   style: string;
 }
 
@@ -36,8 +37,9 @@ export const MEMBER_BADGE_PALETTE: readonly BadgeColor[] = [
   { bg: '#f1f5f9', fg: '#334155', ring: '#cbd5e1', dot: '#64748b' }, // slate
 ];
 
-function makeStyle(c: BadgeColor): string {
-  return `--av-bg:${c.bg};--av-ink:${c.fg};--av-ring:${c.ring};--av-dot:${c.dot};`;
+function makeStyle(c: BadgeColor, unclaimed = false): string {
+  const border = unclaimed ? 'dashed' : 'solid';
+  return `--av-bg:${c.bg};--av-ink:${c.fg};--av-ring:${c.ring};--av-dot:${c.dot};--av-border:${border};`;
 }
 
 const FALLBACK_COLOR: BadgeColor = {
@@ -47,9 +49,18 @@ const FALLBACK_COLOR: BadgeColor = {
   dot: '#9ca3af',
 };
 
+/** Placeholder seats nobody has claimed: gray fill, muted ink, dashed ring. */
+const UNCLAIMED_COLOR: BadgeColor = {
+  bg: '#f3f4f6',
+  fg: '#4b5563',
+  ring: '#9ca3af',
+  dot: '#6b7280',
+};
+
 export const FALLBACK_MEMBER_BADGE: MemberBadge = {
   initials: '?',
   ...FALLBACK_COLOR,
+  unclaimed: false,
   style: makeStyle(FALLBACK_COLOR),
 };
 
@@ -69,6 +80,7 @@ export function getFallbackBadge(name?: string | null): MemberBadge {
   return {
     initials,
     ...FALLBACK_COLOR,
+    unclaimed: false,
     style: makeStyle(FALLBACK_COLOR),
   };
 }
@@ -82,6 +94,8 @@ function normalizedLetters(name: string): string[] {
  * Builds a deterministic per-group badge map with:
  * - Guaranteed unique colors for every member in groups up to 12 people
  *   (sorted by joined_at, id and assigned sequentially mod 12).
+ * - Neutral, dashed styling for unclaimed seats. They still hold their palette
+ *   slot, so claiming a seat never changes anyone else's color.
  * - Automatic 2-character initials disambiguation on collisions
  *   (e.g., Jacqueleine -> JA, Jay -> JY; identical "Sam"s -> S1, S2).
  */
@@ -218,14 +232,18 @@ export function buildMemberBadgeMap(members: GroupMember[]): Map<string, MemberB
 
   const map = new Map<string, MemberBadge>();
   sorted.forEach((member, idx) => {
-    const color = MEMBER_BADGE_PALETTE[idx % MEMBER_BADGE_PALETTE.length];
+    const unclaimed = !(member.is_claimed ?? member.user_id);
+    const color = unclaimed
+      ? UNCLAIMED_COLOR
+      : MEMBER_BADGE_PALETTE[idx % MEMBER_BADGE_PALETTE.length];
     map.set(member.id, {
       initials: assignedInitials.get(member.id) ?? baseInitials(member.display_name || ''),
       bg: color.bg,
       fg: color.fg,
       ring: color.ring,
       dot: color.dot,
-      style: makeStyle(color),
+      unclaimed,
+      style: makeStyle(color, unclaimed),
     });
   });
 

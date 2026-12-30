@@ -291,6 +291,7 @@
     displayName: string;
     rawDisplayName: string;
     avatarColor: string;
+    unclaimed: boolean;
     initials: string;
     items: CounterpartyTransferItem[];
     convertedNetMinor: number;
@@ -313,6 +314,7 @@
     breakdownId: string;
     isYou: boolean;
     avatarColor: string;
+    unclaimed: boolean;
     initials: string;
     primaryAmountText: string;
     primaryAmountPrefix: string;
@@ -473,6 +475,7 @@
         displayName,
         rawDisplayName: bucket.rawDisplayName,
         avatarColor: badge?.dot ?? FALLBACK_MEMBER_BADGE.dot,
+        unclaimed: badge?.unclaimed ?? false,
         initials: badge?.initials ?? getInitials(bucket.rawDisplayName),
         items: sortedItems,
         convertedNetMinor,
@@ -742,6 +745,7 @@
       breakdownId: breakdownDomId(m.member_id),
       isYou,
       avatarColor: badge?.dot ?? FALLBACK_MEMBER_BADGE.dot,
+      unclaimed: badge?.unclaimed ?? false,
       initials: badge?.initials ?? getInitials(m.display_name),
       primaryAmountText,
       primaryAmountPrefix,
@@ -1891,7 +1895,7 @@
   <div class="bp-ledger-row">
     <div class="bp-ledger-main">
       <span
-        class="bp-peer-avatar"
+        class={['bp-peer-avatar', peer.unclaimed && 'unclaimed']}
         style="--peer-color: {peer.avatarColor}"
         aria-hidden="true"
       >
@@ -2332,12 +2336,14 @@
                 onclick={() => void handleRowClick(row.member.member_id)}
               >
                 <span class="bp-member-left">
-                  <span class="bp-avatar" aria-hidden="true">
+                  <span class={['bp-avatar', row.unclaimed && 'unclaimed']} aria-hidden="true">
                     <span class="bp-avatar-initials">{row.initials}</span>
-                    <span
-                      class="bp-avatar-dot"
-                      style="background: {row.avatarColor}"
-                    ></span>
+                    {#if !row.unclaimed}
+                      <span
+                        class="bp-avatar-dot"
+                        style="background: {row.avatarColor}"
+                      ></span>
+                    {/if}
                   </span>
                   <span class="bp-member-identity">
                     <span class="bp-member-name-row">
@@ -3056,6 +3062,10 @@
     flex-shrink: 0;
   }
 
+  .bp-avatar.unclaimed {
+    border: 1px dashed #9ca3af;
+  }
+
   .bp-avatar-initials {
     font-size: 9.5px;
     font-weight: 600;
@@ -3464,6 +3474,12 @@
     background: color-mix(in srgb, var(--peer-color, #6b7280) 12%, #ffffff);
     color: var(--ink-secondary);
     color: color-mix(in srgb, var(--peer-color, #6b7280) 76%, #111827);
+  }
+
+  :global(.bp-peer-avatar.unclaimed) {
+    background: var(--bg-subtle);
+    border: 1px dashed #9ca3af;
+    color: var(--ink-secondary);
   }
 
   :global(.bp-peer-name) {

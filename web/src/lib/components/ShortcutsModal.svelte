@@ -44,6 +44,15 @@
     { keys: ['A'], description: 'Edit amount inline' },
     { keys: ['S'], description: 'Settle expense share' },
   ];
+
+  const popoverShortcuts: ShortcutRow[] = [
+    { keys: ['E', 'X', 'P', 'I'], description: 'Equal, Exact, %, Itemized' },
+    { keys: ['1–9'], description: 'Split: toggle member' },
+    { keys: ['A', 'C'], description: 'Split: select all, clear' },
+    { keys: ['F'], description: 'Split: include future members' },
+    { keys: ['1–9'], description: 'Dropdown: pick item' },
+    { keys: ['Type'], description: 'Dropdown: filter items' },
+  ];
 </script>
 
 <Modal
@@ -104,6 +113,25 @@
     </div>
     <div class="sk-row-grid">
       {#each rowShortcuts as item (item.description)}
+        <div class="sk-row">
+          <span class="sk-desc">{item.description}</span>
+          <span class="sk-keys">
+            {#each item.keys as key (key)}
+              <kbd>{key}</kbd>
+            {/each}
+          </span>
+        </div>
+      {/each}
+    </div>
+  </section>
+
+  <section class="sk-row-section">
+    <div class="sk-heading-row">
+      <h3 class="sk-heading">Split Editor &amp; Dropdowns</h3>
+      <span class="sk-heading-hint">Active while open; split keys pause while typing an amount</span>
+    </div>
+    <div class="sk-row-grid">
+      {#each popoverShortcuts as item (item.description)}
         <div class="sk-row">
           <span class="sk-desc">{item.description}</span>
           <span class="sk-keys">

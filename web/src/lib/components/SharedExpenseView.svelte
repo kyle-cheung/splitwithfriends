@@ -1158,7 +1158,7 @@
     flex-shrink: 0;
     background: var(--av-bg);
     color: var(--av-ink);
-    border: 1px solid var(--av-ring);
+    border: 1px var(--av-border, solid) var(--av-ring);
   }
 
   .se-signin-btn {
@@ -1405,7 +1405,7 @@
     font-weight: 600;
     background: var(--av-bg);
     color: var(--av-ink);
-    border: 1px solid var(--av-ring);
+    border: 1px var(--av-border, solid) var(--av-ring);
     flex-shrink: 0;
   }
 

@@ -688,7 +688,7 @@
   let saveDisabledReason = $derived.by<string | null>(() => {
     if (!showReviewForm || scanning || submitting) return null;
     if (currencyMismatchBlocking && detectedCurrency) {
-      return `Resolve the ${detectedCurrency} currency mismatch above before saving.`;
+      return `Resolve the ${detectedCurrency} currency mismatch above.`;
     }
     if (destinationGroupId === NEW_GROUP_VALUE && newGroupName.trim().length === 0) {
       return 'Enter a name for the new group.';
@@ -709,7 +709,7 @@
       return 'Add at least one line item.';
     }
     if (!extrasValid) {
-      return 'Enter valid non-negative amounts for tax, tip, fees, and discount.';
+      return 'Enter valid amounts for tax, tip, fees, and discount.';
     }
     if (computedTotalMinor <= 0) {
       return `Total must be greater than ${formatMinor(0, formCurrency)}.`;
@@ -1072,8 +1072,7 @@
   closeOnEscape={!submitting && !lightboxOpen}
   hideCloseButton={submitting}
   size="lg"
-  title="Scan receipt or itemize"
-  subtitle="Extract line items with AI or enter them manually, then claim items live."
+  title="Add items"
 >
   <div class="srm-root" data-modal-busy={submitting ? 'true' : undefined}>
     <!-- Top Mode Switcher -->
@@ -1143,10 +1142,7 @@
             <span class="srm-spin-badge">
               <Icon name="sparkles" size={18} />
             </span>
-            <p class="srm-scan-title">Extracting line items…</p>
-            <p class="srm-scan-sub">
-              Compressing photo and reading items, tax, and tip.
-            </p>
+            <p class="srm-scan-title">Reading receipt…</p>
           </div>
         {:else if cameraActive}
           <div class="srm-camera-viewfinder">
@@ -1188,10 +1184,8 @@
           <span class="srm-upload-icon">
             <Icon name="upload" size={19} />
           </span>
-          <p class="srm-drop-title">Drop a receipt photo here</p>
-          <p class="srm-drop-sub">
-            JPEG, PNG, or WebP · automatically resized before upload
-          </p>
+          <p class="srm-drop-title">Drop a receipt</p>
+          <p class="srm-drop-sub">JPEG, PNG, WebP</p>
           <div class="srm-upload-actions">
             <button
               type="button"
@@ -1243,7 +1237,7 @@
                 previewExpanded = Boolean(previewUrl);
               }}
             >
-              Enter items manually instead
+              Enter manually
             </button>
             {#if !scanUnavailable}
               <button
@@ -1300,7 +1294,7 @@
               <span>Receipt is in {detectedCurrency}, not accepted by {selectedGroup.name}</span>
             </div>
             <p class="srm-alert-msg">
-              "{selectedGroup.name}" only accepts {allowedCurrencyCodes.join(', ')}. Scanned amounts below are formatted in {detectedCurrency} so values aren't misread. Choose a compatible group, start a new {detectedCurrency} group, or acknowledge to edit amounts in {currency}.
+              Group accepts {allowedCurrencyCodes.join(', ')}. Amounts below are in {detectedCurrency}.
             </p>
             <div class="srm-alert-actions">
               {#if compatibleGroupsForDetected.length > 0}
@@ -1342,7 +1336,7 @@
               <span>Converting from {detectedCurrency} to {currency}</span>
             </div>
             <p class="srm-alert-msg">
-              Review and convert each line item, tax, and tip into {currency} before saving.
+              Convert every amount to {currency} before saving.
             </p>
           </div>
         {/if}
@@ -1437,7 +1431,6 @@
               onSelect={(val) => {
                 destinationGroupId = val;
               }}
-              searchable={groups.length > 5}
               ariaLabel="Destination group"
               minWidth={220}
             />
@@ -1455,7 +1448,6 @@
               onSelect={(val) => {
                 currency = val;
               }}
-              searchable={currencyOptions.length > 6}
               ariaLabel="Receipt currency"
               minWidth={150}
             />
@@ -1528,7 +1520,7 @@
                 </div>
               </div>
               <p class="srm-chip-help">
-                Separate names with commas or paste a list — or leave blank and share a claim link.
+                Separate with commas, or leave blank and share a claim link.
               </p>
             </div>
           </div>
@@ -1542,7 +1534,6 @@
                 paidByMemberId = val;
               }}
               disabled={loadingMembers || memberOptions.length === 0}
-              searchable={memberOptions.length > 6}
               placeholder={loadingMembers ? 'Loading members…' : 'Paid by'}
               ariaLabel="Paid by member"
               minWidth={180}
@@ -1930,8 +1921,7 @@
     color: var(--ink-primary);
   }
 
-  .srm-drop-sub,
-  .srm-scan-sub {
+  .srm-drop-sub {
     font-size: 12px;
     color: var(--ink-secondary);
   }

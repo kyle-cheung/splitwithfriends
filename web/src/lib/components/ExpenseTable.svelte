@@ -525,6 +525,7 @@
     if (hasSettledSplits) {
       return `Paid by ${label} — locked while expense has active settlements`;
     }
+    if (payer && members.length === 1) return `Paid by ${label}`;
     return `Paid by ${label} — click or press P to change`;
   }
 
@@ -1439,7 +1440,6 @@
                   compact
                   placeholder="?"
                   disabled={row.hasSettledSplits || loading}
-                  searchable={members.length > 6}
                   title={row.payerTooltip}
                   ariaLabel={row.payerTooltip}
                   minWidth={196}
@@ -1458,12 +1458,14 @@
                     }
                   }}
                 />
-                <kbd
-                  class="et-kbd {row.hasSettledSplits ? 'et-kbd-locked' : ''}"
-                  aria-hidden="true"
-                >
-                  P
-                </kbd>
+                {#if payerOptions.length > 1}
+                  <kbd
+                    class="et-kbd {row.hasSettledSplits ? 'et-kbd-locked' : ''}"
+                    aria-hidden="true"
+                  >
+                    P
+                  </kbd>
+                {/if}
               </span>
             </div>
 
@@ -1505,9 +1507,7 @@
                     {#each row.visibleParticipants as p (p.id)}
                       <span
                         class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
-                        style={!p.unclaimed
-                          ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
-                          : undefined}
+                        style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
                       >
                         {p.initials}
                       </span>
@@ -1766,9 +1766,7 @@
               <div class="et-shc-member">
                 <span
                   class="et-shc-avatar {p.unclaimed ? 'unclaimed' : ''}"
-                  style={!p.unclaimed
-                    ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
-                    : undefined}
+                  style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
                 >
                   {p.initials}
                 </span>
@@ -2282,7 +2280,7 @@
     box-shadow: inset 0 0 0 1px var(--border-strong);
   }
 
-  .et-paid-wrap :global(button.ps-trigger.et-payer-select) {
+  .et-paid-wrap :global(.ps-trigger.et-payer-select) {
     height: 28px;
     width: 28px;
     padding: 1px;
@@ -2356,9 +2354,7 @@
 
   .et-paid-wrap.is-unclaimed :global(.ps-trigger.et-payer-select .ps-trigger-badge),
   .et-paid-wrap.is-unclaimed :global(.ps-trigger.et-payer-select .ps-placeholder) {
-    background: var(--bg-canvas);
-    border: 1.5px dashed #9ca3af;
-    color: #6b7280;
+    border-style: dashed;
   }
 
   /* Split column (Internal Backfill Dot + Split Mode + Mini Avatar Stack) */
@@ -2469,9 +2465,7 @@
   }
 
   .et-mini-avatar.unclaimed {
-    background: var(--bg-canvas);
-    border: 1px dashed #9ca3af;
-    color: #6b7280;
+    border-style: dashed;
   }
 
   .et-mini-avatar.overflow {
@@ -3011,9 +3005,7 @@
   }
 
   .et-shc-avatar.unclaimed {
-    background: var(--bg-canvas);
-    border: 1px dashed #9ca3af;
-    color: #6b7280;
+    border-style: dashed;
   }
 
   .et-shc-name-wrap {
