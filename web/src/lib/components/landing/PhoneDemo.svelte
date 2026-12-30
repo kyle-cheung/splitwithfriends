@@ -672,7 +672,6 @@
         balances={store.balances}
         forceMobile={true}
         containedSheet={true}
-        hideTrigger={true}
         hideBackfill={true}
         defaultDate={store.defaultExpenseDate}
         initialCurrency={store.quickAddInitialCurrency}
@@ -731,7 +730,7 @@
             balancesSheetOpen = true;
           }}
         >
-          <Icon name="arrow-left-right" size={17} strokeWidth={1.85} />
+          <Icon name="scale" size={17} strokeWidth={1.85} />
         </button>
       </div>
     </div>
@@ -1215,10 +1214,6 @@
   }
 
   /* Tight mobile refinements for real components inside the 320px phone screen */
-  .phone-screen :global(.qa-mobile-trigger-wrap.qa-force-mobile) {
-    padding: 9px 14px;
-  }
-
   .phone-screen :global(.et-wrap.et-force-mobile) {
     overflow: visible;
   }

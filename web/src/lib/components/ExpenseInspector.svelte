@@ -364,15 +364,19 @@
     );
   }
 
+  async function fetchShareUrl(reset = false): Promise<string> {
+    const res = await api.itemized.getOrCreateShareLink(
+      expense.id,
+      reset ? { reset: true } : undefined,
+    );
+    return res.share_path
+      ? `${window.location.origin}${res.share_path}`
+      : (res.share_url || `${window.location.origin}/e/${res.share_token}`);
+  }
+
   async function handleCopyShareLink(reset = false): Promise<boolean> {
     try {
-      const res = await api.itemized.getOrCreateShareLink(
-        expense.id,
-        reset ? { reset: true } : undefined,
-      );
-      const url = res.share_path
-        ? `${window.location.origin}${res.share_path}`
-        : (res.share_url || `${window.location.origin}/e/${res.share_token}`);
+      const url = await fetchShareUrl(reset);
       const copied = await copyTextToClipboard(url);
       if (copied) {
         toast.success(reset ? 'New share link copied' : 'Share link copied');
@@ -1026,6 +1030,7 @@
               onUpdateCharges={handleUpdateCharges}
               onCopyLink={() => handleCopyShareLink(false)}
               onResetLink={() => handleCopyShareLink(true)}
+              onGetShareLink={() => fetchShareUrl()}
               onAddPerson={handleAddPerson}
               onDeleteExpense={handleItemizedDeleteExpense}
               onSettleMember={(memberId, amountMinor) =>

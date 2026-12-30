@@ -873,6 +873,7 @@
     outline: 0;
     padding: 0 12px 0 22px;
     font-size: clamp(15px, calc(var(--u) * 16), 17.5px);
+    --touch-input-size: clamp(16px, calc(var(--u) * 16), 17.5px);
     letter-spacing: -0.01em;
     color: var(--ink-primary);
   }
@@ -1075,6 +1076,7 @@
 
   .landing-root.is-stacked .landing-cta input {
     font-size: 16px; /* Prevents iOS Safari auto-zoom on focus */
+    --touch-input-size: 16px;
     padding: 0 10px 0 18px;
   }
 

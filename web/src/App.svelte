@@ -16,6 +16,7 @@
   import JoinView from './lib/components/JoinView.svelte';
   import LandingView from './lib/components/landing/LandingView.svelte';
   import LegalPage from './lib/components/LegalPage.svelte';
+  import MobileActionBar from './lib/components/MobileActionBar.svelte';
   import OnboardingPayoutModal from './lib/components/OnboardingPayoutModal.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
   import ScanReceiptModal, {
@@ -117,6 +118,7 @@
   let scanReceiptInitialCurrency = $state<string | undefined>(undefined);
   let scanReceiptInitialPaidByMemberId = $state<string | undefined>(undefined);
   let scanReceiptFromQuickAdd = $state(false);
+  let scanReceiptRef = $state<ScanReceiptModal | null>(null);
   let inviteOpen = $state(false);
   let settingsOpen = $state(false);
   let settingsInitialTab = $state<'profile' | 'tokens'>('profile');
@@ -141,6 +143,8 @@
   let groupHeaderRef = $state<{ openGroupDefaults: () => Promise<void> } | null>(null);
   let quickAddRef = $state<{
     focusTitle: () => Promise<void>;
+    isSheetOpen: () => boolean;
+    openScan: () => void;
     clearDraft: () => void;
   } | null>(null);
   let sidebarRef = $state<{ focusGroup: (groupId?: string | null) => Promise<boolean> } | null>(null);
@@ -184,6 +188,13 @@
     appState.balances
       ? appState.balances.simplify_debts
       : (activeGroup?.simplify_debts ?? true),
+  );
+
+  let mobileBarHidden = $derived(
+    hasOpenModal() ||
+      hasOpenMobileDrawer() ||
+      popoverOpen ||
+      Boolean(quickAddRef?.isSheetOpen()),
   );
 
   let initStarted = false;
@@ -639,6 +650,8 @@
     scanReceiptInitialPaidByMemberId = opts.paidByMemberId?.trim() || undefined;
     scanReceiptFromQuickAdd = Boolean(opts.fromQuickAdd);
     scanReceiptOpen = true;
+    // Must stay synchronous: the camera only opens inside the user's tap.
+    if (opts.camera) scanReceiptRef?.launchCamera();
   }
 
   async function handleReceiptExpenseCreated(
@@ -1654,7 +1667,6 @@
           bind:this={groupHeaderRef}
           onOpenInvite={() => (inviteOpen = true)}
           onOpenMobileMenu={() => (mobileSidebarOpen = true)}
-          onOpenMobileBalances={openMobileBalances}
           onToggleBalances={handleToggleBalances}
         />
 
@@ -1683,6 +1695,7 @@
             selectedIds={appState.selectedExpenseIds}
             inspectedExpenseId={appState.inspectedExpenseId}
             loading={appState.loadingGroup}
+            emptyHint={mobileViewport ? 'Tap Add an expense below to start tracking.' : undefined}
             onRowClick={handleExpenseRowClick}
             onToggleSelect={handleToggleSelectExpense}
             onToggleSelectAll={handleToggleSelectAll}
@@ -1707,6 +1720,13 @@
               onDelete={handleBulkDelete}
             />
           </div>
+
+          <MobileActionBar
+            hidden={mobileBarHidden}
+            onScan={() => quickAddRef?.openScan()}
+            onAdd={() => void focusQuickAdd()}
+            onBalances={openMobileBalances}
+          />
         </div>
       {/if}
     </main>
@@ -1794,6 +1814,7 @@
   />
 
   <ScanReceiptModal
+    bind:this={scanReceiptRef}
     open={scanReceiptOpen}
     initialTab={scanReceiptInitialTab}
     initialTitle={scanReceiptInitialTitle}
@@ -2184,7 +2205,7 @@
     }
 
     .bulk-float {
-      bottom: 10px;
+      bottom: var(--mobile-bar-clearance);
     }
 
     .rp-mobile-backdrop {

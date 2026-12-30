@@ -217,7 +217,7 @@
         keywords: 'balances sidebar panel right hide show',
         shortcut: 'B',
         meta: balancesOpen ? 'Visible' : 'Hidden',
-        icon: 'panel-right',
+        icon: 'scale',
         onSelect: onToggleBalances,
       },
       {
@@ -226,7 +226,7 @@
         label: 'Toggle Simplify Debts',
         keywords: 'simplify debts pairwise transfers minimize',
         meta: simplifyDebts ? 'ON' : 'OFF',
-        icon: 'scale',
+        icon: 'arrow-left-right',
         onSelect: onToggleSimplifyDebts,
       },
       {
