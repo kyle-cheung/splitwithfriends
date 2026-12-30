@@ -2,8 +2,8 @@
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { formatMinor, getCurrencyInfo } from '../currency';
-  import { buildMemberBadgeMap } from '../memberBadges';
-  import { getGroupColor, getInitials } from '../stores/app.svelte';
+  import { buildMemberBadgeMap, FALLBACK_MEMBER_BADGE } from '../memberBadges';
+  import { getInitials } from '../stores/app.svelte';
   import type {
     FXStatus,
     Group,
@@ -472,7 +472,7 @@
         peerId: bucket.peerId,
         displayName,
         rawDisplayName: bucket.rawDisplayName,
-        avatarColor: badge?.dot ?? getGroupColor(bucket.peerId || bucket.rawDisplayName),
+        avatarColor: badge?.dot ?? FALLBACK_MEMBER_BADGE.dot,
         initials: badge?.initials ?? getInitials(bucket.rawDisplayName),
         items: sortedItems,
         convertedNetMinor,
@@ -741,7 +741,7 @@
       member: m,
       breakdownId: breakdownDomId(m.member_id),
       isYou,
-      avatarColor: badge?.dot ?? getGroupColor(m.member_id || m.display_name),
+      avatarColor: badge?.dot ?? FALLBACK_MEMBER_BADGE.dot,
       initials: badge?.initials ?? getInitials(m.display_name),
       primaryAmountText,
       primaryAmountPrefix,

@@ -17,18 +17,21 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server 
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk add --no-cache ca-certificates tzdata su-exec \
     && adduser -D -u 10001 app \
     && mkdir -p /data \
     && chown -R app:app /data
 
 WORKDIR /app
 COPY --from=go-builder /out/server /app/server
+COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 
-USER app
+# No USER here: the entrypoint needs root to fix volume ownership, then runs the
+# server as app (UID 10001).
 ENV PORT=8080 \
     DB_PATH=/data/split.db \
     APP_ENV=production
 
 EXPOSE 8080
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
 CMD ["/app/server"]

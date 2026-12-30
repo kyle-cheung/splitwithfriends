@@ -19,6 +19,7 @@ var (
 	ErrNotFound                 = errors.New("not found")
 	ErrConflict                 = errors.New("conflict")
 	ErrInvalidName              = errors.New("name must not be empty")
+	ErrInvalidEmoji             = errors.New("invalid group emoji")
 	ErrInvalidCurrency          = errors.New("unsupported currency")
 	ErrInvalidSplitType         = errors.New("invalid split type")
 	ErrInvalidRole              = errors.New("invalid member role")
@@ -31,9 +32,23 @@ var (
 	ErrCannotRemoveLastOwner    = errors.New("cannot remove the last owner of a group")
 )
 
+// CreateGroupInput holds parameters for creating a new expense group.
+type CreateGroupInput struct {
+	UserID              string
+	UserName            string
+	Name                string
+	Emoji               string
+	DefaultCurrency     string
+	AvailableCurrencies []string
+	DefaultSplitType    domain.SplitType
+	SimplifyDebts       bool
+	InitialMemberNames  []string
+}
+
 // GroupPatch specifies optional fields to update on an existing group.
 type GroupPatch struct {
 	Name                *string
+	Emoji               *string
 	DefaultCurrency     *string
 	AvailableCurrencies *[]string
 	DefaultSplitType    *domain.SplitType
@@ -48,32 +63,34 @@ type groupRowScanner interface {
 // and creates any initialMemberNames as unclaimed placeholder seats in a single transaction.
 func (s *Store) CreateGroup(
 	ctx context.Context,
-	userID, userName, name, defaultCurrency string,
-	availableCurrencies []string,
-	defaultSplit domain.SplitType,
-	simplifyDebts bool,
-	initialMemberNames []string,
+	in CreateGroupInput,
 ) (*domain.Group, []domain.GroupMember, error) {
-	userID = strings.TrimSpace(userID)
+	userID := strings.TrimSpace(in.UserID)
 	if userID == "" {
 		return nil, nil, ErrNotFound
 	}
 
-	name = strings.TrimSpace(name)
+	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return nil, nil, ErrInvalidName
 	}
 
-	userName = strings.TrimSpace(userName)
+	emoji, err := domain.ValidateGroupEmoji(in.Emoji)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrInvalidEmoji, err)
+	}
+
+	userName := strings.TrimSpace(in.UserName)
 	if userName == "" {
 		return nil, nil, ErrInvalidName
 	}
 
-	defCur, availCurs, err := normalizeCurrencies(defaultCurrency, availableCurrencies)
+	defCur, availCurs, err := normalizeCurrencies(in.DefaultCurrency, in.AvailableCurrencies)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	defaultSplit := in.DefaultSplitType
 	if defaultSplit == "" {
 		defaultSplit = domain.SplitTypeEqual
 	}
@@ -97,10 +114,11 @@ func (s *Store) CreateGroup(
 	group := &domain.Group{
 		ID:                  NewID("grp"),
 		Name:                name,
+		Emoji:               emoji,
 		DefaultCurrency:     defCur,
 		AvailableCurrencies: availCurs,
 		DefaultSplitType:    defaultSplit,
-		SimplifyDebts:       simplifyDebts,
+		SimplifyDebts:       in.SimplifyDebts,
 		InviteToken:         inviteToken,
 		CreatedBy:           userID,
 		CreatedAt:           now,
@@ -115,11 +133,12 @@ func (s *Store) CreateGroup(
 	if _, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO groups (
-			id, name, default_currency, available_currencies,
+			id, name, emoji, default_currency, available_currencies,
 			default_split_type, simplify_debts, invite_token, created_by, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		group.ID,
 		group.Name,
+		group.Emoji,
 		group.DefaultCurrency,
 		string(availJSON),
 		string(group.DefaultSplitType),
@@ -173,10 +192,10 @@ func (s *Store) CreateGroup(
 		return nil, nil, fmt.Errorf("insert group owner member: %w", err)
 	}
 
-	members := make([]domain.GroupMember, 0, 1+len(initialMemberNames))
+	members := make([]domain.GroupMember, 0, 1+len(in.InitialMemberNames))
 	members = append(members, ownerMember)
 
-	for _, rawName := range initialMemberNames {
+	for _, rawName := range in.InitialMemberNames {
 		displayName := strings.TrimSpace(rawName)
 		if displayName == "" {
 			continue
@@ -216,7 +235,7 @@ func (s *Store) CreateGroup(
 func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]domain.Group, error) {
 	rows, err := s.db.QueryContext(
 		ctx,
-		`SELECT g.id, g.name, g.default_currency, g.available_currencies, g.default_split_type,
+		`SELECT g.id, g.name, g.emoji, g.default_currency, g.available_currencies, g.default_split_type,
 		        g.simplify_debts, g.invite_token, g.created_by, g.created_at
 		 FROM groups g
 		 INNER JOIN group_members gm ON gm.group_id = g.id
@@ -251,7 +270,7 @@ func (s *Store) GetGroup(ctx context.Context, groupID string) (*domain.Group, er
 	}
 	row := s.db.QueryRowContext(
 		ctx,
-		`SELECT id, name, default_currency, available_currencies, default_split_type,
+		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
 		        simplify_debts, invite_token, created_by, created_at
 		 FROM groups
 		 WHERE id = ?`,
@@ -275,7 +294,7 @@ func (s *Store) GetGroupByInviteToken(ctx context.Context, token string) (*domai
 	}
 	row := s.db.QueryRowContext(
 		ctx,
-		`SELECT id, name, default_currency, available_currencies, default_split_type,
+		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
 		        simplify_debts, invite_token, created_by, created_at
 		 FROM groups
 		 WHERE invite_token = ?`,
@@ -307,7 +326,7 @@ func (s *Store) UpdateGroup(ctx context.Context, groupID string, patch GroupPatc
 
 	row := tx.QueryRowContext(
 		ctx,
-		`SELECT id, name, default_currency, available_currencies, default_split_type,
+		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
 		        simplify_debts, invite_token, created_by, created_at
 		 FROM groups
 		 WHERE id = ?`,
@@ -327,6 +346,14 @@ func (s *Store) UpdateGroup(ctx context.Context, groupID string, patch GroupPatc
 			return nil, ErrInvalidName
 		}
 		g.Name = name
+	}
+
+	if patch.Emoji != nil {
+		emoji, err := domain.ValidateGroupEmoji(*patch.Emoji)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidEmoji, err)
+		}
+		g.Emoji = emoji
 	}
 
 	if patch.DefaultSplitType != nil {
@@ -365,10 +392,11 @@ func (s *Store) UpdateGroup(ctx context.Context, groupID string, patch GroupPatc
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE groups
-		 SET name = ?, default_currency = ?, available_currencies = ?,
+		 SET name = ?, emoji = ?, default_currency = ?, available_currencies = ?,
 		     default_split_type = ?, simplify_debts = ?
 		 WHERE id = ?`,
 		g.Name,
+		g.Emoji,
 		g.DefaultCurrency,
 		string(availJSON),
 		string(g.DefaultSplitType),
@@ -1027,6 +1055,7 @@ func scanGroup(row groupRowScanner) (*domain.Group, error) {
 	if err := row.Scan(
 		&g.ID,
 		&g.Name,
+		&g.Emoji,
 		&g.DefaultCurrency,
 		&availRaw,
 		&defaultSplitRaw,

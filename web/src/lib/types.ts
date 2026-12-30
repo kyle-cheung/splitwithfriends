@@ -48,6 +48,7 @@ export interface GroupMember {
 export interface Group {
   id: string;
   name: string;
+  emoji?: string;
   default_currency: string;
   available_currencies: string[];
   default_split_type: DefaultSplitType;
@@ -417,6 +418,7 @@ export interface InviteResponse {
 export interface InvitePreviewResponse {
   group_id: string;
   group_name: string;
+  emoji?: string;
   default_currency: string;
   member_count: number;
   unclaimed_members: GroupMember[];
@@ -476,6 +478,7 @@ export interface UpdateProfilePayload {
 
 export interface CreateGroupPayload {
   name: string;
+  emoji?: string;
   default_currency: string;
   available_currencies?: string[];
   default_split_type?: DefaultSplitType;
@@ -485,6 +488,7 @@ export interface CreateGroupPayload {
 
 export interface UpdateGroupPayload {
   name?: string;
+  emoji?: string;
   default_currency?: string;
   available_currencies?: string[];
   default_split_type?: DefaultSplitType;

@@ -78,9 +78,9 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
 | `GET /api/v1/groups` | `read:groups` | Lists caller's groups (includes `members` & `total_spend_by_currency`; no `invite_token`) |
-| `POST /api/v1/groups` | `manage:groups` + Idem | Creates group + owner + optional `initial_members` placeholders (`201`) |
+| `POST /api/v1/groups` | `manage:groups` + Idem | Creates group (with optional validated `emoji`) + owner + optional `initial_members` placeholders (`201`) |
 | `GET /api/v1/groups/{id}` | `read:groups` | Group detail DTO (member check) |
-| `PATCH /api/v1/groups/{id}` | `manage:groups` | Updates name, currencies, `default_split_type`, `simplify_debts` |
+| `PATCH /api/v1/groups/{id}` | `manage:groups` | Updates name, `emoji` (validated via `domain.ValidateGroupEmoji`; `""` resets to auto-inferred), currencies, `default_split_type`, `simplify_debts` |
 | `DELETE /api/v1/groups/{id}` | `manage:groups` (owner) | Deletes group (`204`) |
 | `GET /api/v1/groups/{id}/members` | `read:groups` | Lists members (`access_scope`: `'group'` \| `'expense_only'`) with joined user payout info |
 | `POST /api/v1/groups/{id}/members` | `manage:groups` + Idem | Adds unclaimed placeholder member (optional `backfill_historical` / `add_to_historical_equal_expenses`; returns member fields + `backfilled_expense_count`) (`201`) |
@@ -93,7 +93,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | :--- | :--- | :--- |
 | `GET /api/v1/groups/{id}/invites` | `manage:invites` | Returns `{group_id, invite_token, invite_url, backfill_eligible_expense_count}` |
 | `POST /api/v1/groups/{id}/invites/rotate` | `manage:invites` + Idem | Rotates 128-bit invite token, invalidating prior link (returns `backfill_eligible_expense_count`) |
-| `GET /api/v1/join/{token}` | Public (rate-limited) | Preview: group name, currencies, `unclaimed_members`, `backfill_eligible_count`, `already_member` (`false` for `expense_only` guests), `existing_guest_member_id` |
+| `GET /api/v1/join/{token}` | Public (rate-limited) | Preview: group name, `emoji`, currencies, `unclaimed_members`, `backfill_eligible_count`, `already_member` (`false` for `expense_only` guests), `existing_guest_member_id` |
 | `POST /api/v1/join/{token}` | **Session only** (rate-limited) | Claim `claim_member_id`, upgrade `existing_guest_member_id` (`expense_only` → `group`, or merge with an unclaimed seat, `409 SEAT_MERGE_CONFLICT` on overlap), OR join as new member (with optional `add_to_historical_equal_expenses` & payout info) |
 
 ### Expenses & Bulk Operations (`internal/api/expenses.go`)

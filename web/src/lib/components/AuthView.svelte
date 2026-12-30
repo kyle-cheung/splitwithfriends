@@ -159,7 +159,7 @@
     {#if !embedded && !frameless}
       <div class="auth-head">
         <span class="auth-mark" aria-hidden="true">
-          <Icon name="scale" size={18} strokeWidth={2.05} />
+          <Icon name="receipt" size={18} strokeWidth={2.05} />
         </span>
         <h1 class="auth-title">{headingText}</h1>
         {#if subtitle}

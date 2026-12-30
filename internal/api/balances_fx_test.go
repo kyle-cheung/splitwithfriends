@@ -96,8 +96,16 @@ func TestGroupBalancesUnifiedHistoricalFXAndZeroGhostBalances(t *testing.T) {
 	// Create group with default USD and available USD, EUR, VND; Alice (claimed) + Bob (placeholder).
 	grp, members, err := st.CreateGroup(
 		context.Background(),
-		aliceUser.ID, "Alice", "Euro-Vietnam Trip", "USD",
-		[]string{"USD", "EUR", "VND"}, domain.SplitTypeEqual, true, []string{"Bob"},
+		store.CreateGroupInput{
+			UserID:              aliceUser.ID,
+			UserName:            "Alice",
+			Name:                "Euro-Vietnam Trip",
+			DefaultCurrency:     "USD",
+			AvailableCurrencies: []string{"USD", "EUR", "VND"},
+			DefaultSplitType:    domain.SplitTypeEqual,
+			SimplifyDebts:       true,
+			InitialMemberNames:  []string{"Bob"},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -329,8 +337,17 @@ func TestGroupBalancesTinyForeignDebtHasNonZeroAndThreeWayZeroSumAndDirectMode(t
 
 	// 1. Group with tiny VND debt (20 VND split 2 ways = 10 VND ~= $0.0004 -> rounds to 0 USD cents).
 	grpTiny, memTiny, err := st.CreateGroup(
-		ctx, aliceUser.ID, "Alice", "Tiny VND", "USD",
-		[]string{"USD", "VND"}, domain.SplitTypeEqual, true, []string{"Bob"},
+		ctx,
+		store.CreateGroupInput{
+			UserID:              aliceUser.ID,
+			UserName:            "Alice",
+			Name:                "Tiny VND",
+			DefaultCurrency:     "USD",
+			AvailableCurrencies: []string{"USD", "VND"},
+			DefaultSplitType:    domain.SplitTypeEqual,
+			SimplifyDebts:       true,
+			InitialMemberNames:  []string{"Bob"},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateGroup tiny: %v", err)
@@ -366,8 +383,17 @@ func TestGroupBalancesTinyForeignDebtHasNonZeroAndThreeWayZeroSumAndDirectMode(t
 
 	// 2. 3-way group with simplify_debts=false (direct mode) and tricky EUR rounding -> strict zero-sum!
 	grp3, mem3, err := st.CreateGroup(
-		ctx, aliceUser.ID, "Alice", "Direct 3-Way", "USD",
-		[]string{"USD", "EUR"}, domain.SplitTypeEqual, false, []string{"Bob", "Carol"},
+		ctx,
+		store.CreateGroupInput{
+			UserID:              aliceUser.ID,
+			UserName:            "Alice",
+			Name:                "Direct 3-Way",
+			DefaultCurrency:     "USD",
+			AvailableCurrencies: []string{"USD", "EUR"},
+			DefaultSplitType:    domain.SplitTypeEqual,
+			SimplifyDebts:       false,
+			InitialMemberNames:  []string{"Bob", "Carol"},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateGroup 3-way: %v", err)
@@ -445,8 +471,17 @@ func TestGroupBalancesOfflineFallbackAndConcurrentSafety(t *testing.T) {
 	aliceUser, aliceTok := authTokenForTest(t, authSvc, "Alice", "alice-off@example.com")
 
 	grp, members, err := st.CreateGroup(
-		ctx, aliceUser.ID, "Alice", "Offline Trip", "USD",
-		[]string{"USD", "EUR", "JPY"}, domain.SplitTypeEqual, true, []string{"Bob"},
+		ctx,
+		store.CreateGroupInput{
+			UserID:              aliceUser.ID,
+			UserName:            "Alice",
+			Name:                "Offline Trip",
+			DefaultCurrency:     "USD",
+			AvailableCurrencies: []string{"USD", "EUR", "JPY"},
+			DefaultSplitType:    domain.SplitTypeEqual,
+			SimplifyDebts:       true,
+			InitialMemberNames:  []string{"Bob"},
+		},
 	)
 	if err != nil {
 		t.Fatalf("CreateGroup offline: %v", err)

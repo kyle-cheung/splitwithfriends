@@ -51,7 +51,7 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		t.Errorf("expected busy_timeout=5000, got %d", busyTimeout)
 	}
 
-	// Verify all required tables exist (exact 18 tables in schema after 005).
+	// Verify all required tables exist (exact 18 tables in schema after 006).
 	expectedTables := []string{
 		"schema_migrations",
 		"users",
@@ -157,8 +157,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migrationCount != 5 {
-		t.Errorf("expected 5 recorded migrations, got %d", migrationCount)
+	if migrationCount != 6 {
+		t.Errorf("expected 6 recorded migrations, got %d", migrationCount)
 	}
 }
 
@@ -575,7 +575,7 @@ func TestMigration003To004OnPopulatedDB(t *testing.T) {
 		t.Fatalf("close raw db: %v", err)
 	}
 
-	// Open with Store.Open -> must apply 004_expense_audit_events.sql and 005_oauth_identities.sql cleanly.
+	// Open with Store.Open -> must apply 004_expense_audit_events.sql, 005_group_emoji.sql, and 006_oauth_identities.sql cleanly.
 	s, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open upgraded DB: %v", err)
@@ -586,8 +586,8 @@ func TestMigration003To004OnPopulatedDB(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migCount); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCount != 5 {
-		t.Fatalf("expected 5 migrations after upgrade, got %d", migCount)
+	if migCount != 6 {
+		t.Fatalf("expected 6 migrations after upgrade, got %d", migCount)
 	}
 
 	// Pre-existing expense initially has 0 audit events, and new mutations record a valid hash chain.

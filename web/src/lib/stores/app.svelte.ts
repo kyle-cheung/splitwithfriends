@@ -28,17 +28,6 @@ export type RightPanelMode = 'balances' | 'inspector' | 'hidden';
 
 const ACTIVE_GROUP_STORAGE_KEY = 'swf_active_group_id';
 
-const GROUP_DOT_PALETTE = [
-  '#2563eb', // blue
-  '#059669', // emerald
-  '#7c3aed', // violet
-  '#d97706', // amber
-  '#0891b2', // cyan
-  '#db2777', // pink
-  '#4f46e5', // indigo
-  '#0d9488', // teal
-];
-
 export interface PaymentMethodMeta {
   value: PaymentMethod;
   label: string;
@@ -119,14 +108,6 @@ export function getPaymentHandlePlaceholder(method: PaymentMethod | undefined | 
 export function getPaymentHandleLabel(method: PaymentMethod | undefined | null): string {
   if (!method) return 'Payment handle';
   return PAYMENT_METHODS[method]?.handleLabel ?? 'Payment handle';
-}
-
-export function getGroupColor(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  }
-  return GROUP_DOT_PALETTE[Math.abs(hash) % GROUP_DOT_PALETTE.length];
 }
 
 export function getInitials(name: string): string {
@@ -487,13 +468,26 @@ export class AppStore {
     return group;
   }
 
-  async updateGroup(groupId: string, payload: UpdateGroupPayload): Promise<Group> {
+  async updateGroup(
+    groupId: string,
+    payload: UpdateGroupPayload,
+    options?: { silent?: boolean },
+  ): Promise<Group> {
     const updated = await api.groups.update(groupId, payload);
     this.groups = this.groups.map((g) => (g.id === groupId ? { ...g, ...updated } : g));
     if (groupId === this.activeGroupId) {
-      await this.refreshActiveGroup();
+      const affectsLedger =
+        payload.default_currency !== undefined ||
+        payload.available_currencies !== undefined ||
+        payload.default_split_type !== undefined ||
+        payload.simplify_debts !== undefined;
+      if (affectsLedger) {
+        await this.refreshActiveGroup({ silent: true });
+      }
     }
-    toast.success('Group defaults saved');
+    if (!options?.silent) {
+      toast.success('Group defaults saved');
+    }
     return updated;
   }
 

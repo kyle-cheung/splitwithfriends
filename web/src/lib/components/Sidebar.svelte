@@ -1,10 +1,11 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
   import { formatMinor } from '../currency';
+  import { resolveGroupEmoji } from '../groupEmoji';
   import {
     appState,
-    getGroupColor,
     getInitials,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
@@ -221,10 +222,7 @@
   <!-- Brand + Command Palette trigger -->
   <div class="sb-top">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <Icon name="scale" size={13} strokeWidth={2.1} />
-      </span>
-      <span class="brand-name">Receipt Club</span>
+      <BrandMark size="sm" />
     </div>
 
     <div class="sb-top-actions">
@@ -303,7 +301,7 @@
             if (hoveredGroupId === group.id) hoveredGroupId = null;
           }}
         >
-          <span class="g-dot" style="background:{getGroupColor(group.id)}"></span>
+          <span class="g-emoji" aria-hidden="true">{resolveGroupEmoji(group)}</span>
           <span class="g-name">{group.name}</span>
           <span class="g-spend mono-num">
             <span>{spend.primary}</span>
@@ -408,37 +406,14 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    border-bottom: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-hairline);
     flex-shrink: 0;
   }
 
   .brand {
     display: flex;
     align-items: center;
-    gap: 8px;
     min-width: 0;
-  }
-
-  .brand-mark {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-sm);
-    background: var(--action-primary);
-    color: var(--ink-inverse);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .brand-name {
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: var(--ink-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .sb-top-actions {
@@ -583,12 +558,14 @@
       var(--shadow-xs);
   }
 
-  .g-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
+  .g-emoji {
+    width: 18px;
+    font-size: 14px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
-    opacity: 0.85;
   }
 
   .g-name {

@@ -98,7 +98,7 @@
         if (
           e.defaultPrevented ||
           document.querySelector(
-            '.ps-menu, .sp-popover, .im-backfill-tooltip, .sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"]',
+            '.ps-menu, .sp-popover, .ep-popover, .im-backfill-tooltip, .sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"]',
           )
         ) {
           return;
