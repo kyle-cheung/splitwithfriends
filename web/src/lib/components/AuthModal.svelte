@@ -16,7 +16,7 @@
     open,
     onClose,
     initialMode = 'login',
-    title = 'Sign in to SplitWithFriends',
+    title = 'Log in to Receipt Club',
     subtitle = 'Track shared expenses, receipts, and balances cleanly.',
     nextPath,
     onAuthenticated,

@@ -224,7 +224,7 @@
       <span class="brand-mark" aria-hidden="true">
         <Icon name="scale" size={13} strokeWidth={2.1} />
       </span>
-      <span class="brand-name">SplitWithFriends</span>
+      <span class="brand-name">Receipt Club</span>
     </div>
 
     <div class="sb-top-actions">

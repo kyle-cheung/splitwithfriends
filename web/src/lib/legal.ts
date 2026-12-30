@@ -1,9 +1,5 @@
 /**
  * Centralized legal & operator metadata for Receipt Club's public /terms and /privacy pages.
- *
- * Replace every `[PLACEHOLDER]` below before public launch, then run:
- *   grep -rnE '\[[A-Z_]{4,}\]' web/src/lib/legal.ts web/src/lib/components/TermsContent.svelte web/src/lib/components/PrivacyContent.svelte
- * to confirm zero placeholders remain.
  */
 
 export type ActiveAIProvider = 'gemini' | 'openai' | 'both';
@@ -19,7 +15,7 @@ export interface LegalConfig {
   hostingRegion: string;
   logRetention: string;
   backupRetention: string;
-  /** Set to 'gemini' or 'openai' to name only the AI provider active in production. */
+  /** Set to 'gemini', 'openai', or 'both' to match the AI provider(s) active in production. */
   activeAIProvider: ActiveAIProvider;
   /** Set to true if the production domain is proxied through Cloudflare. */
   cloudflareProxied: boolean;
@@ -27,15 +23,15 @@ export interface LegalConfig {
 
 export const LEGAL_CONFIG: LegalConfig = {
   productName: 'Receipt Club',
-  operatorLegalName: '[OPERATOR_LEGAL_NAME]',
-  contactEmail: '[CONTACT_EMAIL]',
-  domain: '[DOMAIN]',
-  effectiveDate: '[EFFECTIVE_DATE]',
-  governingLaw: '[GOVERNING_LAW]',
-  courtLocation: '[COURT_LOCATION]',
-  hostingRegion: '[HOSTING_REGION]',
-  logRetention: '[LOG_RETENTION]',
-  backupRetention: '[BACKUP_RETENTION]',
+  operatorLegalName: 'Kyle Cheung',
+  contactEmail: 'support@receiptclub.app',
+  domain: 'receiptclub.app',
+  effectiveDate: 'December 29, 2026',
+  governingLaw: 'California, United States',
+  courtLocation: 'San Francisco, California',
+  hostingRegion: 'United States (Railway US West)',
+  logRetention: 'up to 30 days (Railway plan default)',
+  backupRetention: 'up to 7 days',
   activeAIProvider: 'both',
   cloudflareProxied: false,
 };

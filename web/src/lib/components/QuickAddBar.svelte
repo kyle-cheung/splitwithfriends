@@ -24,6 +24,7 @@
   } from '../types';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
   const instanceId = Math.random().toString(36).slice(2, 8);
   const desktopAmountErrorId = `qa-amt-err-${instanceId}`;
   const desktopFxErrorId = `qa-fx-err-${instanceId}`;
@@ -36,6 +37,12 @@
     currentMemberId: string | null;
     balances?: GroupBalancesResponse | null;
     submitting?: boolean;
+    forceMobile?: boolean;
+    containedSheet?: boolean;
+    hideTrigger?: boolean;
+    hideBackfill?: boolean;
+    initialCurrency?: string;
+    defaultDate?: string;
     onCreateExpense: (payload: CreateExpensePayload) => boolean | void | Promise<boolean | void>;
     onOpenScanReceipt?: (opts?: 'scan' | 'manual' | ScanReceiptOpenOptions) => void;
   }
@@ -46,6 +53,12 @@
     currentMemberId,
     balances = null,
     submitting = false,
+    forceMobile = false,
+    containedSheet = false,
+    hideTrigger = false,
+    hideBackfill = false,
+    initialCurrency,
+    defaultDate,
     onCreateExpense,
     onOpenScanReceipt,
   }: Props = $props();
@@ -54,6 +67,7 @@
   let amountInput = $state('');
   let paidCurrency = $state('USD');
   let paidByMemberId = $state('');
+  let expenseDate = $state('');
   let manualFxOpen = $state(false);
   let settleAmountInput = $state('');
   let fxAutoPrefilled = $state(false);
@@ -76,6 +90,8 @@
   let mobileFxInputEl = $state<HTMLInputElement | null>(null);
 
   let lastGroupId = '';
+  let lastInitialCurrency = '';
+  let lastDefaultDate = '';
 
   function getAmountValidationError(raw: string, currency: string): string | null {
     let s = raw.trim();
@@ -174,6 +190,12 @@
 
   function resolvePreferredCurrency(): string {
     const allowed = groupCurrencyList();
+    if (initialCurrency) {
+      const initCode = initialCurrency.trim().toUpperCase();
+      if (allowed.includes(initCode)) {
+        return initCode;
+      }
+    }
     const remembered = lastCurrencyByGroup.get(group.id);
     if (remembered && allowed.includes(remembered)) {
       return remembered;
@@ -196,24 +218,45 @@
     }
   }
 
+  function resolvePreferredDate(): string {
+    const trimmed = defaultDate?.trim();
+    if (trimmed && DATE_RE.test(trimmed)) {
+      return trimmed;
+    }
+    return formatLocalDate();
+  }
+
   function resetToDefaults(): void {
     title = '';
     amountInput = '';
     paidCurrency = resolvePreferredCurrency();
     paidByMemberId = defaultPayerId();
+    expenseDate = resolvePreferredDate();
     manualFxOpen = false;
     settleAmountInput = '';
     fxAutoPrefilled = false;
     splitResetNonce += 1;
   }
 
-  // Sync defaults whenever active group changes or payer/currency constraints change
+  // Sync defaults whenever active group changes or payer/currency/date constraints change
   $effect(() => {
     const gid = group.id;
+    const initCur = (initialCurrency ?? '').trim().toUpperCase();
+    const defDate = (defaultDate ?? '').trim();
     if (gid !== lastGroupId) {
       lastGroupId = gid;
+      lastInitialCurrency = initCur;
+      lastDefaultDate = defDate;
       resetToDefaults();
       return;
+    }
+    if (initCur !== lastInitialCurrency) {
+      lastInitialCurrency = initCur;
+      paidCurrency = resolvePreferredCurrency();
+    }
+    if (defDate !== lastDefaultDate) {
+      lastDefaultDate = defDate;
+      expenseDate = resolvePreferredDate();
     }
     if (!paidByMemberId || !fullGroupMembers.some((m) => m.id === paidByMemberId)) {
       paidByMemberId = defaultPayerId();
@@ -235,7 +278,7 @@
   });
 
   export async function focusTitle(): Promise<void> {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+    if (forceMobile || (typeof window !== 'undefined' && window.innerWidth < 768)) {
       mobileSheetOpen = true;
       await tick();
       mobileTitleEl?.focus();
@@ -261,6 +304,41 @@
     });
   }
 
+  export async function openSheet(): Promise<void> {
+    mobileSheetOpen = true;
+    await tick();
+  }
+
+  export function closeSheet(): void {
+    mobileSheetOpen = false;
+  }
+
+  export function setDemoValues(values: {
+    title?: string;
+    amount?: string;
+    currency?: string;
+    paidByMemberId?: string;
+  }): void {
+    if (values.title !== undefined) title = values.title;
+    if (values.amount !== undefined) amountInput = values.amount;
+    if (values.currency !== undefined) {
+      const code = values.currency.trim().toUpperCase();
+      if (groupCurrencyList().includes(code)) {
+        paidCurrency = code;
+      }
+    }
+    if (
+      values.paidByMemberId !== undefined &&
+      fullGroupMembers.some((m) => m.id === values.paidByMemberId)
+    ) {
+      paidByMemberId = values.paidByMemberId;
+    }
+  }
+
+  export async function submitDemo(): Promise<void> {
+    await handleSubmit();
+  }
+
   let currencyOptions = $derived<PopoverSelectOption[]>(
     groupCurrencyList().map((code) => {
       const info = getCurrencyInfo(code);
@@ -273,10 +351,17 @@
     }),
   );
 
+  function formatMemberLabel(m: GroupMember): string {
+    if (m.id === currentMemberId && m.display_name.trim().toLowerCase() !== 'you') {
+      return `${m.display_name} (you)`;
+    }
+    return m.display_name;
+  }
+
   let memberOptions = $derived<PopoverSelectOption[]>(
     fullGroupMembers.map((m) => ({
       value: m.id,
-      label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
+      label: formatMemberLabel(m),
       sublabel: m.user_id ? undefined : 'Unclaimed',
     })),
   );
@@ -407,7 +492,9 @@
   async function handleSubmit(): Promise<void> {
     if (!canSubmit) return;
 
-    const today = formatLocalDate();
+    const effectiveDate = defaultDate?.trim()
+      ? expenseDate || resolvePreferredDate()
+      : formatLocalDate();
     const payload: CreateExpensePayload = {
       title: title.trim(),
       paid_currency: paidCurrency,
@@ -415,7 +502,7 @@
       paid_by_member_id: paidByMemberId,
       split_type: splitDraft.split_type,
       split_scope: splitDraft.split_scope,
-      expense_date: today,
+      expense_date: effectiveDate,
       splits: splitDraft.splits,
     };
 
@@ -437,7 +524,7 @@
     resetToDefaults();
     mobileSheetOpen = false;
     await tick();
-    if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+    if (!forceMobile && typeof window !== 'undefined' && window.innerWidth >= 768) {
       desktopTitleEl?.focus();
     }
   }
@@ -530,7 +617,7 @@
 <!-- Desktop Always-Ready Inline Composer -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <form
-  class="qa-bar"
+  class="qa-bar {forceMobile ? 'qa-force-mobile' : ''}"
   onsubmit={(e) => {
     e.preventDefault();
     void handleSubmit();
@@ -612,6 +699,7 @@
         resetKey={`${group.id}-${splitResetNonce}`}
         compact
         align="right"
+        {hideBackfill}
         onChange={(draft) => {
           splitDraft = draft;
         }}
@@ -725,42 +813,45 @@
 </form>
 
 <!-- Mobile Compact Trigger -->
-<div class="qa-mobile-trigger-wrap">
-  <button
-    type="button"
-    class="qa-mobile-trigger"
-    onclick={async () => {
-      mobileSheetOpen = true;
-      await tick();
-      mobileTitleEl?.focus();
-    }}
-  >
-    <span class="qa-plus-icon">
-      <Icon name="plus" size={15} strokeWidth={2.1} />
-    </span>
-    <span class="qa-mobile-placeholder">Add an expense...</span>
-    <span class="qa-mobile-cur mono-num">{paidCurrency}</span>
-  </button>
-
-  {#if onOpenScanReceipt}
+{#if !(hideTrigger && forceMobile)}
+  <div class="qa-mobile-trigger-wrap {forceMobile ? 'qa-force-mobile' : ''}">
     <button
       type="button"
-      class="qa-mobile-scan-btn"
-      aria-label="Scan receipt or itemize"
-      onclick={() => openItemizedModal('scan')}
+      data-demo="qa-trigger"
+      class="qa-mobile-trigger"
+      onclick={async () => {
+        mobileSheetOpen = true;
+        await tick();
+        mobileTitleEl?.focus();
+      }}
     >
-      <Icon name="camera" size={15} />
-      <span>Scan</span>
+      <span class="qa-plus-icon">
+        <Icon name="plus" size={15} strokeWidth={2.1} />
+      </span>
+      <span class="qa-mobile-placeholder">Add an expense...</span>
+      <span class="qa-mobile-cur mono-num">{paidCurrency}</span>
     </button>
-  {/if}
-</div>
+
+    {#if onOpenScanReceipt}
+      <button
+        type="button"
+        class="qa-mobile-scan-btn"
+        aria-label="Scan receipt or itemize"
+        onclick={() => openItemizedModal('scan')}
+      >
+        <Icon name="camera" size={15} />
+        <span>Scan</span>
+      </button>
+    {/if}
+  </div>
+{/if}
 
 <!-- Mobile Bottom-Sheet Composer -->
 {#if mobileSheetOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="qa-sheet-backdrop"
+    class="qa-sheet-backdrop {containedSheet ? 'qa-sheet-contained' : ''}"
     onclick={(e) => {
       if (e.target === e.currentTarget) mobileSheetOpen = false;
     }}
@@ -768,6 +859,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form
       class="qa-sheet"
+      data-demo="qa-sheet"
       onsubmit={(e) => {
         e.preventDefault();
         void handleSubmit();
@@ -792,6 +884,7 @@
           <input
             bind:this={mobileTitleEl}
             bind:value={title}
+            data-demo="qa-title"
             type="text"
             enterkeyhint={paidMinor > 0 ? 'done' : 'next'}
             class="input"
@@ -818,6 +911,7 @@
             <input
               bind:this={mobileAmountEl}
               id="qa-mobile-amount"
+              data-demo="qa-amount"
               bind:value={amountInput}
               type="text"
               inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
@@ -896,7 +990,7 @@
           </div>
         {/if}
 
-        <div class="qa-sheet-field">
+        <div class="qa-sheet-field" data-demo="qa-payer">
           <span class="qa-sheet-label">Paid by</span>
           <PopoverSelect
             options={memberOptions}
@@ -919,6 +1013,7 @@
             splitScope="all_group"
             resetKey={`${group.id}-${splitResetNonce}`}
             mode="inline"
+            {hideBackfill}
             onChange={(draft) => {
               splitDraft = draft;
             }}
@@ -937,6 +1032,7 @@
         </button>
         <button
           type="submit"
+          data-demo="qa-submit"
           class="btn btn-primary"
           disabled={!canSubmit}
         >
@@ -1433,6 +1529,70 @@
     display: none;
   }
 
+  .qa-mobile-trigger {
+    flex: 1;
+    min-width: 0;
+    height: 38px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    background: var(--bg-sidebar);
+    color: var(--ink-secondary);
+    text-align: left;
+  }
+
+  .qa-mobile-scan-btn {
+    height: 44px;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .qa-mobile-scan-btn:active {
+    background: var(--bg-hover);
+  }
+
+  .qa-mobile-placeholder {
+    flex: 1;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+  .qa-mobile-cur {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 6px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+  }
+
+  .qa-bar.qa-force-mobile {
+    display: none;
+  }
+
+  .qa-mobile-trigger-wrap.qa-force-mobile {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    flex-shrink: 0;
+  }
+
   @media (max-width: 767px) {
     .qa-bar {
       display: none;
@@ -1449,53 +1609,7 @@
     }
 
     .qa-mobile-trigger {
-      flex: 1;
-      min-width: 0;
       height: 44px;
-      padding: 0 12px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      border: 1px solid var(--border-hairline);
-      border-radius: var(--radius-md);
-      background: var(--bg-sidebar);
-      color: var(--ink-secondary);
-      text-align: left;
-    }
-
-    .qa-mobile-scan-btn {
-      height: 44px;
-      padding: 0 12px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-canvas);
-      color: var(--ink-primary);
-      font-size: 12.5px;
-      font-weight: 500;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
-    }
-
-    .qa-mobile-scan-btn:active {
-      background: var(--bg-hover);
-    }
-
-    .qa-mobile-placeholder {
-      flex: 1;
-      font-size: 13px;
-      color: var(--ink-muted);
-    }
-
-    .qa-mobile-cur {
-      font-size: 11px;
-      font-weight: 500;
-      padding: 2px 6px;
-      border-radius: var(--radius-xs);
-      background: var(--bg-canvas);
-      border: 1px solid var(--border-hairline);
-      color: var(--ink-secondary);
     }
   }
 
@@ -1509,6 +1623,12 @@
     justify-content: center;
   }
 
+  .qa-sheet-backdrop.qa-sheet-contained {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
   .qa-sheet {
     width: 100%;
     max-height: 90vh;
@@ -1519,6 +1639,10 @@
     flex-direction: column;
     overflow: hidden;
     box-shadow: var(--shadow-modal);
+  }
+
+  .qa-sheet-backdrop.qa-sheet-contained .qa-sheet {
+    max-height: 88%;
   }
 
   .qa-sheet-header {

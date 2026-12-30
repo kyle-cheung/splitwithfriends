@@ -337,6 +337,44 @@ func (s *Store) CreateExpenseSplitSettlement(ctx context.Context, in CreateExpen
 		return nil, 0, fmt.Errorf("touch expense updated_at on split settlement: %w", err)
 	}
 
+	memberNames := make(map[string]string, len(members))
+	for _, m := range members {
+		memberNames[m.ID] = m.DisplayName
+	}
+	var noteStr string
+	if in.Note != nil {
+		noteStr = *in.Note
+	}
+	actor := auditActorForMutation(ctx, in.CreatedBy)
+	if err := insertAuditEventTx(
+		ctx,
+		tx,
+		in.GroupID,
+		exp.ID,
+		actor,
+		domain.AuditActionSplitSettled,
+		auditSplitSettledChanges{
+			SettlementID:            settlementID,
+			SettlementMode:          string(domain.SettlementModeExpenseSplit),
+			FromMemberID:            in.FromMemberID,
+			FromMemberName:          memberNames[in.FromMemberID],
+			ToMemberID:              toMemberID,
+			ToMemberName:            memberNames[toMemberID],
+			AmountMinor:             amountMinor,
+			SettlementTotalMinor:    amountMinor,
+			Currency:                currency,
+			PaymentMethod:           in.PaymentMethod,
+			Note:                    noteStr,
+			SplitSettledBeforeMinor: settledMinor,
+			SplitSettledAfterMinor:  newSettled,
+			SplitShareMinor:         shareMinor,
+			IsFullySettled:          newSettled >= shareMinor,
+		},
+		now,
+	); err != nil {
+		return nil, 0, err
+	}
+
 	st, err := getSettlementWithExec(ctx, tx, settlementID)
 	if err != nil {
 		return nil, 0, err
@@ -446,6 +484,15 @@ func (s *Store) CreateBalanceSettlement(ctx context.Context, in CreateBalanceSet
 	)
 
 	touchedExpenses := make(map[string]struct{}, len(allocations))
+	memberNames := make(map[string]string, len(members))
+	for _, m := range members {
+		memberNames[m.ID] = m.DisplayName
+	}
+	var noteStr string
+	if in.Note != nil {
+		noteStr = *in.Note
+	}
+	actor := auditActorForMutation(ctx, in.CreatedBy)
 	for _, alloc := range allocations {
 		if _, err := tx.ExecContext(
 			ctx,
@@ -490,6 +537,35 @@ func (s *Store) CreateBalanceSettlement(ctx context.Context, in CreateBalanceSet
 			return nil, fmt.Errorf("increment expense split settled_minor: %w", err)
 		}
 		touchedExpenses[alloc.ExpenseID] = struct{}{}
+
+		if err := insertAuditEventTx(
+			ctx,
+			tx,
+			in.GroupID,
+			alloc.ExpenseID,
+			actor,
+			domain.AuditActionSplitSettled,
+			auditSplitSettledChanges{
+				SettlementID:            settlementID,
+				SettlementMode:          string(in.Mode),
+				FromMemberID:            in.FromMemberID,
+				FromMemberName:          memberNames[in.FromMemberID],
+				ToMemberID:              in.ToMemberID,
+				ToMemberName:            memberNames[in.ToMemberID],
+				AmountMinor:             alloc.AmountMinor,
+				SettlementTotalMinor:    in.AmountMinor,
+				Currency:                currency,
+				PaymentMethod:           in.PaymentMethod,
+				Note:                    noteStr,
+				SplitSettledBeforeMinor: settledMinor,
+				SplitSettledAfterMinor:  newSettled,
+				SplitShareMinor:         shareMinor,
+				IsFullySettled:          newSettled >= shareMinor,
+			},
+			now,
+		); err != nil {
+			return nil, err
+		}
 	}
 
 	for expenseID := range touchedExpenses {
@@ -538,6 +614,12 @@ func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domai
 	}
 
 	touchedExpenses := make(map[string]struct{}, len(st.Splits))
+	memberNames, err := loadMemberNameMapTx(ctx, tx, st.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	// Actor is the caller who voided the settlement (never fall back to st.CreatedBy).
+	actor, _ := AuditActorFromContext(ctx)
 	for _, alloc := range st.Splits {
 		var (
 			shareMinor   int64
@@ -584,6 +666,33 @@ func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domai
 			return nil, fmt.Errorf("rollback expense split settled_minor: %w", err)
 		}
 		touchedExpenses[alloc.ExpenseID] = struct{}{}
+
+		if err := insertAuditEventTx(
+			ctx,
+			tx,
+			st.GroupID,
+			alloc.ExpenseID,
+			actor,
+			domain.AuditActionSettlementVoided,
+			auditSettlementVoidedChanges{
+				SettlementID:            st.ID,
+				SettlementMode:          string(st.Mode),
+				FromMemberID:            st.FromMemberID,
+				FromMemberName:          memberNames[st.FromMemberID],
+				ToMemberID:              st.ToMemberID,
+				ToMemberName:            memberNames[st.ToMemberID],
+				AmountMinor:             alloc.AmountMinor,
+				SettlementTotalMinor:    st.AmountMinor,
+				Currency:                st.Currency,
+				PaymentMethod:           st.PaymentMethod,
+				SplitSettledBeforeMinor: settledMinor,
+				SplitSettledAfterMinor:  newSettled,
+				SplitShareMinor:         shareMinor,
+			},
+			now,
+		); err != nil {
+			return nil, err
+		}
 	}
 
 	for expenseID := range touchedExpenses {

@@ -230,8 +230,9 @@ func (h *GroupHandlers) JoinByToken(w http.ResponseWriter, r *http.Request) {
 		} else if req.BackfillHistorical != nil {
 			backfill = *req.BackfillHistorical
 		}
+		auditCtx := withAuditActor(r.Context(), p, "", displayName)
 		group, member, backfilledCount, err = h.store.JoinGroupAsNewMember(
-			r.Context(),
+			auditCtx,
 			token,
 			p.User.ID,
 			displayName,

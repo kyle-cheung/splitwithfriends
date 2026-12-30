@@ -122,6 +122,127 @@ export interface Settlement {
   allocations?: SettlementSplitAllocation[];
 }
 
+export type AuditAction =
+  | 'created'
+  | 'updated'
+  | 'bulk_updated'
+  | 'deleted'
+  | 'restored'
+  | 'backfilled'
+  | 'split_settled'
+  | 'settlement_voided';
+
+export interface AuditStringDiff {
+  from: string;
+  to: string;
+}
+
+export interface AuditNumberDiff {
+  from: number | null;
+  to: number | null;
+}
+
+export interface AuditMoneyDiff {
+  from_minor: number;
+  from_currency: string;
+  to_minor: number;
+  to_currency: string;
+}
+
+export interface AuditMemberDiff {
+  from_member_id: string;
+  from_member_name: string;
+  to_member_id: string;
+  to_member_name: string;
+}
+
+export interface AuditSplitDiff {
+  member_id: string;
+  member_name: string;
+  from_share_minor: number | null;
+  to_share_minor: number | null;
+  from_input_value?: number | null;
+  to_input_value?: number | null;
+}
+
+export interface AuditSplitSnapshot {
+  member_id: string;
+  member_name: string;
+  share_minor: number;
+  input_value?: number | null;
+}
+
+export interface ExpenseAuditChanges {
+  // created
+  title?: string | AuditStringDiff;
+  expense_date?: string | AuditStringDiff;
+  paid_amount_minor?: number;
+  paid_currency?: string;
+  settle_amount_minor?: number;
+  settle_currency?: string;
+  paid_by_member_id?: string;
+  paid_by_member_name?: string;
+  split_type?: string | AuditStringDiff;
+  split_scope?: string | AuditStringDiff;
+  split_type_current?: string;
+  participant_count?: number;
+  splits?: AuditSplitSnapshot[] | AuditSplitDiff[];
+  // updated / bulk_updated / FX
+  is_fx?: boolean;
+  fx_source?: string | AuditStringDiff;
+  fx_rate_micros?: number | AuditNumberDiff;
+  paid_amount?: AuditMoneyDiff;
+  settle_amount?: AuditMoneyDiff;
+  paid_by?: AuditMemberDiff;
+  // deleted
+  bulk?: boolean;
+  // backfilled
+  added_member_id?: string;
+  added_member_name?: string;
+  source?: 'invite_join' | 'placeholder_add' | string;
+  // split_settled / settlement_voided
+  settlement_id?: string;
+  settlement_mode?: 'expense_split' | 'balance_total' | 'partial' | string;
+  from_member_id?: string;
+  from_member_name?: string;
+  to_member_id?: string;
+  to_member_name?: string;
+  amount_minor?: number;
+  settlement_total_minor?: number;
+  currency?: string;
+  payment_method?: string;
+  note?: string;
+  split_settled_before_minor?: number;
+  split_settled_after_minor?: number;
+  split_share_minor?: number;
+  is_fully_settled?: boolean;
+}
+
+export interface ExpenseAuditEvent {
+  seq: number;
+  id: string;
+  group_id: string;
+  expense_id: string;
+  actor_user_id: string | null;
+  actor_member_id: string | null;
+  actor_name: string;
+  auth_method: 'session' | 'bearer' | string;
+  action: AuditAction;
+  changes: ExpenseAuditChanges;
+  created_at: string;
+}
+
+export interface ExpenseHistoryResponse {
+  expense_id: string;
+  group_id: string;
+  events: ExpenseAuditEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  next_before_seq: number | null;
+}
+
 export interface MemberBalance {
   member_id: string;
   display_name: string;

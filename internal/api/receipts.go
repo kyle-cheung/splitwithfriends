@@ -480,7 +480,8 @@ func (h *ItemizedHandlers) CreateReceiptFirstExpense(w http.ResponseWriter, r *h
 		initialMembers = req.InitialMemberNames
 	}
 
-	res, err := h.store.CreateReceiptFirstExpense(r.Context(), store.CreateReceiptFirstExpenseInput{
+	auditCtx := withAuditActor(r.Context(), p, "", p.User.Name)
+	res, err := h.store.CreateReceiptFirstExpense(auditCtx, store.CreateReceiptFirstExpenseInput{
 		GroupID:            groupID,
 		GroupName:          groupName,
 		UserID:             p.User.ID,

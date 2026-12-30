@@ -553,8 +553,8 @@
     <!-- Minimal Top Bar only for loading / 404 / error states -->
     <header class="se-topbar">
       <button type="button" class="se-brand" onclick={onGoHome}>
-        <span class="se-logo" aria-hidden="true">S</span>
-        <span class="se-brand-name">SplitWithFriends</span>
+        <span class="se-logo" aria-hidden="true">R</span>
+        <span class="se-brand-name">Receipt Club</span>
       </button>
     </header>
   {/if}
@@ -704,10 +704,6 @@
               {/if}
             </div>
 
-            {#if appState.authProviders.google || appState.authProviders.password}
-              <LegalLinks variant="consent" compact newTab />
-            {/if}
-
             {#if appState.authProviders.google}
               <div class="se-oauth-block">
                 <GoogleContinueButton
@@ -775,6 +771,12 @@
                   </button>
                 </div>
               </form>
+            {/if}
+
+            {#if appState.authProviders.google || appState.authProviders.password}
+              <div class="se-consent-wrap">
+                <LegalLinks variant="consent" compact align="left" newTab />
+              </div>
             {/if}
           </div>
         {:else if !viewerMemberId}
@@ -1689,6 +1691,10 @@
 
   .se-legal-foot {
     padding: 16px 0 8px;
+  }
+
+  .se-consent-wrap {
+    margin-top: 10px;
   }
 
   /* ---------- Full-Bleed Native Mobile Sheet (< 640px) ---------- */

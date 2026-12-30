@@ -244,7 +244,8 @@ func (h *ItemizedHandlers) CreateItemizedExpense(w http.ResponseWriter, r *http.
 		return
 	}
 
-	detail, err := h.store.CreateItemizedExpense(r.Context(), store.CreateItemizedExpenseInput{
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	detail, err := h.store.CreateItemizedExpense(auditCtx, store.CreateItemizedExpenseInput{
 		GroupID:           groupID,
 		Title:             title,
 		PaidCurrency:      paidCurrency,
@@ -344,7 +345,8 @@ func (h *ItemizedHandlers) UpdateItemizedExpense(w http.ResponseWriter, r *http.
 		in.Items = &converted
 	}
 
-	detail, err := h.store.UpdateItemizedExpense(r.Context(), expenseID, in)
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	detail, err := h.store.UpdateItemizedExpense(auditCtx, expenseID, in)
 	if err != nil {
 		writeItemizedStoreError(w, err)
 		return

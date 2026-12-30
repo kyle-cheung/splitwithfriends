@@ -36,6 +36,7 @@
     compact?: boolean;
     disabled?: boolean;
     saving?: boolean;
+    hideBackfill?: boolean;
     settledByMember?: Record<string, number>;
     headerHint?: string;
     ariaLabel?: string;
@@ -63,6 +64,7 @@
     compact = false,
     disabled = false,
     saving = false,
+    hideBackfill = false,
     settledByMember,
     headerHint,
     ariaLabel = 'Edit expense split',
@@ -843,7 +845,7 @@
           Clear
         </button>
       </div>
-      {#if activeType === 'equal' && allSelected && fullGroupMembers.length > 0 && includeFutureMembers}
+      {#if !hideBackfill && activeType === 'equal' && allSelected && fullGroupMembers.length > 0 && includeFutureMembers}
         <span class="sp-backfill-badge" title="New members who join later can optionally be added to this expense">
           <span class="sp-dot"></span>
           All group
@@ -947,7 +949,7 @@
       {/if}
     </div>
 
-    {#if activeType === 'equal' && allSelected && fullGroupMembers.length > 0}
+    {#if !hideBackfill && activeType === 'equal' && allSelected && fullGroupMembers.length > 0}
       <label class="sp-backfill-toggle {includeFutureMembers ? 'active' : ''}">
         <input
           type="checkbox"

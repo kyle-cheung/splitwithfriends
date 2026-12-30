@@ -82,7 +82,7 @@
   onClose={() => {
     if (!saving) onClose();
   }}
-  title={firstName ? `Welcome, ${firstName}` : 'Welcome to SplitWithFriends'}
+  title={firstName ? `Welcome, ${firstName}` : 'Welcome to Receipt Club'}
   subtitle="Add how friends should pay you back — totally optional and editable anytime in Settings."
   size="sm"
 >

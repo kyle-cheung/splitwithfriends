@@ -29,6 +29,12 @@
     settlements: Settlement[];
     loading?: boolean;
     hidden?: boolean;
+    forceMobile?: boolean;
+    hideModeToggle?: boolean;
+    hideSettle?: boolean;
+    inertSettle?: boolean;
+    hideSubAmounts?: boolean;
+    compact?: boolean;
     onClose?: () => void;
     onOpenGroupSettings?: () => void;
     onOpenSettleTransfer: (transfer: SuggestedTransfer) => void;
@@ -44,6 +50,12 @@
     settlements,
     loading = false,
     hidden = false,
+    forceMobile = false,
+    hideModeToggle = false,
+    hideSettle = false,
+    inertSettle = false,
+    hideSubAmounts = false,
+    compact = false,
     onClose,
     onOpenGroupSettings,
     onOpenSettleTransfer,
@@ -62,6 +74,8 @@
   let isMobile = $state(
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
+  let effectiveMobile = $derived(forceMobile || isMobile);
+  let disableSettleActions = $derived(hideSettle || inertSettle);
   let recentOpen = $state(false);
   let spendBreakdownOpen = $state(false);
   let voidingId = $state<string | null>(null);
@@ -127,6 +141,10 @@
       return true;
     }
     return false;
+  }
+
+  function shouldShowYouTag(row: MemberRowView): boolean {
+    return row.isYou && row.member.display_name.trim().toLowerCase() !== 'you';
   }
 
   function memberLabel(memberId: string, fallbackName?: string): string {
@@ -525,7 +543,7 @@
   });
 
   let desktopActiveMemberId = $derived.by<string | null>(() => {
-    if (isMobile || hidden) return null;
+    if (effectiveMobile || hidden) return null;
     const candidate = pinnedMemberId ?? hoveredMemberId ?? focusedMemberId;
     if (!candidate || !involvedById.has(candidate)) return null;
     return candidate;
@@ -536,7 +554,7 @@
   );
 
   let activeTipPeerId = $derived.by<string | null>(() => {
-    if (isMobile || hidden || !desktopActiveRow) return null;
+    if (effectiveMobile || hidden || !desktopActiveRow) return null;
     const candidate = pinnedTipPeerId ?? hoveredTipPeerId;
     if (!candidate) return null;
     const peer = desktopActiveRow.peersById.get(candidate);
@@ -578,7 +596,7 @@
     if (fxStatus.rates_applied.length > 0) {
       return {
         kind: 'info' as const,
-        text: `Converted to ${defaultCurrency} · ${isMobile ? 'tap' : 'hover'} for original`,
+        text: `Converted to ${defaultCurrency} · ${effectiveMobile ? 'tap' : 'hover'} for original`,
         tooltip,
       };
     }
@@ -673,7 +691,9 @@
     if (isDirectPassThrough) {
       primaryAmountText = formatMinor(0, defCur);
       tone = 'muted';
-      sublabel = `Direct · ${totalTransfers} transfer${totalTransfers === 1 ? '' : 's'}`;
+      sublabel = hideModeToggle
+        ? `${totalTransfers} transfer${totalTransfers === 1 ? '' : 's'}`
+        : `Direct · ${totalTransfers} transfer${totalTransfers === 1 ? '' : 's'}`;
     } else if (isPurelyUnconverted) {
       const first = unconvertedNets[0];
       primaryAmountText = formatMinor(first.net_minor, first.currency, { signed: true });
@@ -879,7 +899,8 @@
 
   function isPeerStripOpen(row: MemberRowView, peer: CounterpartyGroup): boolean {
     return (
-      !isMobile &&
+      !disableSettleActions &&
+      !effectiveMobile &&
       peer.isMultiCurrency &&
       openSettleStripKey === peerCompositeKey(row.member.member_id, peer.peerId)
     );
@@ -887,14 +908,14 @@
 
   function isPeerMobileOpen(row: MemberRowView, peer: CounterpartyGroup): boolean {
     return (
-      isMobile &&
+      effectiveMobile &&
       peer.hasBreakdown &&
       mobileExpandedPeerKey === peerCompositeKey(row.member.member_id, peer.peerId)
     );
   }
 
   function isPeerTipOpen(peer: CounterpartyGroup): boolean {
-    return !isMobile && activeTipPeerId === peer.peerId;
+    return !effectiveMobile && activeTipPeerId === peer.peerId;
   }
 
   function oppositeDirectionBadge(
@@ -1072,7 +1093,7 @@
   }
 
   function updatePopoverPosition(targetId: string | null = desktopActiveMemberId): void {
-    if (isMobile || hidden || !targetId) return;
+    if (effectiveMobile || hidden || !targetId) return;
     const rowEl = rowElements.get(targetId);
     if (!rowEl) return;
 
@@ -1113,7 +1134,7 @@
   }
 
   function updateAmountTipPosition(targetPeerId: string | null = activeTipPeerId): void {
-    if (isMobile || hidden || !targetPeerId) return;
+    if (effectiveMobile || hidden || !targetPeerId) return;
     const triggerEl = amountTriggerEls.get(targetPeerId);
     if (!triggerEl) return;
 
@@ -1169,7 +1190,7 @@
   }
 
   function handleRowPointerEnter(memberId: string, e: PointerEvent): void {
-    if (hidden || isMobile || e.pointerType === 'touch') return;
+    if (hidden || effectiveMobile || e.pointerType === 'touch') return;
     if (suppressHoverOpenId === memberId) return;
     if (pinnedMemberId && pinnedMemberId !== memberId) return;
     clearCloseTimer();
@@ -1178,7 +1199,7 @@
   }
 
   function handleRowPointerLeave(memberId: string, e: PointerEvent): void {
-    if (isMobile || e.pointerType === 'touch') return;
+    if (effectiveMobile || e.pointerType === 'touch') return;
     if (suppressHoverOpenId === memberId) {
       suppressHoverOpenId = null;
     }
@@ -1187,7 +1208,7 @@
   }
 
   function handleRowFocus(memberId: string): void {
-    if (hidden || isMobile) return;
+    if (hidden || effectiveMobile) return;
     if (suppressFocusOpenId === memberId) {
       suppressFocusOpenId = null;
       return;
@@ -1200,7 +1221,7 @@
   }
 
   function handleRowFocusOut(memberId: string, e: FocusEvent): void {
-    if (isMobile) return;
+    if (effectiveMobile) return;
     const nextTarget = e.relatedTarget as Node | null;
     if (nextTarget && (popoverEl?.contains(nextTarget) || amountTipEl?.contains(nextTarget))) {
       return;
@@ -1212,7 +1233,7 @@
 
   async function handleRowClick(memberId: string): Promise<void> {
     if (hidden) return;
-    if (isMobile) {
+    if (effectiveMobile) {
       mobileExpandedId = mobileExpandedId === memberId ? null : memberId;
       mobileExpandedPeerKey = null;
       return;
@@ -1288,7 +1309,7 @@
       return;
     }
 
-    if (!isMobile && e.key === 'ArrowLeft') {
+    if (!effectiveMobile && e.key === 'ArrowLeft') {
       e.preventDefault();
       e.stopPropagation();
       updatePopoverPosition(memberId);
@@ -1301,7 +1322,7 @@
       return;
     }
 
-    if (!isMobile && (e.key === 'Enter' || e.key === ' ')) {
+    if (!effectiveMobile && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
       e.stopPropagation();
       if (pinnedMemberId === memberId) {
@@ -1376,7 +1397,7 @@
   }
 
   function handleAmountTriggerPointerEnter(peerId: string, e: PointerEvent): void {
-    if (hidden || isMobile || e.pointerType === 'touch') return;
+    if (hidden || effectiveMobile || e.pointerType === 'touch') return;
     if (suppressAmtTipHoverPeerId === peerId) return;
     clearCloseTimer();
     clearAmtTipCloseTimer();
@@ -1386,7 +1407,7 @@
   }
 
   function handleAmountTriggerPointerLeave(peerId: string, e: PointerEvent): void {
-    if (isMobile || e.pointerType === 'touch') return;
+    if (effectiveMobile || e.pointerType === 'touch') return;
     if (suppressAmtTipHoverPeerId === peerId) {
       suppressAmtTipHoverPeerId = null;
     }
@@ -1395,7 +1416,7 @@
   }
 
   function handleAmountTriggerFocus(peerId: string): void {
-    if (hidden || isMobile) return;
+    if (hidden || effectiveMobile) return;
     if (suppressAmtTipFocusPeerId === peerId) {
       suppressAmtTipFocusPeerId = null;
       return;
@@ -1408,7 +1429,7 @@
   }
 
   function handleAmountTriggerFocusOut(peerId: string, e: FocusEvent): void {
-    if (isMobile) return;
+    if (effectiveMobile) return;
     const nextTarget = e.relatedTarget as Node | null;
     if (nextTarget && amountTipEl?.contains(nextTarget)) return;
     if (pinnedTipPeerId !== peerId && hoveredTipPeerId === peerId) {
@@ -1418,7 +1439,7 @@
 
   async function handleAmountTriggerClick(memberId: string, peerId: string): Promise<void> {
     const key = peerCompositeKey(memberId, peerId);
-    if (isMobile) {
+    if (effectiveMobile) {
       mobileExpandedPeerKey = mobileExpandedPeerKey === key ? null : key;
       return;
     }
@@ -1443,7 +1464,7 @@
   }
 
   function handleAmountTriggerKeydown(peerId: string, e: KeyboardEvent): void {
-    if (isMobile) return;
+    if (effectiveMobile) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
       e.stopPropagation();
@@ -1522,6 +1543,7 @@
   }
 
   function handlePeerSettleClick(row: MemberRowView, peer: CounterpartyGroup): void {
+    if (disableSettleActions) return;
     if (!peer.isMultiCurrency) {
       const onlyItem = peer.items[0];
       if (onlyItem) {
@@ -1531,7 +1553,7 @@
     }
 
     const key = peerCompositeKey(row.member.member_id, peer.peerId);
-    if (isMobile) {
+    if (effectiveMobile) {
       mobileExpandedPeerKey = mobileExpandedPeerKey === key ? null : key;
       return;
     }
@@ -1547,6 +1569,7 @@
     member: UnifiedMemberSummary,
     item: CounterpartyTransferItem,
   ): void {
+    if (disableSettleActions) return;
     if (item.direction === 'owes' && item.owesItem) {
       handleSettleOwes(member, item.owesItem);
     } else if (item.direction === 'owed_by' && item.owedByItem) {
@@ -1601,14 +1624,7 @@
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia('(max-width: 767px)');
     const sync = () => {
-      const mobile = mq.matches;
-      isMobile = mobile;
-      if (mobile) {
-        closeDesktopPopover(false);
-      } else {
-        mobileExpandedId = null;
-        mobileExpandedPeerKey = null;
-      }
+      isMobile = mq.matches;
     };
     sync();
     mq.addEventListener('change', sync);
@@ -1619,6 +1635,16 @@
     };
   });
 
+  // Clear opposite mode's transient state whenever effectiveMobile flips
+  $effect(() => {
+    if (effectiveMobile) {
+      closeDesktopPopover(false);
+    } else {
+      mobileExpandedId = null;
+      mobileExpandedPeerKey = null;
+    }
+  });
+
   // Immediately close any open popover or mobile accordion whenever the panel is hidden/collapsed
   $effect(() => {
     if (hidden) {
@@ -1626,6 +1652,13 @@
       mobileExpandedId = null;
       mobileExpandedPeerKey = null;
       spendBreakdownOpen = false;
+    }
+  });
+
+  // Clear inline settle strip when settle actions are hidden or inert
+  $effect(() => {
+    if (disableSettleActions && openSettleStripKey) {
+      openSettleStripKey = null;
     }
   });
 
@@ -1733,7 +1766,7 @@
   $effect(() => {
     const tipPeerId = activeTipPeerId;
     const tipPeer = activeTipPeer;
-    if (!tipPeerId || !tipPeer || isMobile || hidden) return;
+    if (!tipPeerId || !tipPeer || effectiveMobile || hidden) return;
 
     void tipPeer.items.length;
     updateAmountTipPosition(tipPeerId);
@@ -1830,7 +1863,7 @@
 
   // On mobile, Escape collapses a peer breakdown first, then the member accordion before dismissing the sheet
   $effect(() => {
-    const expandedId = isMobile && !hidden ? mobileExpandedId : null;
+    const expandedId = effectiveMobile && !hidden ? mobileExpandedId : null;
     if (!expandedId) return;
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
@@ -1891,15 +1924,15 @@
               ? 'open'
               : ''}"
             aria-label={formatPeerAmountAriaLabel(peer)}
-            aria-expanded={isMobile ? isPeerMobileOpen(row, peer) : isPeerTipOpen(peer)}
-            aria-controls={isMobile
+            aria-expanded={effectiveMobile ? isPeerMobileOpen(row, peer) : isPeerTipOpen(peer)}
+            aria-controls={effectiveMobile
               ? isPeerMobileOpen(row, peer)
                 ? mobilePeerDomId(row.member.member_id, peer.peerId)
                 : undefined
               : isPeerTipOpen(peer)
                 ? amtTipDomId(row.member.member_id, peer.peerId)
                 : undefined}
-            aria-haspopup={!isMobile ? 'dialog' : undefined}
+            aria-haspopup={!effectiveMobile ? 'dialog' : undefined}
             onpointerenter={(e) => handleAmountTriggerPointerEnter(peer.peerId, e)}
             onpointerleave={(e) => handleAmountTriggerPointerLeave(peer.peerId, e)}
             onfocus={() => handleAmountTriggerFocus(peer.peerId)}
@@ -1937,38 +1970,56 @@
           </button>
         {/if}
 
-        <button
-          {@attach registerSettleTrigger(peerCompositeKey(row.member.member_id, peer.peerId))}
-          type="button"
-          class="bp-settle-btn {isPeerStripOpen(row, peer) ||
-          (isPeerMobileOpen(row, peer) && peer.isMultiCurrency)
-            ? 'open'
-            : ''}"
-          aria-expanded={peer.isMultiCurrency
-            ? isMobile
-              ? isPeerMobileOpen(row, peer)
-              : isPeerStripOpen(row, peer)
-            : undefined}
-          aria-controls={peer.isMultiCurrency
-            ? isMobile
-              ? isPeerMobileOpen(row, peer)
-                ? mobilePeerDomId(row.member.member_id, peer.peerId)
-                : undefined
-              : isPeerStripOpen(row, peer)
-                ? settleStripDomId(row.member.member_id, peer.peerId)
-                : undefined
-            : undefined}
-          aria-label={peer.isMultiCurrency
-            ? `Choose currency to settle with ${peer.rawDisplayName}`
-            : formatItemSettleAriaLabel(row.member, peer, peer.items[0])}
-          onclick={() => handlePeerSettleClick(row, peer)}
-        >
-          Settle
-        </button>
+        {#if !hideSettle}
+          {#if inertSettle}
+            <button
+              type="button"
+              data-demo="bp-settle-{peer.peerId}"
+              class="bp-settle-btn bp-settle-inert"
+              aria-disabled="true"
+              tabindex={-1}
+              onclick={(e) => {
+                e.preventDefault();
+              }}
+            >
+              Settle
+            </button>
+          {:else}
+            <button
+              {@attach registerSettleTrigger(peerCompositeKey(row.member.member_id, peer.peerId))}
+              type="button"
+              data-demo="bp-settle-{peer.peerId}"
+              class="bp-settle-btn {isPeerStripOpen(row, peer) ||
+              (isPeerMobileOpen(row, peer) && peer.isMultiCurrency)
+                ? 'open'
+                : ''}"
+              aria-expanded={peer.isMultiCurrency
+                ? effectiveMobile
+                  ? isPeerMobileOpen(row, peer)
+                  : isPeerStripOpen(row, peer)
+                : undefined}
+              aria-controls={peer.isMultiCurrency
+                ? effectiveMobile
+                  ? isPeerMobileOpen(row, peer)
+                    ? mobilePeerDomId(row.member.member_id, peer.peerId)
+                    : undefined
+                  : isPeerStripOpen(row, peer)
+                    ? settleStripDomId(row.member.member_id, peer.peerId)
+                    : undefined
+                : undefined}
+              aria-label={peer.isMultiCurrency
+                ? `Choose currency to settle with ${peer.rawDisplayName}`
+                : formatItemSettleAriaLabel(row.member, peer, peer.items[0])}
+              onclick={() => handlePeerSettleClick(row, peer)}
+            >
+              Settle
+            </button>
+          {/if}
+        {/if}
       </div>
     </div>
 
-    {#if isPeerStripOpen(row, peer)}
+    {#if !disableSettleActions && isPeerStripOpen(row, peer)}
       <div
         id={settleStripDomId(row.member.member_id, peer.peerId)}
         class="bp-settle-strip"
@@ -1980,6 +2031,7 @@
           {#each peer.items as item (item.key)}
             <button
               type="button"
+              data-demo="bp-settle-chip-{item.currency}"
               class="bp-settle-chip mono-num {item.direction === 'owed_by' ? 'pos' : 'neg'}"
               title={formatSettleChipTooltip(item)}
               aria-label={formatItemSettleAriaLabel(row.member, peer, item)}
@@ -2035,14 +2087,17 @@
               {/if}
             </div>
 
-            <button
-              type="button"
-              class="bp-settle-btn bp-mobile-cur-settle"
-              aria-label={formatItemSettleAriaLabel(row.member, peer, item)}
-              onclick={() => handleSettleTransferItem(row.member, item)}
-            >
-              Settle
-            </button>
+            {#if !disableSettleActions}
+              <button
+                type="button"
+                data-demo="bp-settle-chip-{item.currency}"
+                class="bp-settle-btn bp-mobile-cur-settle"
+                aria-label={formatItemSettleAriaLabel(row.member, peer, item)}
+                onclick={() => handleSettleTransferItem(row.member, item)}
+              >
+                Settle
+              </button>
+            {/if}
           </div>
         {/each}
       </div>
@@ -2053,10 +2108,14 @@
 {#snippet breakdownContent(row: MemberRowView)}
   <div class="bp-bd-body">
     {#if row.isDirectPassThrough}
-      <p class="bp-bd-hint">Net zero overall — direct transfers still open.</p>
+      <p class="bp-bd-hint">
+        {hideModeToggle
+          ? 'Net zero overall — transfers still open.'
+          : 'Net zero overall — direct transfers still open.'}
+      </p>
     {/if}
 
-    {#if row.hasForeignOrMultiCurrency && row.member.currency_nets.length > 0}
+    {#if !hideSubAmounts && row.hasForeignOrMultiCurrency && row.member.currency_nets.length > 0}
       <div class="bp-bd-cur-inline" aria-label="Net by currency">
         {#each row.member.currency_nets as cn, i (cn.currency)}
           {#if i > 0}
@@ -2077,7 +2136,7 @@
         <div class="bp-bd-group-header">
           <span class="bp-bd-section-label">Owed by</span>
           <span class="bp-bd-header-meta">
-            {#if !simplifyEnabled}
+            {#if !simplifyEnabled && !hideModeToggle}
               <span class="bp-bd-mode-tag">direct</span>
             {/if}
             <span class="bp-bd-section-count mono-num">{row.owedByPeers.length}</span>
@@ -2096,7 +2155,7 @@
         <div class="bp-bd-group-header">
           <span class="bp-bd-section-label">Owes</span>
           <span class="bp-bd-header-meta">
-            {#if !simplifyEnabled && row.owedByPeers.length === 0}
+            {#if !simplifyEnabled && !hideModeToggle && row.owedByPeers.length === 0}
               <span class="bp-bd-mode-tag">direct</span>
             {/if}
             <span class="bp-bd-section-count mono-num">{row.owesPeers.length}</span>
@@ -2116,7 +2175,10 @@
   </div>
 {/snippet}
 
-<div bind:this={panelEl} class="bp-root">
+<div
+  bind:this={panelEl}
+  class="bp-root {forceMobile ? 'bp-force-mobile' : ''} {compact ? 'bp-compact' : ''}"
+>
   <!-- Panel Header -->
   <header class="bp-header">
     <div class="bp-header-left">
@@ -2148,11 +2210,11 @@
       <button
         type="button"
         class="bp-close-btn"
-        aria-label={isMobile ? 'Close balances panel' : 'Hide balances panel (B)'}
-        title={isMobile ? 'Close balances' : 'Hide balances (B)'}
+        aria-label={effectiveMobile ? 'Close balances panel' : 'Hide balances panel (B)'}
+        title={effectiveMobile ? 'Close balances' : 'Hide balances (B)'}
         onclick={onClose}
       >
-        {#if !isMobile}
+        {#if !effectiveMobile}
           <kbd>B</kbd>
         {/if}
         <Icon name="x" size={14} />
@@ -2217,25 +2279,27 @@
           </div>
         </div>
 
-        <div class="bp-panel-meta">
-          {#if onOpenGroupSettings}
-            <button
-              type="button"
-              class="bp-routing-btn"
-              title="Debt routing mode — open Group defaults"
-              onclick={onOpenGroupSettings}
-            >
-              <Icon name="arrow-left-right" size={11} />
-              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-              <Icon name="chevron-right" size={11} class="bp-routing-chev" />
-            </button>
-          {:else}
-            <div class="bp-routing-static">
-              <Icon name="arrow-left-right" size={11} />
-              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-            </div>
-          {/if}
-        </div>
+        {#if !hideModeToggle}
+          <div class="bp-panel-meta">
+            {#if onOpenGroupSettings}
+              <button
+                type="button"
+                class="bp-routing-btn"
+                title="Debt routing mode — open Group defaults"
+                onclick={onOpenGroupSettings}
+              >
+                <Icon name="arrow-left-right" size={11} />
+                <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+                <Icon name="chevron-right" size={11} class="bp-routing-chev" />
+              </button>
+            {:else}
+              <div class="bp-routing-static">
+                <Icon name="arrow-left-right" size={11} />
+                <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+              </div>
+            {/if}
+          </div>
+        {/if}
       </div>
     {:else}
       <section class="bp-unified-section" aria-label="Member balances">
@@ -2245,20 +2309,21 @@
               <button
                 {@attach registerRow(row.member.member_id)}
                 type="button"
-                class="bp-member-btn {(isMobile
+                data-demo="bp-member-{row.member.member_id}"
+                class="bp-member-btn {(effectiveMobile
                   ? mobileExpandedId === row.member.member_id
                   : desktopActiveMemberId === row.member.member_id)
                   ? 'active'
-                  : ''} {!isMobile && pinnedMemberId === row.member.member_id ? 'pinned' : ''}"
-                aria-expanded={isMobile
+                  : ''} {!effectiveMobile && pinnedMemberId === row.member.member_id ? 'pinned' : ''}"
+                aria-expanded={effectiveMobile
                   ? mobileExpandedId === row.member.member_id
                   : desktopActiveMemberId === row.member.member_id}
-                aria-controls={(isMobile
+                aria-controls={(effectiveMobile
                   ? mobileExpandedId === row.member.member_id
                   : desktopActiveMemberId === row.member.member_id)
                   ? row.breakdownId
                   : undefined}
-                aria-haspopup={!isMobile ? 'dialog' : undefined}
+                aria-haspopup={!effectiveMobile ? 'dialog' : undefined}
                 onpointerenter={(e) => handleRowPointerEnter(row.member.member_id, e)}
                 onpointerleave={(e) => handleRowPointerLeave(row.member.member_id, e)}
                 onfocus={() => handleRowFocus(row.member.member_id)}
@@ -2279,7 +2344,7 @@
                       <span class="bp-member-name" title={row.member.display_name}>
                         {row.member.display_name}
                       </span>
-                      {#if row.isYou}
+                      {#if shouldShowYouTag(row)}
                         <span class="bp-you-tag">you</span>
                       {/if}
                     </span>
@@ -2310,7 +2375,7 @@
                   {/if}
                 </span>
 
-                {#if isMobile}
+                {#if effectiveMobile}
                   <span
                     class="bp-mobile-chevron {mobileExpandedId === row.member.member_id ? 'open' : ''}"
                     aria-hidden="true"
@@ -2320,7 +2385,7 @@
                 {/if}
               </button>
 
-              {#if isMobile && mobileExpandedId === row.member.member_id}
+              {#if effectiveMobile && mobileExpandedId === row.member.member_id}
                 <div
                   id={row.breakdownId}
                   class="bp-inline-breakdown"
@@ -2334,110 +2399,116 @@
           {/each}
         </div>
 
-        <div class="bp-panel-meta">
-          {#if fxFootnote}
-            <div
-              class="bp-fx-footnote {fxFootnote.kind}"
-              title={fxFootnote.tooltip || undefined}
-            >
-              <Icon
-                name={fxFootnote.kind === 'warn' ? 'alert-circle' : 'info'}
-                size={12}
-              />
-              <span>{fxFootnote.text}</span>
-            </div>
-          {/if}
+        {#if fxFootnote || !hideModeToggle}
+          <div class="bp-panel-meta">
+            {#if fxFootnote}
+              <div
+                class="bp-fx-footnote {fxFootnote.kind}"
+                title={fxFootnote.tooltip || undefined}
+              >
+                <Icon
+                  name={fxFootnote.kind === 'warn' ? 'alert-circle' : 'info'}
+                  size={12}
+                />
+                <span>{fxFootnote.text}</span>
+              </div>
+            {/if}
 
-          {#if onOpenGroupSettings}
-            <button
-              type="button"
-              class="bp-routing-btn"
-              title="Debt routing mode — open Group defaults"
-              onclick={onOpenGroupSettings}
-            >
-              <Icon name="arrow-left-right" size={11} />
-              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-              <Icon name="chevron-right" size={11} class="bp-routing-chev" />
-            </button>
-          {:else}
-            <div class="bp-routing-static">
-              <Icon name="arrow-left-right" size={11} />
-              <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-            </div>
-          {/if}
-        </div>
+            {#if !hideModeToggle}
+              {#if onOpenGroupSettings}
+                <button
+                  type="button"
+                  class="bp-routing-btn"
+                  title="Debt routing mode — open Group defaults"
+                  onclick={onOpenGroupSettings}
+                >
+                  <Icon name="arrow-left-right" size={11} />
+                  <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+                  <Icon name="chevron-right" size={11} class="bp-routing-chev" />
+                </button>
+              {:else}
+                <div class="bp-routing-static">
+                  <Icon name="arrow-left-right" size={11} />
+                  <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
+                </div>
+              {/if}
+            {/if}
+          </div>
+        {/if}
       </section>
     {/if}
 
     <!-- Recent Settlements Collapsible Section -->
-    <section class="bp-recent-section">
-      <button
-        type="button"
-        class="bp-recent-toggle"
-        aria-expanded={recentOpen}
-        onclick={() => (recentOpen = !recentOpen)}
-      >
-        <span class="bp-recent-label">
-          <span>Recent settlements</span>
-          {#if activeSettlements.length > 0}
-            <span class="bp-sub-count mono-num">{activeSettlements.length}</span>
-          {/if}
-        </span>
-        <Icon name={recentOpen ? 'chevron-up' : 'chevron-down'} size={13} />
-      </button>
+    {#if !disableSettleActions}
+      <section class="bp-recent-section">
+        <button
+          type="button"
+          class="bp-recent-toggle"
+          aria-expanded={recentOpen}
+          onclick={() => (recentOpen = !recentOpen)}
+        >
+          <span class="bp-recent-label">
+            <span>Recent settlements</span>
+            {#if activeSettlements.length > 0}
+              <span class="bp-sub-count mono-num">{activeSettlements.length}</span>
+            {/if}
+          </span>
+          <Icon name={recentOpen ? 'chevron-up' : 'chevron-down'} size={13} />
+        </button>
 
-      {#if recentOpen}
-        {#if activeSettlements.length === 0}
-          <p class="bp-recent-empty">No settlements recorded yet.</p>
-        {:else}
-          <div class="bp-recent-list">
-            {#each activeSettlements as s (s.id)}
-              <div class="bp-recent-row">
-                <div class="bp-recent-main">
-                  <div class="bp-recent-names">
-                    <span>{memberLabel(s.from_member_id)}</span>
-                    <span class="bp-t-arrow" aria-hidden="true">→</span>
-                    <span>{memberLabel(s.to_member_id)}</span>
-                  </div>
-                  <div class="bp-recent-meta">
-                    <span class="mono-num bp-recent-amt">
-                      {formatMinor(s.amount_minor, s.currency)}
-                    </span>
-                    <span class="bp-meta-dot">·</span>
-                    <span>{formatMethodLabel(s.payment_method)}</span>
-                    {#if s.created_at}
+        {#if recentOpen}
+          {#if activeSettlements.length === 0}
+            <p class="bp-recent-empty">No settlements recorded yet.</p>
+          {:else}
+            <div class="bp-recent-list">
+              {#each activeSettlements as s (s.id)}
+                <div class="bp-recent-row">
+                  <div class="bp-recent-main">
+                    <div class="bp-recent-names">
+                      <span>{memberLabel(s.from_member_id)}</span>
+                      <span class="bp-t-arrow" aria-hidden="true">→</span>
+                      <span>{memberLabel(s.to_member_id)}</span>
+                    </div>
+                    <div class="bp-recent-meta">
+                      <span class="mono-num bp-recent-amt">
+                        {formatMinor(s.amount_minor, s.currency)}
+                      </span>
                       <span class="bp-meta-dot">·</span>
-                      <span>{formatShortTimestamp(s.created_at)}</span>
+                      <span>{formatMethodLabel(s.payment_method)}</span>
+                      {#if s.created_at}
+                        <span class="bp-meta-dot">·</span>
+                        <span>{formatShortTimestamp(s.created_at)}</span>
+                      {/if}
+                    </div>
+                    {#if s.note?.trim()}
+                      <p class="bp-recent-note" title={s.note.trim()}>
+                        {s.note.trim()}
+                      </p>
                     {/if}
                   </div>
-                  {#if s.note?.trim()}
-                    <p class="bp-recent-note" title={s.note.trim()}>
-                      {s.note.trim()}
-                    </p>
-                  {/if}
+                  <button
+                    type="button"
+                    class="bp-void-btn"
+                    disabled={voidingId === s.id}
+                    title="Void settlement"
+                    aria-label="Void {formatMinor(s.amount_minor, s.currency)} settlement from {memberLabel(s.from_member_id)} to {memberLabel(s.to_member_id)}"
+                    onclick={() => void handleVoid(s)}
+                  >
+                    <Icon name="undo" size={11} />
+                    <span>{voidingId === s.id ? '...' : 'Void'}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  class="bp-void-btn"
-                  disabled={voidingId === s.id}
-                  title="Void settlement"
-                  aria-label="Void {formatMinor(s.amount_minor, s.currency)} settlement from {memberLabel(s.from_member_id)} to {memberLabel(s.to_member_id)}"
-                  onclick={() => void handleVoid(s)}
-                >
-                  <Icon name="undo" size={11} />
-                  <span>{voidingId === s.id ? '...' : 'Void'}</span>
-                </button>
-              </div>
-            {/each}
-          </div>
+              {/each}
+            </div>
+          {/if}
         {/if}
-      {/if}
-    </section>
+      </section>
+    {/if}
   </div>
 </div>
 
 <!-- Desktop Portaled Hover/Focus Breakdown Popover -->
-{#if desktopActiveRow && !isMobile}
+{#if desktopActiveRow && !effectiveMobile}
   <div
     {@attach portal}
     bind:this={popoverEl}
@@ -2458,7 +2529,7 @@
         <span class="bp-pop-name" title={desktopActiveRow.member.display_name}>
           {desktopActiveRow.member.display_name}
         </span>
-        {#if desktopActiveRow.isYou}
+        {#if shouldShowYouTag(desktopActiveRow)}
           <span class="bp-you-tag">you</span>
         {/if}
       </div>
@@ -2484,7 +2555,7 @@
 {/if}
 
 <!-- Desktop Portaled Per-Counterparty Currency Breakdown Card -->
-{#if desktopActiveRow && activeTipPeer && !isMobile}
+{#if desktopActiveRow && activeTipPeer && !effectiveMobile}
   <div
     {@attach portal}
     bind:this={amountTipEl}
@@ -2514,47 +2585,85 @@
 
     <div class="bp-tip-list">
       {#each activeTipPeer.items as item (item.key)}
-        <button
-          type="button"
-          class="bp-tip-row"
-          aria-label={formatItemSettleAriaLabel(desktopActiveRow.member, activeTipPeer, item)}
-          onclick={() => handleSettleTransferItem(desktopActiveRow.member, item)}
-        >
-          <span class="bp-tip-row-left">
-            <span class="bp-tip-code {item.currency === defaultCurrency ? 'def' : ''}">
-              {item.currency}
-            </span>
-            {#if item.direction !== activeTipPeer.section}
-              <span class="bp-dir-pill {item.direction === 'owes' ? 'neg' : 'pos'}">
-                {oppositeDirectionBadge(desktopActiveRow, activeTipPeer, item)}
+        {#if disableSettleActions}
+          <div class="bp-tip-row bp-tip-row-readonly">
+            <span class="bp-tip-row-left">
+              <span class="bp-tip-code {item.currency === defaultCurrency ? 'def' : ''}">
+                {item.currency}
               </span>
-            {/if}
-          </span>
-
-          <span class="bp-tip-row-right">
-            <span class="bp-tip-amt-line">
-              <span
-                class="bp-tip-amt mono-num {item.direction === 'owed_by'
-                  ? 'text-pos'
-                  : 'text-neg'}"
-              >
-                {formatMinor(signedOriginalMinor(item), item.currency, { signed: true })}
-              </span>
-              <span class="bp-tip-settle-arrow" aria-hidden="true">↗</span>
-            </span>
-            {#if item.currency !== defaultCurrency}
-              {#if item.converted_minor != null}
-                <span class="bp-tip-fx mono-num">
-                  ≈ {formatMinor(signedConvertedMinor(item), defaultCurrency, {
-                    signed: item.converted_minor !== 0,
-                  })}
+              {#if item.direction !== activeTipPeer.section}
+                <span class="bp-dir-pill {item.direction === 'owes' ? 'neg' : 'pos'}">
+                  {oppositeDirectionBadge(desktopActiveRow, activeTipPeer, item)}
                 </span>
-              {:else}
-                <span class="bp-tip-unconv">unconv.</span>
               {/if}
-            {/if}
-          </span>
-        </button>
+            </span>
+
+            <span class="bp-tip-row-right">
+              <span class="bp-tip-amt-line">
+                <span
+                  class="bp-tip-amt mono-num {item.direction === 'owed_by'
+                    ? 'text-pos'
+                    : 'text-neg'}"
+                >
+                  {formatMinor(signedOriginalMinor(item), item.currency, { signed: true })}
+                </span>
+              </span>
+              {#if item.currency !== defaultCurrency}
+                {#if item.converted_minor != null}
+                  <span class="bp-tip-fx mono-num">
+                    ≈ {formatMinor(signedConvertedMinor(item), defaultCurrency, {
+                      signed: item.converted_minor !== 0,
+                    })}
+                  </span>
+                {:else}
+                  <span class="bp-tip-unconv">unconv.</span>
+                {/if}
+              {/if}
+            </span>
+          </div>
+        {:else}
+          <button
+            type="button"
+            class="bp-tip-row"
+            aria-label={formatItemSettleAriaLabel(desktopActiveRow.member, activeTipPeer, item)}
+            onclick={() => handleSettleTransferItem(desktopActiveRow.member, item)}
+          >
+            <span class="bp-tip-row-left">
+              <span class="bp-tip-code {item.currency === defaultCurrency ? 'def' : ''}">
+                {item.currency}
+              </span>
+              {#if item.direction !== activeTipPeer.section}
+                <span class="bp-dir-pill {item.direction === 'owes' ? 'neg' : 'pos'}">
+                  {oppositeDirectionBadge(desktopActiveRow, activeTipPeer, item)}
+                </span>
+              {/if}
+            </span>
+
+            <span class="bp-tip-row-right">
+              <span class="bp-tip-amt-line">
+                <span
+                  class="bp-tip-amt mono-num {item.direction === 'owed_by'
+                    ? 'text-pos'
+                    : 'text-neg'}"
+                >
+                  {formatMinor(signedOriginalMinor(item), item.currency, { signed: true })}
+                </span>
+                <span class="bp-tip-settle-arrow" aria-hidden="true">↗</span>
+              </span>
+              {#if item.currency !== defaultCurrency}
+                {#if item.converted_minor != null}
+                  <span class="bp-tip-fx mono-num">
+                    ≈ {formatMinor(signedConvertedMinor(item), defaultCurrency, {
+                      signed: item.converted_minor !== 0,
+                    })}
+                  </span>
+                {:else}
+                  <span class="bp-tip-unconv">unconv.</span>
+                {/if}
+              {/if}
+            </span>
+          </button>
+        {/if}
       {/each}
     </div>
 
@@ -3366,7 +3475,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    line-height: 1.3;
+    line-height: 1.25;
   }
 
   :global(.bp-ledger-right) {
@@ -3377,7 +3486,9 @@
   }
 
   :global(.bp-amt-static) {
-    padding: 1px 2px;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 2px;
     font-size: 12.5px;
     font-weight: 600;
     line-height: 1.25;
@@ -3386,9 +3497,9 @@
 
   :global(.bp-amt-trigger) {
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     gap: 4px;
-    padding: 1px 2px;
+    padding: 2px 2px;
     border-radius: 4px;
     font-size: 12.5px;
     font-weight: 600;
@@ -3408,14 +3519,25 @@
   }
 
   :global(.bp-amt-trigger-val) {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  :global(.bp-amt-trigger-val::after) {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -2px;
     border-bottom: 1px dotted currentColor;
     border-bottom-color: color-mix(in srgb, currentColor 50%, transparent);
-    padding-bottom: 1px;
+    pointer-events: none;
     transition: border-color var(--dur-fast) ease;
   }
 
-  :global(.bp-amt-trigger:hover .bp-amt-trigger-val),
-  :global(.bp-amt-trigger.open .bp-amt-trigger-val) {
+  :global(.bp-amt-trigger:hover .bp-amt-trigger-val::after),
+  :global(.bp-amt-trigger.open .bp-amt-trigger-val::after) {
     border-bottom-color: currentColor;
   }
 
@@ -3433,6 +3555,9 @@
   }
 
   :global(.bp-settle-btn) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     height: 24px;
     padding: 0 8px;
     border-radius: 5px;
@@ -3441,6 +3566,7 @@
     color: var(--ink-secondary);
     font-size: 11px;
     font-weight: 500;
+    line-height: 1;
     flex-shrink: 0;
     transition:
       background var(--dur-fast) ease,
@@ -3453,6 +3579,16 @@
     background: var(--bg-hover);
     border-color: var(--border-strong);
     color: var(--ink-primary);
+  }
+
+  :global(.bp-settle-btn.bp-settle-inert) {
+    cursor: default;
+  }
+
+  :global(.bp-settle-btn.bp-settle-inert:hover) {
+    background: var(--bg-canvas);
+    border-color: var(--border-hairline);
+    color: var(--ink-secondary);
   }
 
   :global(.bp-settle-btn.open) {
@@ -3751,6 +3887,14 @@
     outline: none;
   }
 
+  :global(.bp-tip-row.bp-tip-row-readonly) {
+    cursor: default;
+  }
+
+  :global(.bp-tip-row.bp-tip-row-readonly:hover) {
+    background: transparent;
+  }
+
   :global(.bp-tip-row:focus-visible) {
     box-shadow: inset 0 0 0 1.5px var(--focus-ring);
   }
@@ -4015,6 +4159,138 @@
   .bp-void-btn:focus-visible {
     outline: none;
     box-shadow: 0 0 0 2px var(--focus-ring);
+  }
+
+  .bp-root.bp-force-mobile .bp-close-btn {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 8px;
+    justify-content: center;
+  }
+
+  .bp-root.bp-force-mobile .bp-close-btn kbd {
+    display: none;
+  }
+
+  .bp-root.bp-force-mobile .bp-total-spend-btn {
+    min-height: 30px;
+    padding: 3px 8px;
+  }
+
+  .bp-root.bp-force-mobile .bp-member-btn {
+    min-height: 44px;
+  }
+
+  .bp-root.bp-force-mobile .bp-inline-breakdown {
+    padding: 10px;
+  }
+
+  .bp-root.bp-force-mobile :global(.bp-ledger-main) {
+    gap: 6px;
+  }
+
+  .bp-root.bp-force-mobile :global(.bp-ledger-right) {
+    gap: 6px;
+  }
+
+  .bp-root.bp-force-mobile :global(.bp-amt-trigger) {
+    min-height: 36px;
+    padding: 4px 6px;
+  }
+
+  .bp-root.bp-force-mobile :global(.bp-settle-btn),
+  .bp-root.bp-force-mobile :global(.bp-mobile-cur-settle) {
+    min-height: 36px;
+    height: auto;
+    padding: 6px 12px;
+    font-size: 12px;
+  }
+
+  .bp-root.bp-force-mobile :global(.bp-mobile-peer-bd) {
+    margin: 7px 0 2px 14px;
+    padding-left: 10px;
+  }
+
+  .bp-root.bp-force-mobile .bp-routing-btn {
+    min-height: 32px;
+    padding: 5px 8px;
+  }
+
+  .bp-root.bp-force-mobile .bp-recent-toggle {
+    min-height: 36px;
+  }
+
+  .bp-root.bp-force-mobile .bp-void-btn {
+    min-height: 32px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+
+  /* Compact spacing for narrow embedded containers (e.g. 320px phone bezel) */
+  .bp-root.bp-compact .bp-header {
+    height: 40px;
+    padding: 0 12px;
+  }
+
+  .bp-root.bp-compact .bp-scroll {
+    padding: 8px 12px 14px;
+    gap: 8px;
+  }
+
+  .bp-root.bp-compact .bp-unified-section {
+    gap: 6px;
+    padding-bottom: 8px;
+  }
+
+  .bp-root.bp-compact .bp-member-btn {
+    min-height: 38px;
+    padding: 6px 8px;
+  }
+
+  .bp-root.bp-compact .bp-member-name,
+  .bp-root.bp-compact .bp-member-amt {
+    font-size: 12px;
+  }
+
+  .bp-root.bp-compact .bp-inline-breakdown {
+    margin: 3px 0 5px;
+    padding: 8px 10px;
+  }
+
+  .bp-root.bp-compact :global(.bp-bd-body) {
+    gap: 8px;
+  }
+
+  .bp-root.bp-compact :global(.bp-ledger-row) {
+    padding: 6px 0;
+  }
+
+  .bp-root.bp-compact :global(.bp-peer-name) {
+    font-size: 12px;
+  }
+
+  .bp-root.bp-compact :global(.bp-amt-static),
+  .bp-root.bp-compact :global(.bp-amt-trigger) {
+    font-size: 12px;
+    min-height: 28px;
+    padding: 2px 4px;
+  }
+
+  .bp-root.bp-compact :global(.bp-settle-btn),
+  .bp-root.bp-compact :global(.bp-mobile-cur-settle) {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+  }
+
+  .bp-root.bp-compact :global(.bp-mobile-peer-bd) {
+    margin: 5px 0 2px 10px;
+    padding-left: 8px;
+  }
+
+  .bp-root.bp-compact .bp-recent-toggle {
+    min-height: 30px;
+    font-size: 11.5px;
   }
 
   @media (max-width: 767px) {

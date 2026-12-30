@@ -177,7 +177,7 @@
       <span class="brand-mark" aria-hidden="true">
         <Icon name="scale" size={13} strokeWidth={2.1} />
       </span>
-      <span class="brand-name">SplitWithFriends</span>
+      <span class="brand-name">Receipt Club</span>
     </div>
 
     {#if loading}
@@ -196,7 +196,7 @@
           {loadError || 'This invite link is invalid or has expired.'}
         </p>
         <button type="button" class="btn btn-primary join-cta" onclick={() => navigateToApp()}>
-          Go to SplitWithFriends
+          Go to Receipt Club
         </button>
       </div>
     {:else}

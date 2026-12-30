@@ -3,6 +3,7 @@
     variant: 'consent' | 'footer';
     newTab?: boolean;
     compact?: boolean;
+    align?: 'center' | 'left';
     onNavigateLegal?: (page: 'terms' | 'privacy') => void;
   }
 
@@ -10,6 +11,7 @@
     variant,
     newTab = false,
     compact = false,
+    align = 'center',
     onNavigateLegal,
   }: Props = $props();
 
@@ -35,16 +37,16 @@
 </script>
 
 {#if variant === 'consent'}
-  <p class="legal-consent {compact ? 'compact' : ''}">
-    By continuing, you confirm you're 18 or older and agree to the
+  <p class="legal-consent {compact ? 'compact' : ''} {align === 'left' ? 'align-left' : ''}">
+    By continuing, you acknowledge that you understand and agree to the
     <a
       class="legal-link"
       href="/terms"
       target={newTab ? '_blank' : undefined}
       rel={newTab ? 'noopener noreferrer' : undefined}
       onclick={(e) => handleLinkClick(e, 'terms')}
-    >Terms</a>.
-    See our
+    >Terms &amp; Conditions</a>
+    and
     <a
       class="legal-link"
       href="/privacy"
@@ -54,7 +56,10 @@
     >Privacy Policy</a>.
   </p>
 {:else}
-  <nav class="legal-footer {compact ? 'compact' : ''}" aria-label="Legal">
+  <nav
+    class="legal-footer {compact ? 'compact' : ''} {align === 'left' ? 'align-left' : ''}"
+    aria-label="Legal"
+  >
     <a
       class="legal-link"
       href="/terms"
@@ -62,7 +67,6 @@
       rel={newTab ? 'noopener noreferrer' : undefined}
       onclick={(e) => handleLinkClick(e, 'terms')}
     >Terms</a>
-    <span class="legal-dot" aria-hidden="true">·</span>
     <a
       class="legal-link"
       href="/privacy"
@@ -75,32 +79,45 @@
 
 <style>
   .legal-consent {
-    margin: 0 0 12px;
+    margin: 0 auto;
+    max-width: 372px;
     font-size: 12px;
-    line-height: 1.45;
+    line-height: 1.5;
     color: var(--ink-secondary);
+    text-align: center;
+    text-wrap: balance;
   }
 
   .legal-consent.compact {
-    margin-bottom: 10px;
+    max-width: none;
     font-size: 11.5px;
+  }
+
+  .legal-consent.align-left {
+    margin: 0;
+    text-align: left;
   }
 
   .legal-footer {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    font-size: 12px;
+    gap: 0;
+    font-size: 13px;
     line-height: 1.4;
     color: var(--ink-secondary);
   }
 
-  .legal-footer.compact {
-    font-size: 11.5px;
+  .legal-footer.align-left {
+    justify-content: flex-start;
   }
 
-  .legal-link {
+  .legal-footer.compact {
+    font-size: 12px;
+  }
+
+  .legal-consent .legal-link {
+    white-space: nowrap;
     color: var(--ink-secondary);
     text-decoration: underline;
     text-underline-offset: 2px;
@@ -110,19 +127,33 @@
       text-decoration-color var(--dur-fast) ease;
   }
 
-  .legal-link:hover {
+  .legal-consent .legal-link:hover {
     color: var(--ink-primary);
+    text-decoration-color: var(--ink-primary);
+  }
+
+  .legal-footer .legal-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 10px;
+    color: var(--ink-secondary);
+    text-decoration: none;
+    transition:
+      color var(--dur-fast) ease,
+      text-decoration-color var(--dur-fast) ease;
+  }
+
+  .legal-footer .legal-link:hover {
+    color: var(--ink-primary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
     text-decoration-color: var(--ink-primary);
   }
 
   .legal-link:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
-    border-radius: 2px;
-  }
-
-  .legal-dot {
-    color: var(--border-strong);
-    user-select: none;
+    border-radius: 3px;
   }
 </style>

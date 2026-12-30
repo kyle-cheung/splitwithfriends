@@ -367,7 +367,8 @@ func (h *GroupHandlers) AddMember(w http.ResponseWriter, r *http.Request) {
 	p := PrincipalFromContext(r.Context())
 	groupID := strings.TrimSpace(r.PathValue("id"))
 
-	if _, _, ok := h.requireGroupMember(w, r, groupID, p.User.ID); !ok {
+	_, caller, ok := h.requireGroupMember(w, r, groupID, p.User.ID)
+	if !ok {
 		return
 	}
 
@@ -380,7 +381,8 @@ func (h *GroupHandlers) AddMember(w http.ResponseWriter, r *http.Request) {
 	backfill := (req.AddToHistoricalEqualExpenses != nil && *req.AddToHistoricalEqualExpenses) ||
 		(req.BackfillHistorical != nil && *req.BackfillHistorical)
 
-	member, backfilledCount, err := h.store.AddPlaceholderMemberWithBackfill(r.Context(), groupID, req.DisplayName, backfill)
+	auditCtx := withAuditActor(r.Context(), p, caller.ID, caller.DisplayName)
+	member, backfilledCount, err := h.store.AddPlaceholderMemberWithBackfill(auditCtx, groupID, req.DisplayName, backfill)
 	if err != nil {
 		writeGroupStoreError(w, err)
 		return

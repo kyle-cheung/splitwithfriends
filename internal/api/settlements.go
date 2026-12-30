@@ -85,7 +85,8 @@ func (h *SettlementHandlers) CreateSettlement(w http.ResponseWriter, r *http.Req
 	groupID := strings.TrimSpace(r.PathValue("id"))
 	p := PrincipalFromContext(r.Context())
 
-	if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID); !ok {
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID)
+	if !ok {
 		return
 	}
 
@@ -129,9 +130,14 @@ func (h *SettlementHandlers) CreateSettlement(w http.ResponseWriter, r *http.Req
 		return
 	}
 	memberSet := make(map[string]struct{}, len(members))
+	callerMemberName := ""
 	for _, m := range members {
 		memberSet[m.ID] = struct{}{}
+		if m.ID == callerMemberID {
+			callerMemberName = m.DisplayName
+		}
 	}
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, callerMemberName)
 
 	fromMemberID := strings.TrimSpace(req.FromMemberID)
 	if fromMemberID == "" {
@@ -163,7 +169,7 @@ func (h *SettlementHandlers) CreateSettlement(w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		st, remaining, err := h.store.CreateExpenseSplitSettlement(r.Context(), store.CreateExpenseSplitSettlementInput{
+		st, remaining, err := h.store.CreateExpenseSplitSettlement(auditCtx, store.CreateExpenseSplitSettlementInput{
 			GroupID:       groupID,
 			ExpenseID:     expenseID,
 			FromMemberID:  fromMemberID,
@@ -211,7 +217,7 @@ func (h *SettlementHandlers) CreateSettlement(w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		st, err := h.store.CreateBalanceSettlement(r.Context(), store.CreateBalanceSettlementInput{
+		st, err := h.store.CreateBalanceSettlement(auditCtx, store.CreateBalanceSettlementInput{
 			GroupID:       groupID,
 			FromMemberID:  fromMemberID,
 			ToMemberID:    toMemberID,
@@ -246,11 +252,13 @@ func (h *SettlementHandlers) VoidSettlement(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, existing.GroupID, p.User.ID); !ok {
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, existing.GroupID, p.User.ID)
+	if !ok {
 		return
 	}
 
-	voided, err := h.store.VoidSettlement(r.Context(), settlementID)
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	voided, err := h.store.VoidSettlement(auditCtx, settlementID)
 	if err != nil {
 		if errors.Is(err, store.ErrSettlementNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Settlement not found", nil)
