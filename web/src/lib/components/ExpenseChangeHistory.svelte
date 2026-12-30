@@ -1419,6 +1419,8 @@
 
   let remainingCount = $derived(Math.max(0, total - events.length));
 
+  const simplifiedTooltipId = `ech-simplified-tip-${Math.random().toString(36).slice(2, 9)}`;
+
   interface SimplifiedClearanceItem {
     id: string;
     fromName: string;
@@ -1513,9 +1515,16 @@
   {#if simplifiedClearance}
     <div class="ech-simplified-card" aria-label="Cleared via Simplify Debts">
       <div class="ech-simplified-head">
-        <span class="ech-simplified-badge">
+        <button
+          type="button"
+          class="ech-simplified-badge"
+          aria-describedby={simplifiedTooltipId}
+        >
           <Icon name="arrow-left-right" size={11} />
           <span>Cleared via Simplify Debts</span>
+        </button>
+        <span id={simplifiedTooltipId} class="ech-simplified-tooltip" role="tooltip">
+          Simplified group settlement netted out this balance without directly allocating to this expense.
         </span>
       </div>
 
@@ -1542,10 +1551,6 @@
           </li>
         {/each}
       </ul>
-
-      <p class="ech-simplified-note">
-        Simplified group settlement netted out this balance without directly allocating to this expense.
-      </p>
     </div>
   {/if}
 
@@ -1776,6 +1781,7 @@
   }
 
   .ech-simplified-head {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1792,6 +1798,35 @@
     font-size: 10.5px;
     font-weight: 600;
     line-height: 1.3;
+    cursor: help;
+  }
+
+  .ech-simplified-tooltip {
+    position: absolute;
+    top: calc(100% + 5px);
+    left: 0;
+    z-index: 5;
+    max-width: 100%;
+    padding: 7px 9px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-canvas);
+    box-shadow: var(--shadow-popover);
+    color: var(--ink-secondary);
+    font-size: 11px;
+    line-height: 1.38;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity var(--dur-fast) ease,
+      visibility var(--dur-fast) ease;
+  }
+
+  .ech-simplified-badge:hover + .ech-simplified-tooltip,
+  .ech-simplified-badge:focus + .ech-simplified-tooltip {
+    visibility: visible;
+    opacity: 1;
   }
 
   .ech-simplified-list {
@@ -1807,12 +1842,6 @@
     color: var(--ink-secondary);
     word-break: break-word;
     overflow-wrap: anywhere;
-  }
-
-  .ech-simplified-note {
-    font-size: 11px;
-    line-height: 1.38;
-    color: var(--ink-muted);
   }
 
   .ech-card {
