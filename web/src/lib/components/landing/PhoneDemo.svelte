@@ -473,6 +473,7 @@
   // Drag-down-to-dismiss handle for Balances & Inspector sheets
   function handleSheetDragStart(e: PointerEvent, closeFn: () => void): void {
     if (e.button !== 0) return;
+    cancelAutoplay(); // a handle drag never scrolls the page (touch-action: none) and may not end in a click
     const startY = e.clientY;
     const zoom = frameZoom();
     sheetDragging = true;
@@ -525,6 +526,9 @@
     const el = phoneEl;
     const onTrustedTakeover = (e: Event) => {
       if (!e.isTrusted || !playing) return;
+      // A finger landing on the phone may just be scrolling the page past it. Touch takes over on
+      // `click` instead, which browsers fire for taps but never for scroll gestures.
+      if (e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch') return;
       if (e.type === 'focusin') {
         // Only treat focusin as user takeover if it followed a real keyboard event (e.g. Tab into phone)
         // so programmatic modal autofocus during autoplay never cancels the demo.
@@ -537,7 +541,7 @@
       'pointerdown',
       'keydown',
       'wheel',
-      'touchstart',
+      'click',
       'focusin',
     ];
     if (el) {
@@ -586,7 +590,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
   bind:this={phoneEl}
-  class="phone-frame {stacked ? 'is-stacked' : ''}"
+  class="phone-frame {stacked ? 'is-stacked' : ''} {playing ? 'is-playing' : ''}"
   aria-label="Interactive Receipt Club demo"
   onkeydown={handlePhoneKeydown}
 >
@@ -856,6 +860,8 @@
   /* Fixed 340×700 logical phone (~1:2.06, true iPhone proportions). Desktop sizes it with CSS `zoom`,
      which re-lays out text at native resolution (crisp), unlike transform: scale(). */
   .phone-frame {
+    /* The takeover click listener makes the whole frame tappable; don't let iOS flash all of it */
+    -webkit-tap-highlight-color: transparent;
     position: relative;
     box-sizing: border-box;
     flex-shrink: 0;
@@ -883,10 +889,9 @@
   }
 
   .phone-frame.is-stacked {
-    width: var(--phone-w, min(360px, calc(100vw - 32px)));
-    height: auto;
-    aspect-ratio: 340 / 700;
-    zoom: 1;
+    width: 340px;
+    height: 700px;
+    zoom: var(--phone-zoom, 1);
   }
 
   /* Side hardware buttons */
@@ -1169,6 +1174,21 @@
     padding-bottom: 10px;
     scrollbar-width: none;
     overscroll-behavior: contain;
+  }
+
+  /*
+   * Stacked, the phone fills most of the screen, so its scrollers must not trap a swipe meant for the page.
+   * While the demo plays, swipes always scroll the page (scripted scrolling still works on overflow: hidden).
+   * Afterwards the visitor can scroll inside, and the page takes over at either end.
+   */
+  .phone-frame.is-stacked .phone-list {
+    overscroll-behavior: auto;
+  }
+
+  .phone-frame.is-stacked.is-playing .phone-list,
+  .phone-frame.is-stacked.is-playing :global(.bp-scroll),
+  .phone-frame.is-stacked.is-playing :global(.qa-sheet-body) {
+    overflow: hidden;
   }
 
   .phone-list::-webkit-scrollbar {

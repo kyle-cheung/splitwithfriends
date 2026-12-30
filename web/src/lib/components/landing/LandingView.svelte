@@ -57,10 +57,14 @@
   let reducedMotion = $state(prefersReducedMotion());
 
   // Desktop phone sizing: a fixed-proportion phone fitted to the viewport height via CSS `zoom`
+  const PHONE_LOGICAL_WIDTH = 340;
   const PHONE_LOGICAL_HEIGHT = 700;
   const PHONE_MIN_HEIGHT = 504;
   const PHONE_MAX_HEIGHT = 740;
   const PHONE_STAGE_CHROME = 112; // 44px capsule + 14px gap + 27px breathing room top and bottom
+  const STACKED_MAP_MARGIN = 40;
+  const STACKED_STAGE_CHROME = 86; // 52px capsule + 14px gap + 10px breathing room top and bottom
+  const STACKED_MIN_ZOOM = 0.76; // below this the demo's text is too small to read
   const SIGN_IN_CLEARANCE = 40; // drops the stage where the phone and "Sign in" share horizontal space
   const SIGN_IN_OVERLAP_WIDTH = 1280;
 
@@ -68,6 +72,7 @@
   let isStacked = $state(false);
   let mapScale = $state(0.95);
   let phoneZoom = $state(1);
+  let lvhProbeEl = $state<HTMLDivElement | null>(null);
   let stageTop = $state(0);
 
   // Keep refraction below the bezel width: above it the lens folds the map over itself and smears
@@ -86,8 +91,15 @@
     const stacked = w < 960 || w / Math.max(h, 1) <= 1.1 || (w < 1200 && h < 660);
     isStacked = stacked;
     if (stacked) {
-      mapScale = Math.max(0.76, Math.min(1.04, (w - 32) / 360));
-      phoneZoom = 1;
+      // Fit the whole phone plus capsule on one screen, with map showing on both sides. Uses 100lvh, not
+      // innerHeight: iOS changes innerHeight as its toolbar collapses, which would resize the phone mid-scroll.
+      const largeViewportHeight = lvhProbeEl?.offsetHeight || h;
+      const fitted = Math.min(
+        (w - STACKED_MAP_MARGIN * 2) / PHONE_LOGICAL_WIDTH,
+        (largeViewportHeight - STACKED_STAGE_CHROME) / PHONE_LOGICAL_HEIGHT,
+      );
+      phoneZoom = Math.max(STACKED_MIN_ZOOM, Math.min(1, fitted));
+      mapScale = phoneZoom * 0.95;
       stageTop = 0;
     } else {
       const raw = Math.min((h * 0.88) / 700, (w * 0.28) / 360);
@@ -195,6 +207,8 @@
   data-map={activeMap}
   style="--map-scale: {mapScale}; --phone-zoom: {phoneZoom}; --stage-top: {stageTop}px;"
 >
+  <div bind:this={lvhProbeEl} class="lvh-probe" aria-hidden="true"></div>
+
   <!-- Calm light paper ground + subtle Night Out warmth shift -->
   <div class="paper-tint day" aria-hidden="true"></div>
   <div class="paper-tint eve" aria-hidden="true"></div>
@@ -711,6 +725,17 @@
     background: var(--paper);
     color: var(--ink-primary);
     font-family: var(--font-sans);
+  }
+
+  /* Measures the viewport with mobile browser toolbars collapsed (see computeLayout) */
+  .lvh-probe {
+    position: fixed;
+    top: 0;
+    width: 0;
+    height: 100vh;
+    height: 100lvh;
+    visibility: hidden;
+    pointer-events: none;
   }
 
   /* Calm paper ground + subtle Night Out warmth shift */
@@ -1321,7 +1346,6 @@
   /* ── Stacked / Mobile & Portrait Layout ────────────────────────────── */
   .landing-root.is-stacked {
     --cx: 50%;
-    --phone-w: min(360px, calc(100vw - 32px));
     height: 100%;
     overflow-y: auto;
     overflow-x: clip;
@@ -1331,7 +1355,7 @@
   .landing-root.is-stacked .landing-hero {
     height: auto;
     min-height: 100dvh;
-    padding: 0 20px 20px;
+    padding: 0 20px calc(20px + env(safe-area-inset-bottom, 0px));
     display: flex;
     flex-direction: column;
     overflow: visible;
@@ -1342,11 +1366,14 @@
     top: auto;
     left: auto;
     right: auto;
-    padding: 20px 0 8px;
+    width: 100%;
+    max-width: 540px;
+    margin: 0 auto;
+    padding: 16px 0 6px;
   }
 
   .landing-root.is-stacked .landing-wordmark {
-    font-size: 30px;
+    font-size: 28px;
   }
 
   .landing-root.is-stacked .landing-legal-foot {
@@ -1354,7 +1381,7 @@
     left: auto;
     right: auto;
     bottom: auto;
-    margin-top: 20px;
+    margin-top: 22px;
     pointer-events: auto;
   }
 
@@ -1377,18 +1404,19 @@
     transform: none;
     max-width: 540px;
     width: 100%;
-    margin: 24px auto 0;
+    margin: 18px auto 0;
   }
 
   .landing-root.is-stacked .landing-h1 {
-    font-size: clamp(44px, 12.2vw, 64px);
-    line-height: 0.98;
+    font-size: clamp(46px, 13.6vw, 68px);
+    line-height: 0.95;
     max-width: 9.2em;
   }
 
   .landing-root.is-stacked .landing-sub {
-    font-size: 15.5px;
-    margin: 14px 0 22px;
+    font-size: 16px;
+    margin: 14px 0 20px;
+    text-wrap: pretty;
   }
 
   .landing-root.is-stacked .landing-cta {
@@ -1430,9 +1458,9 @@
     bottom: auto;
     width: 100%;
     height: auto;
-    margin: 24px auto 0;
+    margin: 26px auto 0;
     display: flex;
-    flex-direction: column;
+    flex-direction: column-reverse;
     justify-content: center;
     align-items: center;
     gap: 14px;
@@ -1445,14 +1473,26 @@
   }
 
   .landing-root.is-stacked .map-backdrop {
-    -webkit-mask-image: linear-gradient(transparent 36%, #000000 56%);
-    mask-image: linear-gradient(transparent 36%, #000000 56%);
+    -webkit-mask-image: linear-gradient(
+      180deg,
+      transparent 0%,
+      transparent 20%,
+      rgba(0, 0, 0, 0.45) 31%,
+      #000000 44%
+    );
+    mask-image: linear-gradient(
+      180deg,
+      transparent 0%,
+      transparent 20%,
+      rgba(0, 0, 0, 0.45) 31%,
+      #000000 44%
+    );
   }
 
   .landing-root.is-stacked .map-svg {
     top: auto;
-    /* 84px footer block + half the phone height (340:700) - half the 1100px map */
-    bottom: calc(84px + var(--phone-w) * 350 / 340 - 550px);
+    /* 86px footer block + safe area + 66px capsule block + half the scaled phone height (350 * zoom) - half the 1100px map */
+    bottom: calc(152px + env(safe-area-inset-bottom, 0px) + 350px * var(--phone-zoom, 1) - 550px);
     margin-top: 0;
   }
 
