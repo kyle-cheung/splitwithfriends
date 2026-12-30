@@ -145,6 +145,8 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
 | `⌘K` / `Ctrl+K` or `/` | Open `CommandPalette.svelte` |
 | `?` | Toggle `ShortcutsModal.svelte` |
 
+**Split editor keys (`SplitPopover.svelte`, all modes):** `E` Equal, `X` Exact, `P` / `%` Percentage, `I` Itemized (when offered), `1`–`9` toggle the Nth visible member, `A` Select all, `C` Clear, `F` toggle future members (when shown). Handled in the capture phase, so they never reach the table/global hotkeys above. Off while an amount/percent input has focus (hints dim); `mode="inline"` also requires focus inside the editor. `.sp-kbd` hints are hidden on touch devices.
+
 ## Responsive Layout (`compactDesktop` `768–1179px` & Mobile `< 768px`)
 
 - **Compact Desktop (`768px–1179px`):** The right panel (Balances / Inspector) auto-collapses to `'hidden'` below `1180px` and opens as a docked slide-over overlay drawer (`position: fixed; right: 0; top: var(--header-height); bottom: 0; z-index: 60` with a click-outside scrim at `z-index: 59`), giving the center canvas ~`788px` at `1024×768`. While the compact overlay is open, background table/canvas shortcuts are gated off while `Esc`, `B`, `⌘K`, `?`, `G`, and `I` remain active.

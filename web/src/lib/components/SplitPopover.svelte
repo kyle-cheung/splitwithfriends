@@ -49,6 +49,14 @@
   const TOTAL_BPS = 10000;
   const MAX_PCT_BPS = 1_000_000;
   const SPLIT_MODES: DefaultSplitType[] = ['equal', 'exact', 'percentage'];
+  const MODE_BY_HOTKEY: Partial<Record<string, DefaultSplitType>> = {
+    e: 'equal',
+    x: 'exact',
+    p: 'percentage',
+    '%': 'percentage',
+  };
+  const MAX_MEMBER_HOTKEYS = 9;
+  const SPLIT_HOTKEY = /^[exp%iacf1-9]$/i;
 
   let {
     members,
@@ -279,6 +287,7 @@
       selectedIds.length === fullGroupMembers.length &&
       fullGroupMembers.every((m) => selectedSet.has(m.id)),
   );
+  let showFutureToggle = $derived(!hideBackfill && activeType === 'equal' && allSelected);
   let effectiveScope = $derived<SplitScope>(
     activeType === 'equal' && allSelected && includeFutureMembers
       ? 'all_group'
@@ -619,10 +628,64 @@
       return;
     }
     switchType(next);
+    void tick().then(focusActiveTab);
+  }
+
+  function focusActiveTab(): void {
+    tabsEl
+      ?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+      ?.focus({ preventScroll: true });
+  }
+
+  function getHotkeyAction(key: string): (() => void) | null {
+    const k = key.toLowerCase();
+    const nextMode = MODE_BY_HOTKEY[k];
+    if (nextMode) {
+      return () => {
+        switchType(nextMode);
+        void tick().then(focusActiveTab);
+      };
+    }
+    if (k === 'i' && onSelectItemized) return handleSelectItemized;
+    if (k === 'a') return selectAll;
+    if (k === 'c') return clearAll;
+    if (k === 'f' && showFutureToggle) {
+      return () => {
+        includeFutureMembers = !includeFutureMembers;
+      };
+    }
+    if (/^[1-9]$/.test(k)) {
+      const index = Number(k) - 1;
+      const member = visibleMembers[index];
+      if (!member) return null;
+      return () => {
+        toggleMember(member.id);
+        // Long groups scroll: never toggle someone the user cannot see
+        panelEl?.querySelectorAll('.sp-member-row')[index]?.scrollIntoView({ block: 'nearest' });
+      };
+    }
+    return null;
+  }
+
+  // Capture phase, so a handled key never also reaches the table/global hotkeys
+  function handleHotkey(e: KeyboardEvent): void {
+    if (mode === 'popover' && !open) return;
+    if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target;
+    if (target instanceof HTMLInputElement && target.type !== 'checkbox') return;
+    const insideEditor = target instanceof Node && Boolean(panelEl?.contains(target));
+    if (!insideEditor && (mode === 'inline' || target !== document.body)) return;
+
+    // Swallow every split key, even one with nothing to act on, so it never triggers a global hotkey
+    if (!SPLIT_HOTKEY.test(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const action = getHotkeyAction(e.key);
+    if (!action || e.repeat || disabled || saving) return;
+    action();
+    // The key may have removed the focused control (e.g. the future-members toggle)
     void tick().then(() => {
-      tabsEl
-        ?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
-        ?.focus({ preventScroll: true });
+      if (document.activeElement === document.body) focusActiveTab();
     });
   }
 
@@ -766,6 +829,12 @@
   }
 </script>
 
+<svelte:window onkeydowncapture={handleHotkey} />
+
+{#snippet hint(key: string)}
+  <kbd class="sp-kbd" aria-hidden="true">{key}</kbd>
+{/snippet}
+
 {#snippet editorBody()}
   <div class="sp-editor">
     {#if headerHint}
@@ -791,8 +860,9 @@
         class="sp-tab {activeType === 'equal' ? 'active' : ''}"
         onclick={() => switchType('equal')}
         onkeydown={(e) => handleTabKeydown(e, 'equal')}
+        aria-keyshortcuts="E"
       >
-        Equal
+        Equal{@render hint('E')}
       </button>
       <button
         type="button"
@@ -803,8 +873,9 @@
         class="sp-tab {activeType === 'exact' ? 'active' : ''}"
         onclick={() => switchType('exact')}
         onkeydown={(e) => handleTabKeydown(e, 'exact')}
+        aria-keyshortcuts="X"
       >
-        Exact
+        Exact{@render hint('X')}
       </button>
       <button
         type="button"
@@ -815,8 +886,9 @@
         class="sp-tab {activeType === 'percentage' ? 'active' : ''}"
         onclick={() => switchType('percentage')}
         onkeydown={(e) => handleTabKeydown(e, 'percentage')}
+        aria-keyshortcuts="P"
       >
-        %
+        %{@render hint('P')}
       </button>
       {#if onSelectItemized}
         <button
@@ -828,8 +900,9 @@
           class="sp-tab sp-tab-itemized"
           onclick={handleSelectItemized}
           onkeydown={(e) => handleTabKeydown(e, 'itemized')}
+          aria-keyshortcuts="I"
         >
-          Itemized
+          Itemized{@render hint('I')}
         </button>
       {/if}
     </div>
@@ -837,15 +910,15 @@
     <!-- Selection Header + All-Group Badge -->
     <div class="sp-subbar">
       <div class="sp-select-actions">
-        <button type="button" class="sp-link-btn" onclick={selectAll}>
-          Select all
+        <button type="button" class="sp-link-btn" onclick={selectAll} aria-keyshortcuts="A">
+          Select all{@render hint('A')}
         </button>
         <span class="sp-sep" aria-hidden="true">·</span>
-        <button type="button" class="sp-link-btn" onclick={clearAll}>
-          Clear
+        <button type="button" class="sp-link-btn" onclick={clearAll} aria-keyshortcuts="C">
+          Clear{@render hint('C')}
         </button>
       </div>
-      {#if !hideBackfill && activeType === 'equal' && allSelected && fullGroupMembers.length > 0 && includeFutureMembers}
+      {#if showFutureToggle && includeFutureMembers}
         <span class="sp-backfill-badge" title="New members who join later can optionally be added to this expense">
           <span class="sp-dot"></span>
           All group
@@ -862,7 +935,7 @@
       {#if visibleMembers.length === 0}
         <div class="sp-empty">No members in this group yet.</div>
       {:else}
-        {#each memberRows as row (row.member.id)}
+        {#each memberRows as row, i (row.member.id)}
           <div class="sp-member-row {row.checked ? 'checked' : 'unchecked'}">
             <label class="sp-member-check">
               <input
@@ -870,10 +943,14 @@
                 checked={row.checked}
                 onchange={() => toggleMember(row.member.id)}
                 onkeydown={(e) => handleCheckboxKeydown(e, () => toggleMember(row.member.id))}
+                aria-keyshortcuts={i < MAX_MEMBER_HOTKEYS ? String(i + 1) : undefined}
               />
               <span class="sp-member-name" title={row.member.display_name}>
                 {row.member.display_name}
               </span>
+              {#if i < MAX_MEMBER_HOTKEYS}
+                {@render hint(String(i + 1))}
+              {/if}
               {#if row.settledMinor > 0}
                 <span
                   class="sp-settled-hint mono-num"
@@ -949,7 +1026,7 @@
       {/if}
     </div>
 
-    {#if !hideBackfill && activeType === 'equal' && allSelected && fullGroupMembers.length > 0}
+    {#if showFutureToggle}
       <label class="sp-backfill-toggle {includeFutureMembers ? 'active' : ''}">
         <input
           type="checkbox"
@@ -958,8 +1035,10 @@
             handleCheckboxKeydown(e, () => {
               includeFutureMembers = !includeFutureMembers;
             })}
+          aria-keyshortcuts="F"
         />
         <span>Include future members who join with backfill</span>
+        {@render hint('F')}
       </label>
     {/if}
 
@@ -1012,7 +1091,7 @@
 {/snippet}
 
 {#if mode === 'inline'}
-  <div class="sp-inline-card">
+  <div bind:this={panelEl} class="sp-inline-card" role="group" tabindex="-1" aria-label={ariaLabel}>
     {@render editorBody()}
   </div>
 {:else if mode === 'anchored'}
@@ -1143,6 +1222,7 @@
     border-radius: var(--radius-md);
     background: var(--bg-canvas);
     padding: 10px;
+    outline: none;
   }
 
   :global(.sp-popover) {
@@ -1156,6 +1236,7 @@
     padding: 10px;
     box-shadow: var(--shadow-popover);
     overflow-y: auto;
+    outline: none;
     animation: spPopIn 115ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
@@ -1252,6 +1333,42 @@
     box-shadow:
       0 0 0 2px var(--focus-ring),
       var(--shadow-xs);
+  }
+
+  /* Hotkey hints: same keycap look as .et-kbd in ExpenseTable */
+  :global(.sp-kbd) {
+    min-width: 0;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    margin-left: 4px;
+    font-size: 9px;
+    line-height: 1;
+    color: var(--ink-muted);
+    border: none;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px var(--border-hairline);
+    flex-shrink: 0;
+    vertical-align: 1px;
+    pointer-events: none;
+    user-select: none;
+    transition: opacity var(--dur-fast) ease;
+  }
+
+  :global(label .sp-kbd) {
+    margin-left: 0;
+  }
+
+  /* Hotkeys are off while typing an amount, or when focus is outside an inline editor */
+  :global(.sp-editor:has(.sp-num-input:focus) .sp-kbd),
+  :global(.sp-inline-card:not(:focus-within) .sp-kbd) {
+    opacity: 0.35;
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    :global(.sp-kbd) {
+      display: none;
+    }
   }
 
   :global(.sp-subbar) {
