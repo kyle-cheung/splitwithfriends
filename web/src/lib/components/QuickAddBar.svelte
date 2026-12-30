@@ -23,6 +23,7 @@
     GroupBalancesResponse,
     GroupMember,
   } from '../types';
+  import { focusInView } from '../focusInView';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -282,11 +283,11 @@
     if (forceMobile || (typeof window !== 'undefined' && window.innerWidth < 768)) {
       mobileSheetOpen = true;
       await tick();
-      mobileTitleEl?.focus();
+      focusInView(mobileTitleEl);
       return;
     }
     await tick();
-    desktopTitleEl?.focus();
+    focusInView(desktopTitleEl);
   }
 
   export function clearDraft(): void {
@@ -528,7 +529,7 @@
     mobileSheetOpen = false;
     await tick();
     if (!forceMobile && typeof window !== 'undefined' && window.innerWidth >= 768) {
-      desktopTitleEl?.focus();
+      focusInView(desktopTitleEl);
     }
   }
 
@@ -545,7 +546,7 @@
     }
 
     if (paidMinor <= 0) {
-      amountTarget?.focus();
+      focusInView(amountTarget);
       amountTarget?.select();
       return;
     }
@@ -568,7 +569,7 @@
     }
 
     if (title.trim().length === 0) {
-      titleTarget?.focus();
+      focusInView(titleTarget);
       titleTarget?.select();
       return;
     }
@@ -823,7 +824,7 @@
       onclick={async () => {
         mobileSheetOpen = true;
         await tick();
-        mobileTitleEl?.focus();
+        focusInView(mobileTitleEl);
       }}
     >
       <span class="qa-plus-icon">

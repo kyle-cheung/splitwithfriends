@@ -12,6 +12,7 @@
   } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type { Expense } from '../types';
+  import { focusInView } from '../focusInView';
 
   interface Props {
     open: boolean;
@@ -505,7 +506,7 @@
       placeholderName.slice(0, start) + pasted + placeholderName.slice(end);
     pendingNames = mergeUniqueNames(pendingNames, combined.split(/[,\r\n]+/));
     placeholderName = '';
-    placeholderInputEl?.focus();
+    focusInView(placeholderInputEl);
   }
 
   function handlePlaceholderKeydown(e: KeyboardEvent): void {
@@ -544,14 +545,14 @@
   function removePendingName(index: number): void {
     if (addingMember) return;
     pendingNames = pendingNames.filter((_, i) => i !== index);
-    placeholderInputEl?.focus();
+    focusInView(placeholderInputEl);
   }
 
   async function submitPlaceholders(): Promise<void> {
     if (!activeGroup || addingMember) return;
     const names = allNamesToSubmit;
     if (names.length === 0) {
-      placeholderInputEl?.focus();
+      focusInView(placeholderInputEl);
       return;
     }
 
@@ -567,7 +568,7 @@
     } finally {
       addingMember = false;
       await tick();
-      placeholderInputEl?.focus();
+      focusInView(placeholderInputEl);
     }
   }
 
@@ -661,7 +662,7 @@
         class="soft chip-box {addingMember ? 'busy' : ''}"
         onclick={(e) => {
           if (!(e.target as HTMLElement | null)?.closest('button')) {
-            placeholderInputEl?.focus();
+            focusInView(placeholderInputEl);
           }
         }}
       >

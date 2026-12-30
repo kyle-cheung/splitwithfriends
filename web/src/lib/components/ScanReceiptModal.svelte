@@ -25,6 +25,7 @@
     GroupMember,
     ReceiptDiscrepancy,
   } from '../types';
+  import { focusInView } from '../focusInView';
 
   export interface ScanReceiptOpenOptions {
     initialTab?: 'scan' | 'manual';
@@ -962,7 +963,7 @@
       friendDraftInput.slice(0, start) + pasted + friendDraftInput.slice(end);
     pendingFriends = mergeUniqueFriendNames(pendingFriends, combined.split(/[,\r\n]+/));
     friendDraftInput = '';
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   function handleFriendKeydown(e: KeyboardEvent): void {
@@ -995,7 +996,7 @@
   function removePendingFriend(index: number): void {
     if (submitting) return;
     pendingFriends = pendingFriends.filter((_, i) => i !== index);
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   async function handleSubmit(): Promise<void> {
@@ -1477,7 +1478,7 @@
                 class="srm-chip-box {submitting ? 'busy' : ''}"
                 onclick={(e) => {
                   if (!(e.target as HTMLElement | null)?.closest('button')) {
-                    friendInputEl?.focus();
+                    focusInView(friendInputEl);
                   }
                 }}
               >

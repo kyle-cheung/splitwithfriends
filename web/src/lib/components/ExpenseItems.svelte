@@ -32,6 +32,7 @@
     ItemizedMemberBreakdown,
     UpdateExpenseItemInput,
   } from '../types';
+  import { focusInView } from '../focusInView';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const ARC_RADIUS = 14;
@@ -593,7 +594,7 @@
     addingPerson = true;
     newPersonName = '';
     await tick();
-    newPersonInputEl?.focus();
+    focusInView(newPersonInputEl);
   }
 
   async function handleAddPersonSubmit(e?: Event): Promise<void> {
@@ -601,7 +602,7 @@
     if (!onAddPerson || submittingPerson) return;
     const trimmed = newPersonName.trim();
     if (!trimmed) {
-      newPersonInputEl?.focus();
+      focusInView(newPersonInputEl);
       return;
     }
     submittingPerson = true;
@@ -1079,7 +1080,7 @@
     addQty = '1';
     addAmount = '';
     await tick();
-    addDescEl?.focus();
+    focusInView(addDescEl);
   }
 
   function cancelAddItem(): void {
@@ -1109,7 +1110,7 @@
 
     if (!description) {
       errorNotice = { message: 'Enter an item name.' };
-      addDescEl?.focus();
+      focusInView(addDescEl);
       return;
     }
     if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
@@ -1142,7 +1143,7 @@
         addQty = '1';
         addAmount = '';
         await tick();
-        addDescEl?.focus();
+        focusInView(addDescEl);
       }
     } finally {
       submittingAddItem = false;
@@ -1159,7 +1160,7 @@
     editQty = String(normalizeQty(item));
     editAmount = minorToInputString(item.amount_minor, paidCurrency);
     await tick();
-    editDescEl?.focus();
+    focusInView(editDescEl);
   }
 
   function cancelEditItem(): void {
@@ -1176,7 +1177,7 @@
 
     if (!description) {
       errorNotice = { message: 'Item name cannot be empty.' };
-      editDescEl?.focus();
+      focusInView(editDescEl);
       return;
     }
     if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
@@ -1263,7 +1264,7 @@
       syncChargesDraft();
       if (canAssignOthers && onUpdateCharges) {
         await tick();
-        taxInputEl?.focus();
+        focusInView(taxInputEl);
       }
     }
   }

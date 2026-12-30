@@ -1858,6 +1858,14 @@
     }
   }
 
+  /* Matches the 16px touch input size (styles/touch.css) so the editor fits */
+  @media (pointer: coarse) {
+    .gh-title-mirror,
+    .gh-title-input {
+      font-size: 16px;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .gh-emoji-btn,
     .gh-title-btn,
