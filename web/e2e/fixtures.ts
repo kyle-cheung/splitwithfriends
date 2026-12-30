@@ -148,6 +148,10 @@ export async function expectBackLeaves(page: Page, previousPath: string): Promis
   await expect(page).toHaveURL(new RegExp(`${previousPath}$`));
 }
 
+export const bar = (page: Page) => page.getByRole('group', { name: 'Group actions' });
+export const composer = (page: Page) => sheet(page, 'New expense');
+export const openComposer = (page: Page) => page.getByRole('button', { name: 'Add an expense' }).click();
+
 export function sheet(page: Page, name: string): Locator {
   return page.getByRole('dialog', { name });
 }
@@ -180,18 +184,23 @@ export async function drag(page: Page, target: Locator, distance: number): Promi
   await page.mouse.up();
 }
 
-/** A short, fast pull. Dispatched in the page because its speed must not depend on how busy the machine is. */
+/**
+ * A short pull at flick speed. Speed comes from event timestamps, which are set here because real ones depend on
+ * how busy the machine is.
+ */
 export async function flick(target: Locator, distance = 60): Promise<void> {
   await settled(target);
   await target.evaluate((el, dy) => {
-    const y = el.getBoundingClientRect().top + 4;
-    const send = (type: string, clientY: number) =>
-      el.dispatchEvent(new PointerEvent(type, { clientY, isPrimary: true, bubbles: true, cancelable: true }));
-    send('pointerdown', y);
-    const start = performance.now();
-    while (performance.now() - start < 8);
-    send('pointermove', y + dy);
-    send('pointerup', y + dy);
+    const top = el.getBoundingClientRect().top + 4;
+    const now = performance.now();
+    const send = (type: string, clientY: number, timeStamp: number) => {
+      const event = new PointerEvent(type, { clientY, isPrimary: true, bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+      el.dispatchEvent(event);
+    };
+    send('pointerdown', top, now);
+    send('pointermove', top + dy, now + 30);
+    send('pointerup', top + dy, now + 35);
   }, distance);
 }
 

@@ -24,8 +24,10 @@
     trigger.dataset.focused = document.activeElement?.getAttribute('aria-label') ?? '';
   }
 
+  /** The same two steps as LegalLinks. */
   function goToRoute(): void {
     window.history.pushState({}, '', '/elsewhere');
+    window.dispatchEvent(new PopStateEvent('popstate'));
     first = false;
   }
 </script>
