@@ -78,6 +78,7 @@
 
   let amountInput = $state('');
   let amountManuallyEdited = $state(false);
+  let suggestedAmount = $state('');
   let selectedMethod = $state<RecordedPaymentMethod>('cash');
   let note = $state('');
   let copiedField = $state<string | null>(null);
@@ -200,7 +201,8 @@
 
   let lastContextSig = '';
 
-  $effect(() => {
+  // `pre`, so the amount is filled in by the time the dialog mounts and selects it.
+  $effect.pre(() => {
     if (!open || !context) return;
     const sig = `${context.mode}:${context.fromMemberId}:${context.toMemberId}:${context.currency}:${context.amountMinor}:${context.expense?.id ?? ''}`;
     if (sig !== lastContextSig) {
@@ -210,6 +212,7 @@
           ? expenseNetGuard.maxPayableMinor
           : context.amountMinor;
       amountInput = minorToInputString(defaultMinor, context.currency);
+      suggestedAmount = amountInput;
       amountManuallyEdited = false;
       const pref = toMember?.payment_method;
       selectedMethod = pref ? (pref as RecordedPaymentMethod) : 'cash';
@@ -228,6 +231,7 @@
       if (amountInput !== cappedStr) {
         amountInput = cappedStr;
       }
+      suggestedAmount = cappedStr;
     }
   });
 
@@ -239,6 +243,10 @@
       justFocusedAmount = false;
     }
   });
+
+  let dirty = $derived(
+    note.trim() !== '' || (amountManuallyEdited && amountInput.trim() !== suggestedAmount),
+  );
 
   let parsedMinorRaw = $derived(parseToMinor(amountInput, currency));
   let parsedMinor = $derived(parsedMinorRaw ?? 0);
@@ -592,6 +600,9 @@
   {portalTarget}
   {variant}
   {autoFocus}
+  mobile="sheet"
+  {dirty}
+  busy={submitting}
   size="md"
   title={context?.mode === 'expense_split' ? 'Settle expense share' : 'Record settlement'}
   subtitle={context?.expense ? context.expense.title : group.name}
@@ -985,8 +996,8 @@
     </form>
   {/if}
 
-  {#snippet footer()}
-    <button type="button" class="btn" disabled={submitting} onclick={onClose}>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" disabled={submitting} onclick={close}>
       Cancel
     </button>
     <button

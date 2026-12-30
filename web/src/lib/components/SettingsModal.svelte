@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
@@ -51,9 +52,22 @@
   let revokingId = $state<string | null>(null);
   let createdPlaintextToken = $state<string | null>(null);
   let copiedToken = $state(false);
+  let tokenSaved = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   let activeTokens = $derived(tokens.filter((t) => !t.revoked_at));
+
+  let profileDirty = $derived(
+    appState.user !== null &&
+      (name.trim() !== appState.user.name ||
+        paymentMethod !== (appState.user.payment_method ?? '') ||
+        paymentHandle.trim() !== (appState.user.payment_handle ?? '') ||
+        defaultCurrency !== (appState.user.default_currency || 'USD')),
+  );
+  // A new token is shown only once, so closing before copying it loses it.
+  let dirty = $derived(
+    profileDirty || tokenName.trim() !== '' || (createdPlaintextToken !== null && !tokenSaved),
+  );
 
   function syncProfileFromStore(): void {
     if (!appState.user) return;
@@ -78,7 +92,9 @@
   }
 
   $effect(() => {
-    if (open) {
+    if (!open) return;
+    // Only on open: saving the profile replaces `appState.user`, which must not wipe the tokens tab.
+    untrack(() => {
       activeTab = initialTab;
       syncProfileFromStore();
       createdPlaintextToken = null;
@@ -88,7 +104,7 @@
       if (initialTab === 'tokens') {
         loadTokens();
       }
-    }
+    });
   });
 
   function switchTab(tab: 'profile' | 'tokens'): void {
@@ -122,6 +138,7 @@
         payment_handle: paymentMethod ? paymentHandle.trim() : '',
         default_currency: defaultCurrency,
       });
+      syncProfileFromStore();
     } catch (err) {
       profileError = extractErrorMessage(err, 'Could not update profile.');
     } finally {
@@ -159,6 +176,7 @@
       });
       createdPlaintextToken = res.plaintext_token;
       copiedToken = false;
+      tokenSaved = false;
       tokenName = '';
       tokens = [res.token, ...tokens];
       toast.success(`Created token "${res.token.name}"`);
@@ -184,6 +202,7 @@
       document.body.removeChild(el);
     }
     copiedToken = true;
+    tokenSaved = true;
     if (copyTimer) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
       copiedToken = false;
@@ -218,7 +237,15 @@
   }
 </script>
 
-<Modal {open} {onClose} title="Settings" size="lg">
+<Modal
+  {open}
+  {onClose}
+  title="Settings"
+  size="lg"
+  mobile="sheet"
+  {dirty}
+  busy={savingProfile || creatingToken}
+>
   <div class="settings-wrap">
     <!-- Tabs -->
     <div class="settings-tabs" role="tablist" aria-label="Settings sections">
@@ -491,8 +518,8 @@
     {/if}
   </div>
 
-  {#snippet footer()}
-    <button type="button" class="btn" onclick={onClose}>Close</button>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" disabled={savingProfile || creatingToken} onclick={close}>Close</button>
   {/snippet}
 </Modal>
 

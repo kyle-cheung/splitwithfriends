@@ -79,12 +79,14 @@
 
 <Modal
   {open}
-  onClose={() => {
-    if (!saving) onClose();
-  }}
+  {onClose}
   title={firstName ? `Welcome, ${firstName}` : 'Welcome to Receipt Club'}
   subtitle="Add how friends should pay you back — totally optional and editable anytime in Settings."
   size="sm"
+  mobile="sheet"
+  dirty={paymentMethod !== (appState.user?.payment_method ?? '') ||
+    paymentHandle.trim() !== (appState.user?.payment_handle ?? '')}
+  busy={saving}
 >
   <form id="onboarding-payout-form" class="ob-form" onsubmit={handleSave} novalidate>
     {#if errorMessage}
@@ -132,12 +134,12 @@
     {/if}
   </form>
 
-  {#snippet footer()}
+  {#snippet footer({ close })}
     <button
       type="button"
       class="btn btn-ghost"
       disabled={saving}
-      onclick={onClose}
+      onclick={close}
     >
       Skip for now
     </button>

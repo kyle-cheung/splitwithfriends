@@ -50,7 +50,8 @@ Implemented in [`web/src/App.svelte`](../web/src/App.svelte):
 **Never use native `<select>` elements anywhere in `web/src/`.** Always use [`PopoverSelect.svelte`](../web/src/lib/components/PopoverSelect.svelte):
 - Portals its `.ps-menu` into `document.body` via Svelte 5 `{@attach portal}` with `position: fixed; z-index: var(--z-popover)` (`110`, strictly above `--z-modal: 80`) so it never gets clipped by `overflow: hidden` panels or rendered behind modal/mobile-sheet backdrops.
 - Intercepts `Escape` in the capture phase while open (and `Modal.svelte` defers when `.ps-menu`, `.sp-popover`, `.ep-popover`, or `.im-backfill-tooltip` is open) so pressing `Escape` inside a modal closes only the popover and returns focus to its trigger without dismissing the parent modal.
-- Collision engine (`updatePosition`) computes `spaceBelow` vs `spaceAbove`, automatically flips upward when tight, clamps horizontally within `8px` viewport margins, and repositions on resize/scroll.
+- Placement (`placePopover` in `web/src/lib/overlays/popover.ts`, shared with the emoji picker and the invite tooltip) flips upward when there's more room there, stays inside the area above the on-screen keyboard, and follows resize, scroll and the keyboard. Horizontally it keeps `8px` viewport margins. Options are `44px` tall below 768px.
+- On phones the menu is in the overlay stack, so Back closes it before the sheet it was opened from.
 - Supports `compact` mode, color dots, badges, and full keyboard navigation (`↑`/`↓`, `Home`/`End`, `Enter`, `Esc`, `Tab`).
 - **Type to filter, everywhere:** lists with more than 6 options (or an explicit `searchable`) open with the filter input focused; shorter lists reveal it on the first typed character, so phones do not pop the keyboard for a short list. Call sites do not set their own thresholds. Matches label, sublabel, and badge (not `value`, which is often an opaque ID), with label matches first; `Enter` picks the first enabled match.
 - **`1`–`9` pick the Nth option while the filter is empty** (hinted by right-aligned keycaps, hidden on touch). Once there is a query, digits are filter text. Disabled or out-of-range numbers do nothing.
@@ -194,18 +195,24 @@ One sheet and one stack, so keyboard, Back, drag, Escape and unsaved-work behavi
 | :--- | :--- |
 | A sheet | `<Sheet>` |
 | A dialog that is a sheet below 768px | `<Modal mobile="sheet" …>`. Same DOM on both sides of the breakpoint, so crossing it keeps form state |
+| A popover on desktop that is a sheet below 768px | `<PopoverSheet anchorEl={…} width={…}>` (group settings, members). Crossing the breakpoint remounts the content, so keep its state in the parent |
+| A menu or popover opened from a sheet | `placePopover` and `onPlacementChange` to stay above the keyboard, `useOverlay` for Back, and `keepSheetOpen(e)` in the outside-press handler, or that press also closes the sheet |
 | Back, Escape and the guard on something that isn't a sheet | `useOverlay(() => ({ open, onClose, dirty, busy }))` during component setup |
 | To know if anything is open | `hasOpenOverlay()` (reactive) |
 
 - **Closing:** `onClose` runs only once closing is allowed. `busy` blocks every route (X, backdrop, drag, Escape, Back); `dirty` shows "Discard changes?" first (`DiscardPrompt.svelte`, mounted once in `App.svelte`). Cancel buttons call the `close` passed to the snippets, not the component's own `onClose`, or they skip the guard. Setting `open = false` yourself, as after a save, never asks.
+- **Dialogs that are sheets on phones:** settle, invite, create group, settings, scan, payout setup, group settings and members. `Modal` applies `dirty` below 768px only, so desktop dialogs still close without asking. `busy` applies at every width. What counts as unsaved:
+  - *Settle:* a changed amount or a note. *Invite, members:* names not added yet. *Create group:* any difference from how it opened, including the emoji. *Payout setup:* any change.
+  - *Settings:* unsaved profile fields, a typed token name, or a new token that hasn't been copied (it's shown once).
+  - *Scan:* a photo, or anything typed. Opening it, switching to manual entry, or only changing the group, currency or payer doesn't ask.
 - **Back** closes the topmost overlay only. Each open overlay owns one history entry, marked in `history.state`; `history.ts` compares the marker with the stack after every change, so overlays that swap in one tick reuse the entry. Closing any other way steps back over it. A Back that is refused steps *forward* onto the same entry, because browsers may skip one pushed without a tap. Reloads and leftover entries are stepped over on arrival. Overlays opened at 768px and up never touch history. Plain `Modal`s don't either unless they set `closeOnBack`.
 - **Escape** belongs to the stack while anything is open. `App.svelte` checks `hasOpenOverlay()` first and must not close overlays itself, which would skip the guard.
 - **Keyboard:** the sheet sits in the area `visualViewport` leaves visible, the body scrolls and the footer stays pinned. Only `height * scale` shrinking counts as a keyboard, so pinch-zoom doesn't. Focused fields are scrolled into view within the body.
 - **Focus on iOS:** the keyboard only rises for a focus made inside the tap's own call stack. Content mounts in the same flush as `open`, so `flushSync(() => (open = true))` followed by `focus({ preventScroll: true })` works. Never put an `await` or timer between them.
-- **`contained`** keeps a sheet inside its nearest positioned ancestor for the landing phone: no portal, stack, history, page lock or keyboard tracking. `--sheet-bottom-inset` replaces the safe area there.
+- **`contained`** keeps a sheet inside its nearest positioned ancestor for the landing phone: no portal, stack, history, page lock or keyboard tracking. `data-no-overlay-history` on the phone keeps menus inside it out of history too. `--sheet-bottom-inset` replaces the safe area there.
 - **`blocking={false}`** keeps app shortcuts and background sync running while a sheet is open. Otherwise it carries `[data-sheet-blocking]`, which `App.svelte` and `BalancesPanel.svelte` look for.
 - **In an effect's teardown Svelte returns a signal's previous value,** which is why the stack is a plain array with a reactive count beside it.
-- **Tests:** `web/e2e/` runs in Playwright WebKit at iPhone 14 Pro size. `sheet.spec.ts` covers the shared pieces on a harness page; `overlays.spec.ts` covers the app. Playwright has no on-screen keyboard or focus zoom, so the keyboard tests fake `visualViewport`; check those on a real phone.
+- **Tests:** `web/e2e/` runs in Playwright WebKit at iPhone 14 Pro size. `sheet.spec.ts` covers the shared pieces on a harness page; `overlays.spec.ts` covers the app, and `dialog-sheets.spec.ts` the dialogs above and the pickers inside them. Playwright has no on-screen keyboard or focus zoom, so the keyboard tests fake `visualViewport`; check those on a real phone.
 
 ## Sharing & Home Screen
 
