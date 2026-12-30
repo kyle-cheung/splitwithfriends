@@ -23,6 +23,7 @@ export default defineConfig({
   testDir: './e2e',
   outputDir: './e2e/.results',
   fullyParallel: true,
+  workers: 2,
   forbidOnly: Boolean(process.env.CI),
   timeout: 45_000,
   expect: { timeout: 10_000 },

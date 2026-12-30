@@ -28,5 +28,5 @@ test('the demo plays through to balances', async ({ page }) => {
   await phone.scrollIntoViewIfNeeded();
   await expect(sheet(page, 'New expense')).toBeVisible({ timeout: 20_000 });
   await expect(phone.getByRole('dialog', { name: 'Balances' })).toBeVisible({ timeout: 30_000 });
-  await expect(phone.locator('.phone-list').getByText('Ramen in Ebisu')).toBeAttached();
+  await expect(phone.locator('.phone-list').getByText('Ramen in Ebisu').first()).toBeAttached();
 });

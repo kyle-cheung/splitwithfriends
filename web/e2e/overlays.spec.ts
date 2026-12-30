@@ -1,10 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
-import { drag, expect, expectBackLeaves, openApp, settled, sheet, test } from './fixtures';
+import { bar, composer, drag, expect, expectBackLeaves, openApp, openComposer, settled, sheet, test } from './fixtures';
 
 /** What Back does to each overlay in the real app, and adding an expense through the composer. */
 
-const composer = (page: Page) => sheet(page, 'New expense');
-const openComposer = (page: Page) => page.locator('[data-demo="qa-trigger"]').click();
 const openDrawer = (page: Page) => page.getByLabel('Open groups menu').click();
 const drawer = (page: Page) => page.locator('.sidebar.mobile-open');
 
@@ -132,8 +130,7 @@ test('Back closes only the emoji picker, not the dialog under it', async ({ page
 test('Back closes a receipt photo, not what it was opened from', async ({ page }) => {
   const photo = await page.screenshot();
   const viewer = sheet(page, 'Receipt photo');
-  await openDrawer(page);
-  await page.getByRole('button', { name: /scan receipt/i }).locator('visible=true').last().click();
+  await bar(page).getByRole('button', { name: 'Scan receipt' }).click();
   const scan = page.getByRole('dialog', { name: 'Add items' });
   await scan.locator('input[type="file"]').first().setInputFiles({
     name: 'receipt.png',
@@ -146,7 +143,7 @@ test('Back closes a receipt photo, not what it was opened from', async ({ page }
   await expect(viewer).toBeHidden();
   await expect(scan).toBeVisible();
 
-  await scan.getByRole('button', { name: /save|add expense/i }).last().click();
+  await scan.getByRole('button', { name: 'Save expense' }).click();
   await expect(scan).toBeHidden();
   await page.locator('.right-panel').getByRole('button', { name: 'Receipt', exact: true }).click();
   await expect(viewer).toBeVisible();
