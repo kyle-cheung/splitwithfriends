@@ -1,0 +1,400 @@
+import type { Locator, Page } from '@playwright/test';
+import { drag, expect, expectBackLeaves, fakeViewport, openApp, settled, sheet, test } from './fixtures';
+
+/** The mobile right panel: Balances and expense detail as shared sheets. */
+
+const balances = (page: Page) => sheet(page, 'Group balances');
+const expense = (page: Page) => sheet(page, 'Expense details');
+const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
+const row = (page: Page, title: string) => page.locator('.et-mobile').getByText(title);
+const bar = (page: Page) => page.getByRole('button', { name: 'Add an expense' });
+const isSynced = (url: string, method: string) => method === 'GET' && /\/groups\/[^/]+\/expenses/.test(url);
+
+async function openBalances(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Balances' }).click();
+  await expect(balances(page)).toBeVisible();
+}
+
+async function openExpense(page: Page, title = 'Groceries'): Promise<void> {
+  await row(page, title).click();
+  await expect(expense(page)).toBeVisible();
+}
+
+async function startEdit(page: Page): Promise<void> {
+  await expense(page).getByRole('button', { name: 'Edit' }).click();
+  await expect(expense(page).getByLabel('Title')).toBeVisible();
+}
+
+const headerCancel = (page: Page) => expense(page).locator('header').getByRole('button', { name: 'Cancel' });
+
+/** Every way out of a sheet that isn't one of its own buttons. */
+const closeRoutes: Record<string, (page: Page, target: Locator) => Promise<unknown>> = {
+  Back: (page) => page.goBack(),
+  Escape: (page) => page.keyboard.press('Escape'),
+  drag: (page, target) => drag(page, target.locator('[data-sheet-handle]'), 320),
+  'header drag': (page, target) => drag(page, target.locator('header'), 320),
+  backdrop: (page) => page.mouse.click(190, 8),
+};
+
+const expenseRoutes = {
+  ...closeRoutes,
+  'the Expenses button': (page: Page) => expense(page).getByRole('button', { name: 'Expenses' }).click(),
+};
+
+const balancesRoutes = {
+  ...closeRoutes,
+  X: (page: Page) => balances(page).getByRole('button', { name: 'Close balances panel' }).click(),
+};
+
+test.describe('from the list', () => {
+  test.beforeEach(async ({ page, group }) => {
+    void group;
+    await openApp(page);
+  });
+
+  for (const [how, close] of Object.entries(expenseRoutes)) {
+    test(`${how} takes an expense back to the list`, async ({ page }) => {
+      await openExpense(page);
+      await settled(expense(page));
+      await close(page, expense(page));
+      await expect(expense(page)).toBeHidden();
+      await expect(balances(page)).toBeHidden();
+      await expect(bar(page)).toBeVisible();
+      await page.waitForTimeout(200);
+      await expectBackLeaves(page, '/privacy');
+    });
+  }
+
+  for (const [how, close] of Object.entries(balancesRoutes)) {
+    test(`${how} closes Balances`, async ({ page }) => {
+      await openBalances(page);
+      await settled(balances(page));
+      await close(page, balances(page));
+      await expect(balances(page)).toBeHidden();
+      await expect(bar(page)).toBeVisible();
+      await page.waitForTimeout(200);
+      await expectBackLeaves(page, '/privacy');
+    });
+  }
+
+  test('an expense opened from the palette also goes back to the list', async ({ page }) => {
+    await page.getByRole('button', { name: 'Open groups menu' }).click();
+    await page.getByRole('button', { name: 'Open command palette' }).click();
+    await sheet(page, 'Command palette').getByRole('textbox').or(page.getByRole('combobox')).first().fill('taxi');
+    await page.getByRole('option', { name: /Airport taxi/ }).click();
+    await expect(expense(page).getByRole('button', { name: 'Expenses' })).toBeVisible();
+    await page.goBack();
+    await expect(expense(page)).toBeHidden();
+    await expect(balances(page)).toBeHidden();
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('background sync keeps running and the bar stays hidden while a sheet is open', async ({ page }) => {
+    await openBalances(page);
+    await expect(bar(page)).toBeHidden();
+    // Syncs are skipped until the last one is five seconds old.
+    await page.waitForTimeout(5200);
+    const synced = page.waitForRequest((r) => isSynced(r.url(), r.method()));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await synced;
+  });
+
+  test('deleting returns to the list and Undo brings the expense back', async ({ page }) => {
+    await openExpense(page);
+    await expense(page).getByRole('button', { name: 'Delete expense' }).click();
+    await expect(expense(page)).toBeHidden();
+    await expect(balances(page)).toBeHidden();
+    await expect(row(page, 'Groceries')).toBeHidden();
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(row(page, 'Groceries')).toBeVisible();
+    await expect(expense(page)).toBeHidden();
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('the Settle dialog over Balances closes on its own', async ({ page }) => {
+    await openBalances(page);
+    await balances(page).locator('.bp-member-btn').first().click();
+    await balances(page).getByRole('button', { name: /^Settle/ }).first().click();
+    const dialogs = page.getByRole('dialog');
+    await expect(dialogs).toHaveCount(2);
+    await page.goBack();
+    await expect(dialogs).toHaveCount(1);
+    await expect(balances(page)).toBeVisible();
+    await page.goBack();
+    await expect(balances(page)).toBeHidden();
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('"View balances" from an expense swaps the sheet, and one Back returns to the list', async ({
+    page,
+    api,
+    group,
+  }) => {
+    // Settling an expense offers this when the person is owed money overall.
+    await api.addExpense(group, 'Villa', 90000, 1);
+    await page.reload();
+    await openExpense(page);
+    await expense(page).getByRole('button', { name: 'Settle' }).first().click();
+    await page.getByRole('button', { name: /view balances/i }).click();
+    await expect(balances(page)).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+    await page.goBack();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('header and form controls are at least 44px', async ({ page }) => {
+    const tooSmall = (root: Locator, selector: string) =>
+      root.locator(selector).evaluateAll((els) =>
+        els
+          .filter((el) => el.getClientRects().length > 0)
+          .map((el) => ({ text: el.textContent?.trim() || el.id, box: el.getBoundingClientRect() }))
+          .filter(({ box }) => box.width < 44 || box.height < 44)
+          .map(({ text, box }) => `${text}: ${box.width}x${box.height}`),
+      );
+    await openExpense(page);
+    expect(await tooSmall(expense(page), 'header button, footer button')).toEqual([]);
+    await startEdit(page);
+    expect(await tooSmall(expense(page), 'header button, footer button, input:not([type=checkbox]), .ps-trigger')).toEqual([]);
+    await page.goBack();
+    await openBalances(page);
+    expect(await tooSmall(balances(page), 'header button')).toEqual([]);
+  });
+});
+
+test.describe('editing', () => {
+  test.beforeEach(async ({ page, group }) => {
+    void group;
+    await fakeViewport.install(page);
+    await openApp(page);
+    await openExpense(page);
+    await startEdit(page);
+  });
+
+  for (const [how, close] of Object.entries(expenseRoutes)) {
+    test(`${how} asks before losing an edit`, async ({ page }) => {
+      await expense(page).getByLabel('Title').fill('Changed');
+      await settled(expense(page));
+      await close(page, expense(page));
+      await expect(prompt(page)).toBeVisible();
+      await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+      await expect(expense(page).getByLabel('Title')).toHaveValue('Changed');
+      await page.waitForTimeout(200);
+      await close(page, expense(page));
+      await prompt(page).getByRole('button', { name: 'Discard' }).click();
+      await expect(expense(page)).toBeHidden();
+      await expect(row(page, 'Groceries')).toBeVisible();
+      await page.waitForTimeout(200);
+      await expectBackLeaves(page, '/privacy');
+    });
+  }
+
+  test('Cancel asks only when something changed, and returns to the expense', async ({ page }) => {
+    await headerCancel(page).click();
+    await expect(prompt(page)).toBeHidden();
+    await expect(expense(page).getByRole('button', { name: 'Edit' })).toBeVisible();
+
+    await startEdit(page);
+    const title = expense(page).getByLabel('Title');
+    const amount = expense(page).getByLabel('Amount');
+    await title.fill('Changed');
+    await title.fill('Groceries');
+    await amount.fill('60');
+    await amount.fill('53.1');
+    await headerCancel(page).click();
+    await expect(prompt(page)).toBeHidden();
+
+    await startEdit(page);
+    await expense(page).getByRole('tab', { name: 'Exact' }).click();
+    await headerCancel(page).click();
+    await expect(prompt(page)).toBeVisible();
+    await page.goBack();
+    await expect(prompt(page)).toBeHidden();
+    await expect(title).toBeVisible();
+    await expense(page).locator('footer').getByRole('button', { name: 'Cancel' }).click();
+    await prompt(page).getByRole('button', { name: 'Discard' }).click();
+    await expect(expense(page).getByRole('button', { name: 'Edit' })).toBeVisible();
+    await page.goBack();
+    await expect(expense(page)).toBeHidden();
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('an untouched form just closes', async ({ page }) => {
+    await page.goBack();
+    await expect(prompt(page)).toBeHidden();
+    await expect(expense(page)).toBeHidden();
+  });
+
+  test('nothing closes it while saving, then the saved expense shows', async ({ page }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/api/v1/expenses/*', async (route) => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      await held;
+      await route.continue();
+    });
+    await expense(page).getByLabel('Title').fill('Weekly shop');
+    await expense(page).getByRole('button', { name: 'Save changes' }).click();
+    await expect(expense(page).getByText('Saving...')).toBeVisible();
+    await expect(headerCancel(page)).toBeDisabled();
+    await page.goBack();
+    await page.waitForTimeout(150);
+    await page.keyboard.press('Escape');
+    await page.mouse.click(190, 8);
+    await expect(prompt(page)).toBeHidden();
+    await expect(expense(page).getByText('Saving...')).toBeVisible();
+    release();
+    await expect(expense(page).getByRole('heading', { name: 'Weekly shop' })).toBeVisible();
+    await page.goBack();
+    await expect(expense(page)).toBeHidden();
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('the save bar and the focused field stay above the keyboard', async ({ page }) => {
+    await settled(expense(page));
+    await expense(page).getByLabel('Date').focus();
+    await fakeViewport.set(page, { height: 340 });
+    const save = expense(page).getByRole('button', { name: 'Save changes' });
+    const date = expense(page).getByLabel('Date');
+    await expect
+      .poll(async () => {
+        const [s, d] = [await save.boundingBox(), await date.boundingBox()];
+        return s!.y + s!.height <= 340 && d!.y + d!.height <= s!.y && d!.y > 0;
+      })
+      .toBe(true);
+  });
+});
+
+test.describe('itemized', () => {
+  test.beforeEach(async ({ page, api, group }) => {
+    await api.addItemizedExpense(group, 'Night market');
+    await openApp(page);
+    await openExpense(page, 'Night market');
+    await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
+  });
+
+  const picker = (page: Page) => page.locator('.ei-picker');
+  const menu = (page: Page) => page.getByRole('menu', { name: 'More actions' });
+  const photo = (page: Page) => sheet(page, 'Receipt photo');
+
+  const nested: Record<string, { open: (page: Page) => Promise<unknown>; overlay: (page: Page) => Locator }> = {
+    'overflow menu': {
+      open: (page) => expense(page).getByRole('button', { name: 'More actions' }).click(),
+      overlay: menu,
+    },
+    'receipt photo': {
+      open: (page) => expense(page).getByRole('button', { name: 'Receipt', exact: true }).click(),
+      overlay: photo,
+    },
+  };
+
+  for (const [name, { open, overlay }] of Object.entries(nested)) {
+    for (const [how, close] of Object.entries({ Back: closeRoutes.Back, Escape: closeRoutes.Escape })) {
+      test(`${how} closes only the ${name}`, async ({ page }) => {
+        await open(page);
+        await expect(overlay(page)).toBeVisible();
+        await page.waitForTimeout(150);
+        await close(page, overlay(page));
+        await expect(overlay(page)).toBeHidden();
+        await expect(expense(page)).toBeVisible();
+        await page.waitForTimeout(200);
+        await page.goBack();
+        await expect(expense(page)).toBeHidden();
+        await expectBackLeaves(page, '/privacy');
+      });
+    }
+  }
+
+  test('deleting from the menu closes everything', async ({ page }) => {
+    await nested['overflow menu'].open(page);
+    await menu(page).getByRole('menuitem', { name: 'Delete expense' }).click();
+    await menu(page).getByRole('menuitem', { name: 'Confirm delete expense?' }).click();
+    await expect(expense(page)).toBeHidden();
+    await expect(menu(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+    await page.waitForTimeout(300);
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('a half-typed item asks, and survives switching to edit and back', async ({ page }) => {
+    await expense(page).getByRole('button', { name: 'Add item' }).click();
+    const name = expense(page).getByPlaceholder(/item/i).first();
+    await name.fill('Mango juice');
+    await startEdit(page);
+    await headerCancel(page).click();
+    await expect(prompt(page)).toBeHidden();
+    await expect(name).toHaveValue('Mango juice');
+    await page.goBack();
+    await expect(prompt(page)).toBeVisible();
+    // The item row has its own Escape handling, which must not act behind the question.
+    await page.keyboard.press('Escape');
+    await expect(prompt(page)).toBeHidden();
+    await expect(name).toHaveValue('Mango juice');
+  });
+
+  test('switching to edit and back keeps the history and items without refetching', async ({ page }) => {
+    const requests: string[] = [];
+    await page.waitForLoadState('networkidle');
+    page.on('request', (r) => requests.push(r.url()));
+    await startEdit(page);
+    await headerCancel(page).click();
+    await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
+    expect(requests.filter((url) => url.includes('/api/'))).toEqual([]);
+  });
+
+  test('the person picker over an expense', async ({ page, api, group }) => {
+    // Six or more people swap the row of faces for a picker.
+    for (const display_name of ['Mai', 'Linh', 'Tom']) {
+      await api.call('POST', `/groups/${group.id}/members`, { display_name });
+    }
+    await page.reload();
+    await openExpense(page, 'Night market');
+    await expense(page).locator('.ei-av-plus').first().click();
+    await expect(picker(page)).toBeVisible();
+    await expect(expense(page)).toBeVisible();
+    await page.goBack();
+    await expect(picker(page)).toBeHidden();
+    await expect(expense(page)).toBeVisible();
+    await expense(page).locator('.ei-av-plus').first().click();
+    await page.waitForTimeout(150);
+    await page.keyboard.press('Escape');
+    await expect(picker(page)).toBeHidden();
+    await expect(expense(page)).toBeVisible();
+    await page.waitForTimeout(200);
+    await page.goBack();
+    await expect(expense(page)).toBeHidden();
+    await expectBackLeaves(page, '/privacy');
+  });
+});
+
+test('the receipt photo on the public page closes on Back', async ({ page, api, group }) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  await page.goto('/privacy');
+  await page.goto(`/e/${share_token}`);
+  await expect(page.getByText('Pho bo tai')).toBeVisible();
+  await page.getByRole('button', { name: /receipt/i }).first().click();
+  await expect(sheet(page, 'Receipt photo')).toBeVisible();
+  await page.goBack();
+  await expect(sheet(page, 'Receipt photo')).toBeHidden();
+  await expect(page.getByText('Pho bo tai')).toBeVisible();
+  await expectBackLeaves(page, '/privacy');
+});
+
+test.describe('desktop', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
+
+  test('the docked panel still goes from an expense to Balances', async ({ page, group }) => {
+    void group;
+    await openApp(page);
+    const length = await page.evaluate(() => history.length);
+    const panel = page.locator('aside.right-panel');
+    await page.getByText('Groceries').locator('visible=true').first().click();
+    await expect(panel.getByRole('heading', { name: 'Groceries' })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Edit' })).toBeHidden();
+    await panel.getByRole('button', { name: 'Balances' }).click();
+    await expect(panel.getByText('Balances', { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await page.evaluate(() => history.length)).toBe(length);
+  });
+});

@@ -24,6 +24,7 @@
     type MemberBadge,
   } from '../memberBadges';
   import { useOverlay } from '../overlays/stack.svelte';
+  import type { EditState } from '../editState';
   import type {
     ExpenseItem,
     ExpenseItemInput,
@@ -316,6 +317,8 @@
     open: receiptLightboxOpen && Boolean(detail.receipt_id),
     onClose: () => (receiptLightboxOpen = false),
   }));
+  useOverlay(() => ({ open: menuOpen && showOverflowMenu, onClose: closeMenu }));
+  useOverlay(() => ({ open: picker !== null && pickerTarget !== null, onClose: () => (picker = null) }));
   let peopleOpen = $state(false);
   let isNarrowViewport = $state(
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
@@ -327,6 +330,15 @@
     }
   }
 
+  /** Whether an item or the charges are half-edited here, or on their way to the server. */
+  export function editState(): EditState {
+    if (submittingAddItem || submittingEditItem || savingCharges) return 'saving';
+    const adding = addingItem && (addDesc.trim() !== '' || addAmount.trim() !== '');
+    const chargesChanged = extrasOpen && canAssignOthers && Boolean(onUpdateCharges) && chargesDirty;
+    return adding || chargesChanged || itemEditDirty ? 'dirty' : 'clean';
+  }
+
+  let rootEl = $state<HTMLDivElement | null>(null);
   let pendingCount = $state(0);
   let errorNotice = $state<{ message: string; code?: string } | null>(null);
   let lastExpenseId = $state('');
@@ -537,6 +549,8 @@
     if (!hasEscapeLayer) return;
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // Leave it to whatever is on top, or to the expense's edit form while that hides these items.
+      if (document.querySelector('.modal-backdrop, [data-sheet-blocking]') || !rootEl?.offsetParent) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -1199,6 +1213,16 @@
     focusInView(editDescEl);
   }
 
+  let itemEditDirty = $derived.by(() => {
+    const item = detail.items.find((i) => i.id === editingItemId);
+    if (!item) return false;
+    return (
+      editDesc.trim() !== item.description ||
+      editQty.trim() !== String(normalizeQty(item)) ||
+      parseToMinor(editAmount, paidCurrency) !== item.amount_minor
+    );
+  });
+
   function cancelEditItem(): void {
     editingItemId = null;
   }
@@ -1373,6 +1397,7 @@
 </script>
 
 <div
+  bind:this={rootEl}
   class={[
     'ei-sheet',
     variant === 'sheet' && 'ei-sheet-variant',

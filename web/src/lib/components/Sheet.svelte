@@ -43,6 +43,11 @@
     closeOnEscape?: boolean;
     closeOnBack?: boolean;
     hideCloseButton?: boolean;
+    /**
+     * The content brings its own header, scrolling and padding. Mark its header `data-sheet-drag` and its scroller
+     * `data-sheet-scroll`, and add `var(--panel-bottom-inset, 0px)` under whatever sits at the bottom.
+     */
+    flush?: boolean;
     /** Extra class for the panel. */
     class?: string;
     /** Replaces the title row and its X. Still drags the sheet. */
@@ -70,6 +75,7 @@
     closeOnEscape = true,
     closeOnBack = true,
     hideCloseButton = false,
+    flush = false,
     class: panelClass = '',
     header,
     headerExtra,
@@ -111,9 +117,12 @@
 
   function trackKeyboard(node: HTMLElement): (() => void) | void {
     if (untrack(() => contained)) return;
-    return followVisibleArea(() => {
-      if (bodyEl) revealFocused(bodyEl);
-    })(node);
+    return followVisibleArea(reveal)(node);
+  }
+
+  function reveal(): void {
+    const scroller = flush ? document.activeElement?.closest<HTMLElement>('[data-sheet-scroll]') : bodyEl;
+    if (scroller && bodyEl?.contains(scroller)) revealFocused(scroller);
   }
 
   $effect(() => {
@@ -185,7 +194,7 @@
         bind:this={panelEl}
         class={[
           asDialog ? `modal-card size-${dialog}` : 'sheet-panel',
-          !asDialog && { full: height === 'full', dragging: dragOffset !== null },
+          !asDialog && { full: height === 'full', dragging: dragOffset !== null, flush },
           panelClass,
         ]}
         style:transform={dragOffset ? `translateY(${dragOffset}px)` : undefined}
@@ -234,8 +243,11 @@
           bind:this={bodyEl}
           class={asDialog ? 'modal-body' : 'sheet-body'}
           data-sheet-body
+          onpointerdown={(e) => {
+            if ((e.target as Element).closest('[data-sheet-drag]')) handleDragStart(e);
+          }}
           onfocusin={() => {
-            if (!contained && bodyEl) revealFocused(bodyEl);
+            if (!contained) reveal();
           }}
         >
           {@render children(controls)}
@@ -347,6 +359,10 @@
 
   .sheet-panel .sheet-top {
     flex-shrink: 0;
+  }
+
+  .sheet-panel .sheet-top,
+  .sheet-panel :global([data-sheet-drag]) {
     /* Down-drags move the sheet; pinching to zoom still works */
     touch-action: pinch-zoom;
     user-select: none;
@@ -393,6 +409,23 @@
 
   .sheet-body:last-child {
     padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .sheet-panel.flush {
+    --panel-bottom-inset: env(safe-area-inset-bottom, 0px);
+  }
+
+  .sheet-root:global([data-keyboard]) .sheet-panel.flush {
+    --panel-bottom-inset: 0px;
+  }
+
+  .contained .sheet-panel.flush {
+    --panel-bottom-inset: var(--sheet-bottom-inset, 0px);
+  }
+
+  .sheet-root .sheet-panel.flush .sheet-body {
+    padding: 0;
+    overflow: clip;
   }
 
   .sheet-footer {

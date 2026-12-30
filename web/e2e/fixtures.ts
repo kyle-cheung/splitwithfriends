@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test as base, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
 export { expect };
@@ -61,17 +62,45 @@ export class Api {
     return { id, name, members };
   }
 
-  addExpense(group: SeededGroup, title: string, amountMinor: number): Promise<unknown> {
+  addExpense(group: SeededGroup, title: string, amountMinor: number, payer = 0): Promise<unknown> {
     return this.call('POST', `/groups/${group.id}/expenses`, {
       title,
       paid_currency: 'CAD',
       paid_amount_minor: amountMinor,
-      paid_by_member_id: group.members[0].id,
+      paid_by_member_id: group.members[payer].id,
       split_type: 'equal',
       split_scope: 'all_group',
       expense_date: '2026-12-28',
       splits: group.members.map((m) => ({ member_id: m.id })),
     });
+  }
+
+  /** Two items, claimed by nobody, with a receipt photo. */
+  async addItemizedExpense(group: SeededGroup, title: string): Promise<{ id: string }> {
+    const photo = readFileSync(new URL('../public/icons/icon-192.png', import.meta.url));
+    const scan = await this.request.post('/api/v1/receipts/scan', {
+      multipart: { group_id: group.id, image: { name: 'receipt.png', mimeType: 'image/png', buffer: photo } },
+      headers: { Origin: this.origin, 'X-CSRF-Token': this.csrf },
+    });
+    if (!scan.ok()) throw new Error(`scan: ${scan.status()} ${await scan.text()}`);
+    const { receipt_id } = await scan.json();
+    const detail = await this.call<{ expense: { id: string } }>(
+      'POST',
+      `/groups/${group.id}/expenses/itemized`,
+      {
+        title,
+        paid_currency: 'CAD',
+        settle_currency: 'CAD',
+        paid_by_member_id: group.members[0].id,
+        expense_date: '2026-12-28',
+        receipt_id,
+        items: [
+          { description: 'Pho bo tai', quantity: 1, amount_minor: 2900 },
+          { description: 'Grilled squid', quantity: 1, amount_minor: 2200 },
+        ],
+      },
+    );
+    return { id: detail.expense.id };
   }
 }
 
@@ -126,6 +155,9 @@ export function sheet(page: Page, name: string): Locator {
 /** Resolves once the element has stopped moving. */
 export async function settled(target: Locator): Promise<void> {
   await target.evaluate(async (el) => {
+    // On a busy machine two frames can match mid-slide, so let the sheet's own animations finish first.
+    const sliding = el.closest('[data-sheet-root]')?.getAnimations({ subtree: true }) ?? [];
+    await Promise.allSettled(sliding.map((animation) => animation.finished));
     let last = NaN;
     while (last !== (last = el.getBoundingClientRect().top)) await new Promise(requestAnimationFrame);
   });

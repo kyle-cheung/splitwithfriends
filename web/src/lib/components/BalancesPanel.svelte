@@ -2184,7 +2184,7 @@
   class="bp-root {forceMobile ? 'bp-force-mobile' : ''} {compact ? 'bp-compact' : ''}"
 >
   <!-- Panel Header -->
-  <header class="bp-header">
+  <header class="bp-header" data-sheet-drag>
     <div class="bp-header-left">
       <span class="bp-title">Balances</span>
       {#if headerSpendInfo.hasSpend}
@@ -2252,7 +2252,7 @@
     </div>
   {/if}
 
-  <div bind:this={scrollEl} class="bp-scroll">
+  <div bind:this={scrollEl} class="bp-scroll" data-sheet-scroll>
     {#if loading && !balances}
       <div class="bp-loading" aria-label="Loading balances">
         <div class="bp-sk-row">
@@ -2879,7 +2879,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 10px 10px 20px;
+    padding: 10px 10px calc(20px + var(--panel-bottom-inset, 0px));
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -4240,6 +4240,21 @@
     min-height: 32px;
     padding: 0 9px;
     font-size: 11.5px;
+  }
+
+  /* Touch targets in the mobile sheet. The landing phone is a scaled drawing and keeps its own sizes. */
+  :global(.rp-sheet) .bp-scroll {
+    overscroll-behavior: contain;
+  }
+
+  :global(.rp-sheet) .bp-header {
+    padding-right: 6px;
+  }
+
+  :global(.rp-sheet) .bp-close-btn,
+  :global(.rp-sheet) .bp-total-spend-btn {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   /* Compact spacing for narrow embedded containers (e.g. 320px phone bezel) */

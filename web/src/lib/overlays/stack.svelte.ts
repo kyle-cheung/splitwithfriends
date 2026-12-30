@@ -122,6 +122,18 @@ export function useOverlay(options: () => OverlayOptions): OverlayHandle {
   return { requestClose: () => requestLayerClose(layer) };
 }
 
+/**
+ * Asks "Discard changes?" for something that isn't an overlay itself, like leaving an edit form inside a sheet.
+ * Returns a function that withdraws the question, for when the form goes away on its own.
+ */
+export function confirmDiscard(onDiscard: () => void): () => void {
+  const asking: Layer = { options: () => ({ open: true, onClose: onDiscard }), usesBack: false };
+  discarding = asking;
+  return () => {
+    if (discarding === asking) discarding = null;
+  };
+}
+
 /** Whether anything in the stack is open. Reactive. While it is, Escape belongs to the stack. */
 export function hasOpenOverlay(): boolean {
   return openCount > 0;
