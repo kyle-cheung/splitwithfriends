@@ -127,7 +127,7 @@ Supports 5 recorded methods: `etransfer` (Interac e-Transfer), `venmo`, `zelle`,
 
 ## Keyboard Shortcuts (`App.svelte`, `Sidebar.svelte` & `ShortcutsModal.svelte`)
 
-Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typing in inputs or when any modal, popover (`.ps-menu`, `.sp-popover`, `.gh-popover`, `.ep-popover`, `.ei-picker`, `.ei-menu`, `.ei-lightbox-backdrop`, `.sr-lightbox-backdrop`, `[data-lightbox-open="true"]`, `.qa-sheet-backdrop`, `.bp-breakdown-popover`, `.bp-amt-breakdown-tip`, `.im-backfill-tooltip`), or mobile drawer is open. Supports two-pane keyboard focus (`expenses` ↔ `sidebar` on desktop `>= 768px`) synced with DOM focus and mouse clicks.
+Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typing in inputs or when any modal, popover (`.ps-menu`, `.sp-popover`, `.gh-popover`, `.ep-popover`, `.ei-picker`, `.ei-menu`, `.ei-lightbox-backdrop`, `.sr-lightbox-backdrop`, `[data-lightbox-open="true"]`, `[data-sheet-blocking]`, `.bp-breakdown-popover`, `.bp-amt-breakdown-tip`, `.im-backfill-tooltip`), or mobile drawer is open. Supports two-pane keyboard focus (`expenses` ↔ `sidebar` on desktop `>= 768px`) synced with DOM focus and mouse clicks.
 
 | Key | Action |
 | :--- | :--- |
@@ -156,9 +156,39 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
 
 - **Compact Desktop (`768px–1179px`):** The right panel (Balances / Inspector) auto-collapses to `'hidden'` below `1180px` and opens as a docked slide-over overlay drawer (`position: fixed; right: 0; top: var(--header-height); bottom: 0; z-index: 60` with a click-outside scrim at `z-index: 59`), giving the center canvas ~`788px` at `1024×768`. While the compact overlay is open, background table/canvas shortcuts are gated off while `Esc`, `B`, `⌘K`, `?`, `G`, and `I` remain active.
 - **Mobile Left Sidebar (`< 768px`):** Collapses into a slide-out overlay drawer triggered from the header menu button (`40–42px` touch target).
-- **Mobile Quick Add (`QuickAddBar.svelte`):** Collapses into a compact trigger bar opening a mobile bottom sheet (`.qa-sheet-backdrop`).
+- **Mobile Quick Add (`QuickAddBar.svelte`):** Collapses into a compact trigger bar opening the shared `Sheet.svelte` (see Mobile Sheets below).
 - **Mobile Right Panel (`BalancesPanel` / `ExpenseInspector`):** Transforms into a `92dvh` (`max-height: calc(100dvh - 24px)`) bottom sheet with drag handle (`.rp-sheet-handle`) and dimmed backdrop (`.rp-mobile-backdrop`), with `.right-panel.inspecting.itemized.mobile-open` specificity ensuring itemized receipts open cleanly; off-screen right panel uses unified `rightPanelHidden` for `inert` and `aria-hidden` on both mobile and desktop.
 - **Mobile Toasts (`ToastHost.svelte`):** Docked at top below the header so notifications never cover the bottom composer, sheets, or drawers.
+
+## Mobile Sheets & the Overlay Stack (`Sheet.svelte`, `web/src/lib/overlays/`)
+
+One sheet and one stack, so keyboard, Back, drag, Escape and unsaved-work behaviour live in one place.
+
+```svelte
+<Sheet {open} onClose={() => (open = false)} title="New expense" dirty={hasWork} busy={saving}>
+  …scrolling body…
+  {#snippet footer({ close })}
+    <button type="button" class="btn" onclick={close}>Cancel</button>
+  {/snippet}
+</Sheet>
+```
+
+| Need | Use |
+| :--- | :--- |
+| A sheet | `<Sheet>` |
+| A dialog that is a sheet below 768px | `<Modal mobile="sheet" …>`. Same DOM on both sides of the breakpoint, so crossing it keeps form state |
+| Back, Escape and the guard on something that isn't a sheet | `useOverlay(() => ({ open, onClose, dirty, busy }))` during component setup |
+| To know if anything is open | `hasOpenOverlay()` (reactive) |
+
+- **Closing:** `onClose` runs only once closing is allowed. `busy` blocks every route (X, backdrop, drag, Escape, Back); `dirty` shows "Discard changes?" first (`DiscardPrompt.svelte`, mounted once in `App.svelte`). Cancel buttons call the `close` passed to the snippets, not the component's own `onClose`, or they skip the guard. Setting `open = false` yourself, as after a save, never asks.
+- **Back** closes the topmost overlay only. Each open overlay owns one history entry, marked in `history.state`; `history.ts` compares the marker with the stack after every change, so overlays that swap in one tick reuse the entry. Closing any other way steps back over it. A Back that is refused steps *forward* onto the same entry, because browsers may skip one pushed without a tap. Reloads and leftover entries are stepped over on arrival. Overlays opened at 768px and up never touch history. Plain `Modal`s don't either unless they set `closeOnBack`.
+- **Escape** belongs to the stack while anything is open. `App.svelte` checks `hasOpenOverlay()` first and must not close overlays itself, which would skip the guard.
+- **Keyboard:** the sheet sits in the area `visualViewport` leaves visible, the body scrolls and the footer stays pinned. Only `height * scale` shrinking counts as a keyboard, so pinch-zoom doesn't. Focused fields are scrolled into view within the body.
+- **Focus on iOS:** the keyboard only rises for a focus made inside the tap's own call stack. Content mounts in the same flush as `open`, so `flushSync(() => (open = true))` followed by `focus({ preventScroll: true })` works. Never put an `await` or timer between them.
+- **`contained`** keeps a sheet inside its nearest positioned ancestor for the landing phone: no portal, stack, history, page lock or keyboard tracking. `--sheet-bottom-inset` replaces the safe area there.
+- **`blocking={false}`** keeps app shortcuts and background sync running while a sheet is open. Otherwise it carries `[data-sheet-blocking]`, which `App.svelte` and `BalancesPanel.svelte` look for.
+- **In an effect's teardown Svelte returns a signal's previous value,** which is why the stack is a plain array with a reactive count beside it.
+- **Tests:** `web/e2e/` runs in Playwright WebKit at iPhone 14 Pro size. `sheet.spec.ts` covers the shared pieces on a harness page; `overlays.spec.ts` covers the app. Playwright has no on-screen keyboard or focus zoom, so the keyboard tests fake `visualViewport`; check those on a real phone.
 
 ## Public Legal Pages (`/terms` & `/privacy`)
 

@@ -129,6 +129,51 @@ test('Back closes only the emoji picker, not the dialog under it', async ({ page
   await expect(dialog).toBeVisible();
 });
 
+test('Back closes a receipt photo, not what it was opened from', async ({ page }) => {
+  const photo = await page.screenshot();
+  const viewer = sheet(page, 'Receipt photo');
+  await openDrawer(page);
+  await page.getByRole('button', { name: /scan receipt/i }).locator('visible=true').last().click();
+  const scan = page.getByRole('dialog', { name: 'Add items' });
+  await scan.locator('input[type="file"]').first().setInputFiles({
+    name: 'receipt.png',
+    mimeType: 'image/png',
+    buffer: photo,
+  });
+  await scan.getByRole('button', { name: 'Zoom' }).click();
+  await expect(viewer).toBeVisible();
+  await page.goBack();
+  await expect(viewer).toBeHidden();
+  await expect(scan).toBeVisible();
+
+  await scan.getByRole('button', { name: /save|add expense/i }).last().click();
+  await expect(scan).toBeHidden();
+  await page.locator('.right-panel').getByRole('button', { name: 'Receipt', exact: true }).click();
+  await expect(viewer).toBeVisible();
+  await page.goBack();
+  await expect(viewer).toBeHidden();
+  await expect(page.locator('.right-panel.mobile-open')).toBeVisible();
+});
+
+test('background sync waits while the composer is open', async ({ page }) => {
+  let syncs = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'GET' && /\/groups\/[^/]+\/balances$/.test(req.url())) syncs += 1;
+  });
+  const refocus = async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(300);
+  };
+  await page.waitForTimeout(5200); // Sync is throttled to once every 5s.
+  await openComposer(page);
+  await refocus();
+  expect(syncs).toBe(0);
+  await page.goBack();
+  await expect(composer(page)).toBeHidden();
+  await refocus();
+  expect(syncs).toBe(1);
+});
+
 test('reloading with the composer open shows the list', async ({ page }) => {
   await openComposer(page);
   await expect(composer(page)).toBeVisible();
