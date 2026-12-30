@@ -18,6 +18,7 @@
     onSelect: (value: string, option: PopoverSelectOption) => void;
     onOpenChange?: (open: boolean) => void;
     placeholder?: string;
+    /** Show the filter input as soon as the menu opens, whatever the list length. */
     searchable?: boolean;
     align?: 'left' | 'right';
     compact?: boolean;
@@ -48,7 +49,11 @@
     class: className = '',
   }: Props = $props();
 
+  const FILTER_ON_OPEN_ABOVE = 6;
+  const MAX_NUMBERED_OPTIONS = 9;
+
   let open = $state(false);
+  let filterVisible = $state(false);
   let searchQuery = $state('');
   let highlightedIndex = $state(-1);
   let placedAbove = $state(false);
@@ -63,16 +68,29 @@
 
   let selectedOption = $derived(options.find((opt) => opt.value === value) ?? null);
 
+  // Nothing to choose: render a plain label. An already open menu stays usable until it closes.
+  let isStatic = $derived(!open && options.length === 1 && selectedOption !== null);
+
+  let query = $derived(searchQuery.trim().toLowerCase());
+
+  // Label matches come first so Enter picks the name you typed rather than, say, the "c" in
+  // "Unclaimed". Values are not matched: many are opaque IDs.
+  function matchRank(opt: PopoverSelectOption, q: string): number {
+    const label = opt.label.toLowerCase();
+    if (label.startsWith(q)) return 0;
+    if (label.includes(q)) return 1;
+    const inDetails =
+      opt.sublabel?.toLowerCase().includes(q) || opt.badge?.toLowerCase().includes(q);
+    return inDetails ? 2 : -1;
+  }
+
   let filteredOptions = $derived.by(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!searchable || !q) return options;
-    return options.filter(
-      (opt) =>
-        opt.label.toLowerCase().includes(q) ||
-        opt.value.toLowerCase().includes(q) ||
-        (opt.sublabel?.toLowerCase().includes(q) ?? false) ||
-        (opt.badge?.toLowerCase().includes(q) ?? false),
-    );
+    if (!query) return options;
+    return options
+      .map((opt) => ({ opt, rank: matchRank(opt, query) }))
+      .filter(({ rank }) => rank >= 0)
+      .sort((a, b) => a.rank - b.rank)
+      .map(({ opt }) => opt);
   });
 
   function portal(node: HTMLElement): () => void {
@@ -113,6 +131,27 @@
     }
   }
 
+  function findDefaultIndex(list: PopoverSelectOption[]): number {
+    const selectedIdx = list.findIndex((o) => o.value === value && !o.disabled);
+    return selectedIdx >= 0 ? selectedIdx : findFirstEnabledIndex(list);
+  }
+
+  function setQuery(next: string): void {
+    searchQuery = next;
+    highlightedIndex = query
+      ? findFirstEnabledIndex(filteredOptions)
+      : findDefaultIndex(filteredOptions);
+    scrollHighlightedIntoView();
+  }
+
+  async function typeIntoFilter(char: string): Promise<void> {
+    filterVisible = true;
+    setQuery(searchQuery + char);
+    await tick();
+    searchInputEl?.focus({ preventScroll: true });
+    searchInputEl?.setSelectionRange(searchQuery.length, searchQuery.length);
+  }
+
   function scrollHighlightedIntoView(): void {
     tick().then(() => {
       if (!listEl || highlightedIndex < 0) return;
@@ -138,7 +177,7 @@
 
     const estimatedHeight =
       menuEl?.offsetHeight ??
-      Math.min(280, filteredOptions.length * 32 + (searchable ? 42 : 10));
+      Math.min(280, filteredOptions.length * 32 + (filterVisible ? 42 : 10));
 
     const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
     const spaceAbove = rect.top - margin - gap;
@@ -161,19 +200,17 @@
   }
 
   export async function openMenu(): Promise<void> {
-    if (disabled || open) return;
+    if (disabled || open || isStatic) return;
     open = true;
     onOpenChange?.(true);
-    searchQuery = '';
-
-    const activeIdx = options.findIndex((o) => o.value === value && !o.disabled);
-    highlightedIndex = activeIdx >= 0 ? activeIdx : findFirstEnabledIndex(options);
+    filterVisible = searchable || options.length > FILTER_ON_OPEN_ABOVE;
+    setQuery('');
 
     await tick();
     updatePosition();
     scrollHighlightedIntoView();
 
-    if (searchable && searchInputEl) {
+    if (searchInputEl) {
       searchInputEl.focus({ preventScroll: true });
     } else if (menuEl) {
       menuEl.focus({ preventScroll: true });
@@ -212,10 +249,8 @@
     }
   }
 
-  let typeAheadBuffer = '';
-  let typeAheadTimer: ReturnType<typeof setTimeout> | null = null;
-
   function handleMenuKeydown(e: KeyboardEvent): void {
+    if (e.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
@@ -258,35 +293,37 @@
       return;
     }
     if (e.key === 'Tab') {
-      closeMenu(false);
+      // The menu is portaled to <body>: return to the trigger so Tab continues from there
+      closeMenu(true);
       return;
     }
 
-    // Type-ahead when not using search box
-    if (!searchable && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      typeAheadBuffer += e.key.toLowerCase();
-      if (typeAheadTimer) clearTimeout(typeAheadTimer);
-      typeAheadTimer = setTimeout(() => {
-        typeAheadBuffer = '';
-      }, 600);
+    if (e.key.length !== 1 || e.metaKey || e.ctrlKey || e.altKey) return;
+    // Typed characters belong to this menu, never to global or table hotkeys
+    e.stopPropagation();
 
-      const idx = filteredOptions.findIndex(
-        (opt) => !opt.disabled && opt.label.toLowerCase().startsWith(typeAheadBuffer),
-      );
-      if (idx >= 0) {
-        highlightedIndex = idx;
-        scrollHighlightedIntoView();
-      }
+    if (!query && e.key >= '1' && e.key <= String(MAX_NUMBERED_OPTIONS)) {
+      e.preventDefault();
+      const target = options[Number(e.key) - 1];
+      if (target) pickOption(target);
+      return;
+    }
+    if (!query && e.key === ' ') {
+      e.preventDefault();
+      return;
+    }
+    if (e.target !== searchInputEl) {
+      e.preventDefault();
+      void typeIntoFilter(e.key);
     }
   }
 
-  // Keep highlight valid when search query changes
+  // Keep highlight valid when the options change
   $effect(() => {
     const list = filteredOptions;
     if (!open) return;
     if (highlightedIndex < 0 || highlightedIndex >= list.length || list[highlightedIndex]?.disabled) {
-      const matchSelected = list.findIndex((o) => o.value === value && !o.disabled);
-      highlightedIndex = matchSelected >= 0 ? matchSelected : findFirstEnabledIndex(list);
+      highlightedIndex = findDefaultIndex(list);
     }
     tick().then(() => updatePosition());
   });
@@ -303,7 +340,7 @@
     };
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.isComposing) {
         e.preventDefault();
         e.stopPropagation();
         closeMenu(true);
@@ -328,20 +365,7 @@
   });
 </script>
 
-<button
-  bind:this={triggerEl}
-  type="button"
-  {id}
-  class="ps-trigger {compact ? 'compact' : ''} {open ? 'open' : ''} {className}"
-  {disabled}
-  {title}
-  aria-haspopup="listbox"
-  aria-expanded={open}
-  aria-controls={open ? listboxId : undefined}
-  aria-label={ariaLabel}
-  onclick={toggleMenu}
-  onkeydown={handleTriggerKeydown}
->
+{#snippet triggerContent()}
   <span class="ps-trigger-content">
     {#if selectedOption?.emoji}
       <span class="ps-emoji" aria-hidden="true">{selectedOption.emoji}</span>
@@ -357,10 +381,39 @@
       <span class="ps-placeholder">{placeholder}</span>
     {/if}
   </span>
-  <span class="ps-chevron {open ? 'rotated' : ''}">
-    <Icon name="chevron-down" size={compact ? 12 : 14} strokeWidth={1.85} />
+{/snippet}
+
+{#if isStatic}
+  <span
+    {id}
+    class="ps-trigger ps-static {compact ? 'compact' : ''} {className}"
+    {title}
+    role="group"
+    aria-label={ariaLabel}
+  >
+    {@render triggerContent()}
   </span>
-</button>
+{:else}
+  <button
+    bind:this={triggerEl}
+    type="button"
+    {id}
+    class="ps-trigger {compact ? 'compact' : ''} {open ? 'open' : ''} {className}"
+    {disabled}
+    {title}
+    aria-haspopup="listbox"
+    aria-expanded={open}
+    aria-controls={open ? listboxId : undefined}
+    aria-label={ariaLabel}
+    onclick={toggleMenu}
+    onkeydown={handleTriggerKeydown}
+  >
+    {@render triggerContent()}
+    <span class="ps-chevron {open ? 'rotated' : ''}">
+      <Icon name="chevron-down" size={compact ? 12 : 14} strokeWidth={1.85} />
+    </span>
+  </button>
+{/if}
 
 {#if open}
   <div
@@ -374,14 +427,14 @@
     aria-label={ariaLabel ?? placeholder}
     onkeydown={handleMenuKeydown}
   >
-    {#if searchable}
+    {#if filterVisible}
       <div class="ps-search-wrap">
         <span class="ps-search-icon">
           <Icon name="search" size={13} />
         </span>
         <input
           bind:this={searchInputEl}
-          bind:value={searchQuery}
+          bind:value={() => searchQuery, setQuery}
           type="text"
           class="ps-search-input"
           placeholder="Filter..."
@@ -405,7 +458,8 @@
             aria-disabled={opt.disabled || undefined}
             disabled={opt.disabled}
             class="ps-option {idx === highlightedIndex ? 'highlighted' : ''} {opt.value === value ? 'selected' : ''}"
-            onmouseenter={() => {
+            onmousemove={() => {
+              // Not mouseenter: that also fires when filtering slides a row under a resting mouse
               if (!opt.disabled) highlightedIndex = idx;
             }}
             onclick={() => pickOption(opt)}
@@ -431,6 +485,10 @@
               <span class="ps-check {opt.value === value ? 'visible' : ''}">
                 <Icon name="check" size={13} strokeWidth={2.2} />
               </span>
+              <kbd
+                class="ps-num {query || idx >= MAX_NUMBERED_OPTIONS ? 'off' : ''}"
+                aria-hidden="true">{idx + 1}</kbd
+              >
             </span>
           </button>
         {/each}
@@ -471,13 +529,17 @@
     color: var(--ink-secondary);
   }
 
-  .ps-trigger:hover:not(:disabled) {
+  .ps-trigger.ps-static {
+    cursor: default;
+  }
+
+  button.ps-trigger:hover:not(:disabled) {
     background: var(--bg-hover);
     border-color: var(--border-strong);
     color: var(--ink-primary);
   }
 
-  .ps-trigger.compact:hover:not(:disabled) {
+  button.ps-trigger.compact:hover:not(:disabled) {
     background: var(--bg-hover);
     border-color: var(--border-hairline);
     color: var(--ink-primary);
@@ -609,7 +671,8 @@
   }
 
   :global(.ps-search-input) {
-    width: 100%;
+    flex: 1;
+    width: 0;
     border: none;
     outline: none;
     background: transparent;
@@ -718,5 +781,28 @@
 
   :global(.ps-check.visible) {
     opacity: 1;
+  }
+
+  /* The slot keeps its width while filtering so rows never shift */
+  :global(kbd.ps-num) {
+    width: 16px;
+    min-width: 0;
+    height: 16px;
+    padding: 0;
+    font-size: 9.5px;
+    color: var(--ink-muted);
+    border: none;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px var(--border-hairline);
+  }
+
+  :global(kbd.ps-num.off) {
+    visibility: hidden;
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    :global(kbd.ps-num) {
+      display: none;
+    }
   }
 </style>

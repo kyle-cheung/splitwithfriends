@@ -652,7 +652,6 @@
         value={paidCurrency}
         onSelect={handleCurrencySelect}
         compact
-        searchable={currencyOptions.length > 6}
         ariaLabel={`Expense currency (${paidCurrency})`}
         title={`${paidCurrency} — ${getCurrencyInfo(paidCurrency).name}`}
         minWidth={168}
@@ -682,7 +681,6 @@
           paidByMemberId = val;
         }}
         compact
-        searchable={fullGroupMembers.length > 6}
         placeholder="Paid by"
         ariaLabel="Paid by member"
         minWidth={168}
@@ -902,7 +900,6 @@
               value={paidCurrency}
               onSelect={handleCurrencySelect}
               compact
-              searchable={currencyOptions.length > 6}
               ariaLabel={`Expense currency (${paidCurrency})`}
               title={`${paidCurrency} — ${getCurrencyInfo(paidCurrency).name}`}
               minWidth={168}
@@ -1170,8 +1167,8 @@
     flex-shrink: 0;
   }
 
-  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)),
-  .qa-sheet-amount-box :global(.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)) {
+  .qa-amount-wrap :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)),
+  .qa-sheet-amount-box :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)) {
     background: var(--bg-hover);
     border-color: var(--border-hairline);
     color: var(--ink-primary);

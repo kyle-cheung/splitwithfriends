@@ -525,6 +525,7 @@
     if (hasSettledSplits) {
       return `Paid by ${label} — locked while expense has active settlements`;
     }
+    if (payer && members.length === 1) return `Paid by ${label}`;
     return `Paid by ${label} — click or press P to change`;
   }
 
@@ -1439,7 +1440,6 @@
                   compact
                   placeholder="?"
                   disabled={row.hasSettledSplits || loading}
-                  searchable={members.length > 6}
                   title={row.payerTooltip}
                   ariaLabel={row.payerTooltip}
                   minWidth={196}
@@ -1458,12 +1458,14 @@
                     }
                   }}
                 />
-                <kbd
-                  class="et-kbd {row.hasSettledSplits ? 'et-kbd-locked' : ''}"
-                  aria-hidden="true"
-                >
-                  P
-                </kbd>
+                {#if payerOptions.length > 1}
+                  <kbd
+                    class="et-kbd {row.hasSettledSplits ? 'et-kbd-locked' : ''}"
+                    aria-hidden="true"
+                  >
+                    P
+                  </kbd>
+                {/if}
               </span>
             </div>
 
@@ -2278,7 +2280,7 @@
     box-shadow: inset 0 0 0 1px var(--border-strong);
   }
 
-  .et-paid-wrap :global(button.ps-trigger.et-payer-select) {
+  .et-paid-wrap :global(.ps-trigger.et-payer-select) {
     height: 28px;
     width: 28px;
     padding: 1px;

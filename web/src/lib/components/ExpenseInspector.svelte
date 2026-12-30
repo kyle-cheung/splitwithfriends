@@ -792,7 +792,6 @@
                     options={currencyOptions}
                     value={editCurrency}
                     disabled={hasActiveSettlements}
-                    searchable={currencyOptions.length > 6}
                     ariaLabel="Expense currency"
                     minWidth={136}
                     onSelect={(val) => {
@@ -833,7 +832,6 @@
                 options={memberOptions}
                 value={editPaidByMemberId}
                 disabled={hasActiveSettlements}
-                searchable={members.length > 6}
                 ariaLabel="Paid by member"
                 minWidth={154}
                 onSelect={(val) => {

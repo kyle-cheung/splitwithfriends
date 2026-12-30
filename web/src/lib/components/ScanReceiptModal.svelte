@@ -1437,7 +1437,6 @@
               onSelect={(val) => {
                 destinationGroupId = val;
               }}
-              searchable={groups.length > 5}
               ariaLabel="Destination group"
               minWidth={220}
             />
@@ -1455,7 +1454,6 @@
               onSelect={(val) => {
                 currency = val;
               }}
-              searchable={currencyOptions.length > 6}
               ariaLabel="Receipt currency"
               minWidth={150}
             />
@@ -1542,7 +1540,6 @@
                 paidByMemberId = val;
               }}
               disabled={loadingMembers || memberOptions.length === 0}
-              searchable={memberOptions.length > 6}
               placeholder={loadingMembers ? 'Loading members…' : 'Paid by'}
               ariaLabel="Paid by member"
               minWidth={180}
