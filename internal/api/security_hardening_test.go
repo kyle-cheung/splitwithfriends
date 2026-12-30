@@ -573,7 +573,7 @@ func TestSecurityHardening_UnknownEmailLoginUsesConstantTimeDummyBcrypt(t *testi
 	t.Cleanup(func() { _ = st.Close() })
 
 	authSvc := auth.NewService(st)
-	if _, err := authSvc.CreateUser(context.Background(), "Alice", "alice@example.com", "password123", "", ""); err != nil {
+	if _, err := authSvc.CreateUser(context.Background(), "Alice", "alice@example.com", "password123", "", "", ""); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

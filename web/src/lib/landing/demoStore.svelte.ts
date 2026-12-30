@@ -120,7 +120,7 @@ export interface LandingDemoStore {
 export const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
 export const TOTAL_BASIS_POINTS = 10_000;
 
-export function currencyDecimals(currency: string): 0 | 2 {
+export function currencyDecimals(currency: string): number {
   return getCurrencyInfo(currency).decimals;
 }
 

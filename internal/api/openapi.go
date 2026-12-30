@@ -145,6 +145,13 @@ func buildOpenAPISpec() map[string]any {
 							"description": "Safe same-origin relative path to return to after Google sign-in (e.g. /join/<token> or /e/<token>)",
 							"schema":      map[string]any{"type": "string"},
 						},
+						{
+							"name":        "currency",
+							"in":          "query",
+							"required":    false,
+							"description": "ISO 4217 default currency for a newly created account (ignored for existing accounts or unsupported codes)",
+							"schema":      map[string]any{"type": "string"},
+						},
 					},
 					"responses": map[string]any{
 						"302": map[string]any{"description": "Redirect to Google authorization endpoint"},
@@ -1127,11 +1134,12 @@ func buildOpenAPISpec() map[string]any {
 					"type":     "object",
 					"required": []string{"name", "email", "password"},
 					"properties": map[string]any{
-						"name":           map[string]any{"type": "string"},
-						"email":          map[string]any{"type": "string", "format": "email"},
-						"password":       map[string]any{"type": "string", "minLength": 6},
-						"payment_method": map[string]any{"type": "string", "enum": []string{"", "etransfer", "venmo", "zelle", "cashapp", "cash"}},
-						"payment_handle": map[string]any{"type": "string"},
+						"name":             map[string]any{"type": "string"},
+						"email":            map[string]any{"type": "string", "format": "email"},
+						"password":         map[string]any{"type": "string", "minLength": 6},
+						"payment_method":   map[string]any{"type": "string", "enum": []string{"", "etransfer", "venmo", "zelle", "cashapp", "cash"}},
+						"payment_handle":   map[string]any{"type": "string"},
+						"default_currency": map[string]any{"type": "string", "description": "ISO 4217 code used to prefill new groups. If omitted, inferred from the Accept-Language region (e.g. fr-CA -> CAD), else USD."},
 					},
 				},
 				"LoginRequest": map[string]any{
@@ -1145,9 +1153,10 @@ func buildOpenAPISpec() map[string]any {
 				"UpdateProfileRequest": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"name":           map[string]any{"type": "string"},
-						"payment_method": map[string]any{"type": "string", "enum": []string{"", "etransfer", "venmo", "zelle", "cashapp", "cash"}},
-						"payment_handle": map[string]any{"type": "string"},
+						"name":             map[string]any{"type": "string"},
+						"payment_method":   map[string]any{"type": "string", "enum": []string{"", "etransfer", "venmo", "zelle", "cashapp", "cash"}},
+						"payment_handle":   map[string]any{"type": "string"},
+						"default_currency": map[string]any{"type": "string", "description": "Supported ISO 4217 code"},
 					},
 				},
 				"AuthSessionResponse": map[string]any{
@@ -1171,12 +1180,13 @@ func buildOpenAPISpec() map[string]any {
 				"User": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":             map[string]any{"type": "string"},
-						"name":           map[string]any{"type": "string"},
-						"email":          map[string]any{"type": "string"},
-						"payment_method": map[string]any{"type": "string"},
-						"payment_handle": map[string]any{"type": "string"},
-						"created_at":     map[string]any{"type": "string", "format": "date-time"},
+						"id":               map[string]any{"type": "string"},
+						"name":             map[string]any{"type": "string"},
+						"email":            map[string]any{"type": "string"},
+						"payment_method":   map[string]any{"type": "string"},
+						"payment_handle":   map[string]any{"type": "string"},
+						"default_currency": map[string]any{"type": "string", "description": "ISO 4217 code that prefills groups this user creates"},
+						"created_at":       map[string]any{"type": "string", "format": "date-time"},
 					},
 				},
 				"Group": map[string]any{

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
+	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
 const (
@@ -28,6 +29,7 @@ type oauthStatePayload struct {
 	Nonce        string `json:"n"`
 	CodeVerifier string `json:"v"`
 	Next         string `json:"next"`
+	Currency     string `json:"cur,omitempty"`
 	ExpiresAt    int64  `json:"exp"`
 }
 
@@ -45,7 +47,8 @@ func (h *AuthHandlers) AuthProviders(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GoogleStart handles GET /api/v1/auth/google/start?next=...
+// GoogleStart handles GET /api/v1/auth/google/start?next=...&currency=...
+// The optional currency becomes the default currency if this sign-in creates a new account.
 func (h *AuthHandlers) GoogleStart(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -55,6 +58,10 @@ func (h *AuthHandlers) GoogleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	safeNext := sanitizeNextPath(r.URL.Query().Get("next"))
+	var currency string
+	if info, ok := domain.LookupCurrency(r.URL.Query().Get("currency")); ok {
+		currency = info.Code
+	}
 
 	state, err := auth.GenerateRandomBase64URL(32)
 	if err != nil {
@@ -78,6 +85,7 @@ func (h *AuthHandlers) GoogleStart(w http.ResponseWriter, r *http.Request) {
 		Nonce:        nonce,
 		CodeVerifier: codeVerifier,
 		Next:         safeNext,
+		Currency:     currency,
 		ExpiresAt:    expiresAt.Unix(),
 	})
 	if err != nil {
@@ -176,6 +184,7 @@ func (h *AuthHandlers) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		claims.Subject,
 		claims.Email,
 		claims.Name,
+		signupCurrency(savedState.Currency, r),
 	)
 	if err != nil {
 		if errors.Is(err, auth.ErrOAuthAccountConflict) {

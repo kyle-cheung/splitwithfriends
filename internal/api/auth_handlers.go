@@ -75,6 +75,8 @@ type signupRequest struct {
 	Password      string `json:"password"`
 	PaymentMethod string `json:"payment_method"`
 	PaymentHandle string `json:"payment_handle"`
+	// DefaultCurrency is optional; when omitted it is inferred from Accept-Language.
+	DefaultCurrency string `json:"default_currency"`
 }
 
 type loginRequest struct {
@@ -83,9 +85,10 @@ type loginRequest struct {
 }
 
 type updateMeRequest struct {
-	Name          *string `json:"name"`
-	PaymentMethod *string `json:"payment_method"`
-	PaymentHandle *string `json:"payment_handle"`
+	Name            *string `json:"name"`
+	PaymentMethod   *string `json:"payment_method"`
+	PaymentHandle   *string `json:"payment_handle"`
+	DefaultCurrency *string `json:"default_currency"`
 }
 
 type createTokenRequest struct {
@@ -118,6 +121,7 @@ func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
 		req.Password,
 		req.PaymentMethod,
 		req.PaymentHandle,
+		signupCurrency(req.DefaultCurrency, r),
 	)
 	if err != nil {
 		writeAuthServiceError(w, err)
@@ -239,15 +243,19 @@ func (h *AuthHandlers) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	if req.PaymentHandle != nil {
 		paymentHandle = *req.PaymentHandle
 	}
+	defaultCurrency := p.User.DefaultCurrency
+	if req.DefaultCurrency != nil {
+		defaultCurrency = *req.DefaultCurrency
+	}
 
 	var (
 		updated *domain.User
 		err     error
 	)
 	if p.SessionTokenHash != "" {
-		updated, err = h.authSvc.UpdateUserProfileForSession(r.Context(), p.User.ID, p.SessionTokenHash, name, paymentMethod, paymentHandle)
+		updated, err = h.authSvc.UpdateUserProfileForSession(r.Context(), p.User.ID, p.SessionTokenHash, name, paymentMethod, paymentHandle, defaultCurrency)
 	} else {
-		updated, err = h.authSvc.UpdateUserProfile(r.Context(), p.User.ID, name, paymentMethod, paymentHandle)
+		updated, err = h.authSvc.UpdateUserProfile(r.Context(), p.User.ID, name, paymentMethod, paymentHandle, defaultCurrency)
 	}
 	if err != nil {
 		writeAuthServiceError(w, err)
@@ -377,6 +385,8 @@ func writeAuthServiceError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "password"})
 	case errors.Is(err, auth.ErrInvalidPaymentMethod):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "payment_method"})
+	case errors.Is(err, domain.ErrUnsupportedCurrency):
+		WriteError(w, http.StatusBadRequest, "UNSUPPORTED_CURRENCY", "Unsupported default_currency", map[string]any{"field": "default_currency"})
 	case errors.Is(err, auth.ErrInvalidScope):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{
 			"field":          "scopes",
@@ -389,4 +399,13 @@ func writeAuthServiceError(w http.ResponseWriter, err error) {
 	default:
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
 	}
+}
+
+// signupCurrency returns the currency a new account should start with: the one the
+// client asked for, otherwise a guess from the request's Accept-Language region.
+func signupCurrency(requested string, r *http.Request) string {
+	if strings.TrimSpace(requested) != "" {
+		return requested
+	}
+	return domain.InferCurrencyFromAcceptLanguage(r.Header.Get("Accept-Language"))
 }

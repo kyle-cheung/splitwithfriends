@@ -120,21 +120,21 @@ func TestUserLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	// Validation checks.
-	if _, err := svc.CreateUser(ctx, "", "a@b.com", "password", "", ""); !errors.Is(err, ErrInvalidName) {
+	if _, err := svc.CreateUser(ctx, "", "a@b.com", "password", "", "", ""); !errors.Is(err, ErrInvalidName) {
 		t.Fatalf("expected ErrInvalidName, got %v", err)
 	}
-	if _, err := svc.CreateUser(ctx, "Alice", "not-an-email", "password", "", ""); !errors.Is(err, ErrInvalidEmail) {
+	if _, err := svc.CreateUser(ctx, "Alice", "not-an-email", "password", "", "", ""); !errors.Is(err, ErrInvalidEmail) {
 		t.Fatalf("expected ErrInvalidEmail, got %v", err)
 	}
-	if _, err := svc.CreateUser(ctx, "Alice", "a@b.com", "123", "", ""); !errors.Is(err, ErrPasswordTooShort) {
+	if _, err := svc.CreateUser(ctx, "Alice", "a@b.com", "123", "", "", ""); !errors.Is(err, ErrPasswordTooShort) {
 		t.Fatalf("expected ErrPasswordTooShort, got %v", err)
 	}
-	if _, err := svc.CreateUser(ctx, "Alice", "a@b.com", "password", "crypto", "0x123"); !errors.Is(err, ErrInvalidPaymentMethod) {
+	if _, err := svc.CreateUser(ctx, "Alice", "a@b.com", "password", "crypto", "0x123", ""); !errors.Is(err, ErrInvalidPaymentMethod) {
 		t.Fatalf("expected ErrInvalidPaymentMethod, got %v", err)
 	}
 
 	// Valid creation with email normalization.
-	user, err := svc.CreateUser(ctx, "  Alice Smith  ", "  ALICE@Example.COM ", "hunter22", "Venmo", " @alice ")
+	user, err := svc.CreateUser(ctx, "  Alice Smith  ", "  ALICE@Example.COM ", "hunter22", "Venmo", " @alice ", "")
 	if err != nil {
 		t.Fatalf("CreateUser failed: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestUserLifecycle(t *testing.T) {
 	}
 
 	// Duplicate email rejected regardless of casing/whitespace.
-	if _, err := svc.CreateUser(ctx, "Other", "alice@example.com ", "anotherpass", "", ""); !errors.Is(err, ErrEmailTaken) {
+	if _, err := svc.CreateUser(ctx, "Other", "alice@example.com ", "anotherpass", "", "", ""); !errors.Is(err, ErrEmailTaken) {
 		t.Fatalf("expected ErrEmailTaken, got %v", err)
 	}
 
@@ -184,20 +184,20 @@ func TestUserLifecycle(t *testing.T) {
 	}
 
 	// UpdateUserProfile.
-	updated, err := svc.UpdateUserProfile(ctx, user.ID, "Alice Updated", domain.PaymentMethodETransfer, "alice@bank.ca")
+	updated, err := svc.UpdateUserProfile(ctx, user.ID, "Alice Updated", domain.PaymentMethodETransfer, "alice@bank.ca", "USD")
 	if err != nil {
 		t.Fatalf("UpdateUserProfile failed: %v", err)
 	}
 	if updated.Name != "Alice Updated" || updated.PaymentMethod != domain.PaymentMethodETransfer || updated.PaymentHandle != "alice@bank.ca" {
 		t.Fatalf("unexpected updated user: %+v", updated)
 	}
-	if _, err := svc.UpdateUserProfile(ctx, user.ID, "", "", ""); !errors.Is(err, ErrInvalidName) {
+	if _, err := svc.UpdateUserProfile(ctx, user.ID, "", "", "", "USD"); !errors.Is(err, ErrInvalidName) {
 		t.Fatalf("expected ErrInvalidName, got %v", err)
 	}
-	if _, err := svc.UpdateUserProfile(ctx, user.ID, "Alice", "bitcoin", ""); !errors.Is(err, ErrInvalidPaymentMethod) {
+	if _, err := svc.UpdateUserProfile(ctx, user.ID, "Alice", "bitcoin", "", "USD"); !errors.Is(err, ErrInvalidPaymentMethod) {
 		t.Fatalf("expected ErrInvalidPaymentMethod, got %v", err)
 	}
-	if _, err := svc.UpdateUserProfile(ctx, "usr_missing", "Alice", "", ""); !errors.Is(err, ErrUserNotFound) {
+	if _, err := svc.UpdateUserProfile(ctx, "usr_missing", "Alice", "", "", "USD"); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("expected ErrUserNotFound, got %v", err)
 	}
 }
@@ -206,7 +206,7 @@ func TestSessionLifecycle(t *testing.T) {
 	svc, st := newTestService(t)
 	ctx := context.Background()
 
-	user, err := svc.CreateUser(ctx, "Bob", "bob@example.com", "password123", "", "")
+	user, err := svc.CreateUser(ctx, "Bob", "bob@example.com", "password123", "", "", "")
 	if err != nil {
 		t.Fatalf("CreateUser failed: %v", err)
 	}
@@ -265,11 +265,11 @@ func TestAPITokenLifecycle(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	alice, err := svc.CreateUser(ctx, "Alice", "alice@example.com", "password123", "", "")
+	alice, err := svc.CreateUser(ctx, "Alice", "alice@example.com", "password123", "", "", "")
 	if err != nil {
 		t.Fatalf("create alice: %v", err)
 	}
-	bob, err := svc.CreateUser(ctx, "Bob", "bob@example.com", "password123", "", "")
+	bob, err := svc.CreateUser(ctx, "Bob", "bob@example.com", "password123", "", "", "")
 	if err != nil {
 		t.Fatalf("create bob: %v", err)
 	}

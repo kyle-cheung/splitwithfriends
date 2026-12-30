@@ -1030,6 +1030,10 @@ func (h *ExpenseHandlers) BulkUpdateExpenses(w http.ResponseWriter, r *http.Requ
 			WriteError(w, http.StatusConflict, "CANNOT_BULK_CONVERT_ITEMIZED", "Cannot bulk change split_type on itemized expenses", nil)
 			return
 		}
+		if errors.Is(err, store.ErrCurrencyPrecisionMismatch) {
+			WriteError(w, http.StatusConflict, "CURRENCY_PRECISION_MISMATCH", "Bulk currency changes must keep the same number of decimal places (e.g. JPY to KRW, USD to EUR); edit amounts individually instead", nil)
+			return
+		}
 		if errors.Is(err, store.ErrExpenseHasSettlements) || errors.Is(err, store.ErrExpenseSplitSettled) {
 			WriteError(w, http.StatusConflict, "EXPENSE_HAS_SETTLEMENTS", "Void settlements linked to targeted expenses before bulk updating settled fields", nil)
 			return

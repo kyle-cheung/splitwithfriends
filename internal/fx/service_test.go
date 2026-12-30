@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
@@ -118,7 +117,8 @@ func TestFawazAndFrankfurterProvidersAndFallback(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. Primary hit covers all 14 non-USD supported currencies (including VND and TWD) and filters unsupported BTC.
+	// 1. Primary hit keeps every supported quote in the fixture (all 14 non-USD launch currencies,
+	// including VND and TWD) and filters unsupported BTC.
 	res, err := chain.FetchRates(ctx, "2026-03-15", "USD")
 	if err != nil {
 		t.Fatalf("FetchRates(2026-03-15) failed: %v", err)
@@ -126,8 +126,8 @@ func TestFawazAndFrankfurterProvidersAndFallback(t *testing.T) {
 	if res.Source != "fawazahmed0" || res.EffectiveDate != "2026-03-15" {
 		t.Fatalf("unexpected result metadata: %+v", res)
 	}
-	if len(res.Rates) != len(domain.SupportedCurrencies())-1 {
-		t.Fatalf("expected %d supported quote currencies, got %d: %+v", len(domain.SupportedCurrencies())-1, len(res.Rates), res.Rates)
+	if len(res.Rates) != 14 {
+		t.Fatalf("expected 14 supported quote currencies, got %d: %+v", len(res.Rates), res.Rates)
 	}
 	if _, hasBTC := res.Rates["BTC"]; hasBTC {
 		t.Fatalf("expected unsupported currency BTC to be filtered out")

@@ -9,6 +9,7 @@
     getCurrencyInfo,
     minorToInputString,
     parseToMinor,
+    amountPlaceholder,
   } from '../currency';
   import { compressReceiptImage } from '../imageCompress';
   import { resolveGroupEmoji } from '../groupEmoji';
@@ -610,7 +611,6 @@
   );
 
   let currencySymbol = $derived(getCurrencyInfo(formCurrency).symbol.trim());
-  let currencyDecimals = $derived(getCurrencyInfo(formCurrency).decimals);
 
   // Live exact-integer totals
   let parsedItems = $derived.by(() => {
@@ -1603,7 +1603,7 @@
                   inputmode="decimal"
                   class="srm-money-input mono-num"
                   bind:value={row.amount}
-                  placeholder={currencyDecimals === 0 ? '0' : '0.00'}
+                  placeholder={amountPlaceholder(formCurrency)}
                   aria-label="Item {idx + 1} total price"
                 />
               </div>
@@ -1637,7 +1637,7 @@
               inputmode="decimal"
               class="srm-money-input mono-num"
               bind:value={taxInput}
-              placeholder={currencyDecimals === 0 ? '0' : '0.00'}
+              placeholder={amountPlaceholder(formCurrency)}
             />
           </div>
         </label>
@@ -1651,7 +1651,7 @@
               inputmode="decimal"
               class="srm-money-input mono-num"
               bind:value={tipInput}
-              placeholder={currencyDecimals === 0 ? '0' : '0.00'}
+              placeholder={amountPlaceholder(formCurrency)}
             />
           </div>
         </label>
@@ -1665,7 +1665,7 @@
               inputmode="decimal"
               class="srm-money-input mono-num"
               bind:value={feeInput}
-              placeholder={currencyDecimals === 0 ? '0' : '0.00'}
+              placeholder={amountPlaceholder(formCurrency)}
             />
           </div>
         </label>
@@ -1679,7 +1679,7 @@
               inputmode="decimal"
               class="srm-money-input mono-num"
               bind:value={discountInput}
-              placeholder={currencyDecimals === 0 ? '0' : '0.00'}
+              placeholder={amountPlaceholder(formCurrency)}
             />
           </div>
         </label>

@@ -157,8 +157,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migrationCount != 6 {
-		t.Errorf("expected 6 recorded migrations, got %d", migrationCount)
+	if migrationCount != 7 {
+		t.Errorf("expected 7 recorded migrations, got %d", migrationCount)
 	}
 }
 
@@ -586,8 +586,8 @@ func TestMigration003To004OnPopulatedDB(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migCount); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCount != 6 {
-		t.Fatalf("expected 6 migrations after upgrade, got %d", migCount)
+	if migCount != 7 {
+		t.Fatalf("expected 7 migrations after upgrade, got %d", migCount)
 	}
 
 	// Pre-existing expense initially has 0 audit events, and new mutations record a valid hash chain.

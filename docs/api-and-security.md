@@ -54,7 +54,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
    - `sanitizePaymentHandle` strips leading `@`/`$` and rejects URL schemes, whitespace, slashes, query/fragment/control chars (and restricts Cash App `$Cashtag` to `[A-Za-z0-9_-]+`).
    - Venmo (`venmo://paycharge?...`) and Cash App (`https://cash.app/$tag/...`) deep links **only include the numeric amount when `currency === "USD"`**; non-USD settlements omit the amount and show a conversion reminder.
 8. **Outbound Historical FX Fetch Hardening (`internal/fx/`):**
-   - **Zero SSRF:** Currency codes are strictly allowlisted against `domain.LookupCurrency` (15 ISO codes) and dates are validated against strict `YYYY-MM-DD` (`>= 1999-01-01`, future dates clamped to UTC today) before building hardcoded HTTPS provider URLs.
+   - **Zero SSRF:** Currency codes are strictly allowlisted against `domain.LookupCurrency` (153 active ISO 4217 codes) and dates are validated against strict `YYYY-MM-DD` (`>= 1999-01-01`, future dates clamped to UTC today) before building hardcoded HTTPS provider URLs.
    - **Bounded resources & no SQLite lock contention:** Outbound requests enforce `1.5s` per-attempt / `4s` per-fetch / `4.5s` overall batch timeouts, max 2 same-host redirects with HTTPS→HTTP downgrade rejection, `1 MiB` response body cap (`io.LimitReader`), bounded exponent parsing in `big.Rat`, singleflight deduplication + bounded failure cooldown, and execute strictly outside SQLite transactions. `FX_DISABLED=true` (and `APP_ENV=test`) disables outbound HTTP completely.
 
 ## `/api/v1` Endpoint Map
@@ -63,13 +63,13 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
 | `GET /api/v1/auth/providers` | Public | Returns `{google: bool, password: bool}` based on server config (`Cache-Control: no-store`) |
-| `GET /api/v1/auth/google/start` | Public (rate-limited) | Starts Google OAuth 2.0 + OIDC (PKCE `S256`) flow; preserves validated relative `?next=...` in signed `swf_oauth_state` cookie (`302` or `503 OAUTH_NOT_CONFIGURED`) |
+| `GET /api/v1/auth/google/start` | Public (rate-limited) | Starts Google OAuth 2.0 + OIDC (PKCE `S256`) flow; preserves validated relative `?next=...` and optional supported `?currency=...` (default currency for a newly created account) in signed `swf_oauth_state` cookie (`302` or `503 OAUTH_NOT_CONFIGURED`) |
 | `GET /api/v1/auth/google/callback` | Public (rate-limited) | Verifies state cookie + RS256 ID token (`iss`/`aud`/`nonce`/`email_verified`), links/creates user (resetting password/sessions/tokens/payout on first link to a password account), sets `swf_session` cookie, redirects to `next` (with `?welcome=1` for new accounts, `?linked=1` for first-time links, or `?auth_error=...` on cancel/conflict/failure) |
-| `POST /api/v1/auth/signup` (alias `/register`) | Public (rate-limited) | Creates user, sets `swf_session` cookie, returns `{user, csrf_token}` (`201`; `403 PASSWORD_AUTH_DISABLED` if disabled) |
+| `POST /api/v1/auth/signup` (alias `/register`) | Public (rate-limited) | Creates user (optional `default_currency`, else inferred from `Accept-Language` region, else `USD`; `400 UNSUPPORTED_CURRENCY` if invalid), sets `swf_session` cookie, returns `{user, csrf_token}` (`201`; `403 PASSWORD_AUTH_DISABLED` if disabled) |
 | `POST /api/v1/auth/login` | Public (rate-limited) | Constant-time bcrypt login, sets cookie, returns `{user, csrf_token}` (`200`; `403 PASSWORD_AUTH_DISABLED` if disabled) |
 | `POST /api/v1/auth/logout` | Any auth | Deletes session row and clears cookie |
 | `GET /api/v1/auth/me` | Any auth | Returns `{user, csrf_token?}` |
-| `PATCH /api/v1/auth/me` | **Session only** | Updates `name`, `payment_method`, `payment_handle` |
+| `PATCH /api/v1/auth/me` | **Session only** | Updates `name`, `payment_method`, `payment_handle`, `default_currency` (`400 UNSUPPORTED_CURRENCY` if invalid) |
 | `GET /api/v1/tokens` | **Session only** | Lists user's tokens (metadata + `token_prefix` only) |
 | `POST /api/v1/tokens` | **Session only** | Creates scoped `swf_...` token; returns one-time `plaintext` (`201`) |
 | `DELETE /api/v1/tokens/{id}` | **Session only** | Revokes token (`revoked_at`) |
@@ -101,7 +101,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | :--- | :--- | :--- |
 | `GET /api/v1/groups/{id}/expenses` | `read:groups` | Filters: `member_id`, `paid_by_member_id`/`paid_by`, `currency`, `status`/`settled` (`all`/`settled`/`unsettled`), `from`/`to`, `q`, `limit`, `offset` |
 | `POST /api/v1/groups/{id}/expenses` | `write:expenses` + Idem | Creates expense + computed splits (also supports `split_type: 'itemized'` with `items`, extra charges, `receipt_id`) (`201`) |
-| `PATCH /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk update of currency, payer, or equal split reset (blocks converting itemized expenses) |
+| `PATCH /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk update of currency, payer, or equal split reset (blocks converting itemized expenses; `409 CURRENCY_PRECISION_MISMATCH` for currency changes across decimal places) |
 | `DELETE /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk soft-delete (rejects if any has active settlements) |
 | `GET /api/v1/groups/{id}/expenses/{expenseId}/history` | `read:groups` | Single-tx read-only snapshot (`GetExpenseHistoryPage`) ordered `seq DESC` (full group members only); supports `before_seq` cursor pagination (`has_more`, `next_before_seq`) alongside `limit` (1–200, default 50) & `offset` (default 0); includes soft-deleted expenses; resolves actor with group-alias precedence (`gm.display_name` → `actor_name_snapshot` → `u.name` → `'Unknown'`) + `auth_method` (`session`/`bearer`). Bearer tokens with `read:groups` but without `read:balances` have `note`, `payment_method`, and `settlement_total_minor` redacted from `split_settled`/`settlement_voided` payloads. |
 | `GET /api/v1/expenses/{id}` | `read:groups` | Single active expense with splits (never exposes `share_token`) |
