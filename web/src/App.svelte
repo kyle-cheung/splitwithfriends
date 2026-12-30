@@ -115,6 +115,7 @@
   let scanReceiptInitialCurrency = $state<string | undefined>(undefined);
   let scanReceiptInitialPaidByMemberId = $state<string | undefined>(undefined);
   let scanReceiptFromQuickAdd = $state(false);
+  let scanReceiptRef = $state<ScanReceiptModal | null>(null);
   let inviteOpen = $state(false);
   let settingsOpen = $state(false);
   let settingsInitialTab = $state<'profile' | 'tokens'>('profile');
@@ -637,6 +638,8 @@
     scanReceiptInitialPaidByMemberId = opts.paidByMemberId?.trim() || undefined;
     scanReceiptFromQuickAdd = Boolean(opts.fromQuickAdd);
     scanReceiptOpen = true;
+    // Must stay synchronous: the camera only opens inside the user's tap.
+    if (opts.camera) scanReceiptRef?.launchCamera();
   }
 
   async function handleReceiptExpenseCreated(
@@ -1839,6 +1842,7 @@
   />
 
   <ScanReceiptModal
+    bind:this={scanReceiptRef}
     open={scanReceiptOpen}
     initialTab={scanReceiptInitialTab}
     initialTitle={scanReceiptInitialTitle}
