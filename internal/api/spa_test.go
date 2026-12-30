@@ -97,6 +97,54 @@ func TestNewSPAHandler(t *testing.T) {
 	})
 }
 
+func TestNewSPAHandler_SecretShareRoutesAreNoindex(t *testing.T) {
+	distFS := fstest.MapFS{
+		"index.html":           {Data: []byte("<!doctype html><html><body>Receipt Club</body></html>")},
+		"assets/app-abc123.js": {Data: []byte("console.log('app');")},
+		"robots.txt":           {Data: []byte("User-agent: *\n")},
+	}
+	h := NewSPAHandler(distFS)
+
+	tests := []struct {
+		name        string
+		path        string
+		wantNoindex bool
+	}{
+		{name: "group invite token", path: "/join/inv_tok_abc", wantNoindex: true},
+		{name: "group invite token trailing slash", path: "/join/inv_tok_abc/", wantNoindex: true},
+		{name: "expense share token", path: "/e/shr_tok_abc", wantNoindex: true},
+		{name: "expense claim token", path: "/claim/shr_tok_abc", wantNoindex: true},
+		{name: "unclean token path", path: "/foo/../e/shr_tok_abc", wantNoindex: true},
+		{name: "landing page", path: "/", wantNoindex: false},
+		{name: "index.html", path: "/index.html", wantNoindex: false},
+		{name: "login", path: "/login", wantNoindex: false},
+		{name: "group route", path: "/groups/grp_123", wantNoindex: false},
+		{name: "legal page", path: "/terms", wantNoindex: false},
+		{name: "lookalike prefix", path: "/equipment", wantNoindex: false},
+		{name: "asset", path: "/assets/app-abc123.js", wantNoindex: false},
+		{name: "robots.txt", path: "/robots.txt", wantNoindex: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s: expected 200, got %d", tc.path, rec.Code)
+			}
+			got := rec.Header().Get("X-Robots-Tag")
+			if tc.wantNoindex && got != "noindex, nofollow" {
+				t.Errorf("GET %s: X-Robots-Tag = %q, want %q", tc.path, got, "noindex, nofollow")
+			}
+			if !tc.wantNoindex && got != "" {
+				t.Errorf("GET %s: X-Robots-Tag = %q, want unset", tc.path, got)
+			}
+		})
+	}
+}
+
 func TestRouter_PublicLegalRoutesAccessibleWithoutAuth(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
