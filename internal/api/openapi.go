@@ -253,6 +253,10 @@ func buildOpenAPISpec() map[string]any {
 					"operationId": "createGroup",
 					"security":    scopedSecurity(auth.ScopeManageGroups),
 					"parameters":  []map[string]any{idempotencyParamRef},
+					"requestBody": map[string]any{
+						"required": true,
+						"content":  jsonContent("CreateGroupRequest"),
+					},
 					"responses": map[string]any{
 						"201": map[string]any{"description": "Group created", "content": jsonContent("Group")},
 						"400": errorResponse("Validation error"),
@@ -278,8 +282,13 @@ func buildOpenAPISpec() map[string]any {
 					"operationId": "updateGroup",
 					"security":    scopedSecurity(auth.ScopeManageGroups),
 					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"requestBody": map[string]any{
+						"required": true,
+						"content":  jsonContent("UpdateGroupRequest"),
+					},
 					"responses": map[string]any{
 						"200": map[string]any{"description": "Group updated", "content": jsonContent("Group")},
+						"400": errorResponse("Validation error"),
 					},
 				},
 				"delete": map[string]any{
@@ -418,7 +427,7 @@ func buildOpenAPISpec() map[string]any {
 					"security":    []map[string]any{},
 					"parameters":  []map[string]any{{"name": "token", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
 					"responses": map[string]any{
-						"200": map[string]any{"description": "Invite preview"},
+						"200": map[string]any{"description": "Invite preview", "content": jsonContent("InvitePreview")},
 						"404": errorResponse("Invite token invalid"),
 					},
 				},
@@ -1115,6 +1124,7 @@ func buildOpenAPISpec() map[string]any {
 					"properties": map[string]any{
 						"id":                      map[string]any{"type": "string"},
 						"name":                    map[string]any{"type": "string"},
+						"emoji":                   map[string]any{"type": "string", "description": "Optional group emoji (empty string means auto-inferred on client)"},
 						"default_currency":        map[string]any{"type": "string"},
 						"available_currencies":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"default_split_type":      map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}},
@@ -1123,6 +1133,48 @@ func buildOpenAPISpec() map[string]any {
 						"created_at":              map[string]any{"type": "string", "format": "date-time"},
 						"members":                 map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/GroupMember"}},
 						"total_spend_by_currency": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer", "format": "int64"}},
+					},
+				},
+				"CreateGroupRequest": map[string]any{
+					"type":     "object",
+					"required": []string{"name"},
+					"properties": map[string]any{
+						"name":                 map[string]any{"type": "string"},
+						"emoji":                map[string]any{"type": "string", "description": "Optional group emoji (max 8 runes / 32 bytes, no control characters; empty means auto-inferred)"},
+						"default_currency":     map[string]any{"type": "string", "default": "USD"},
+						"available_currencies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"default_split_type":   map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}, "default": "equal"},
+						"simplify_debts":       map[string]any{"type": "boolean", "default": true},
+						"initial_members":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"initial_member_names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					},
+				},
+				"UpdateGroupRequest": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":                 map[string]any{"type": "string"},
+						"emoji":                map[string]any{"type": "string", "description": "Optional group emoji (set to empty string to reset to client auto-inference)"},
+						"default_currency":     map[string]any{"type": "string"},
+						"available_currencies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"default_split_type":   map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}},
+						"simplify_debts":       map[string]any{"type": "boolean"},
+					},
+				},
+				"InvitePreview": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"group_id":                        map[string]any{"type": "string"},
+						"group_name":                      map[string]any{"type": "string"},
+						"emoji":                           map[string]any{"type": "string", "description": "Optional persisted group emoji (empty string means auto-inferred on client)"},
+						"default_currency":                map[string]any{"type": "string"},
+						"available_currencies":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"member_count":                    map[string]any{"type": "integer", "minimum": 0},
+						"unclaimed_members":               map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/GroupMember"}},
+						"backfill_eligible_expense_count": map[string]any{"type": "integer", "minimum": 0},
+						"backfill_eligible_count":         map[string]any{"type": "integer", "minimum": 0},
+						"already_member":                  map[string]any{"type": "boolean"},
+						"current_member_id":               map[string]any{"type": "string"},
+						"existing_guest_member_id":        map[string]any{"type": []string{"string", "null"}},
 					},
 				},
 				"GroupMember": map[string]any{

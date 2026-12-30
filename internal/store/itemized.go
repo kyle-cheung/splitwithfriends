@@ -69,6 +69,7 @@ type CreateItemizedExpenseInput struct {
 type CreateReceiptFirstExpenseInput struct {
 	GroupID            string
 	GroupName          string
+	GroupEmoji         string
 	UserID             string
 	UserName           string
 	InitialMemberNames []string
@@ -194,6 +195,10 @@ func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptF
 		if groupName == "" {
 			return nil, ErrInvalidName
 		}
+		groupEmoji, err := domain.ValidateGroupEmoji(in.GroupEmoji)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidEmoji, err)
+		}
 		userName := strings.TrimSpace(in.UserName)
 		if userName == "" {
 			if err := tx.QueryRowContext(ctx, `SELECT name FROM users WHERE id = ?`, userID).Scan(&userName); err != nil {
@@ -225,6 +230,7 @@ func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptF
 		group = &domain.Group{
 			ID:                  NewID("grp"),
 			Name:                groupName,
+			Emoji:               groupEmoji,
 			DefaultCurrency:     defCur,
 			AvailableCurrencies: availCurs,
 			DefaultSplitType:    domain.SplitTypeEqual,
@@ -236,11 +242,12 @@ func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptF
 		if _, err := tx.ExecContext(
 			ctx,
 			`INSERT INTO groups (
-				id, name, default_currency, available_currencies,
+				id, name, emoji, default_currency, available_currencies,
 				default_split_type, simplify_debts, invite_token, created_by, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			group.ID,
 			group.Name,
+			group.Emoji,
 			group.DefaultCurrency,
 			string(availJSON),
 			string(group.DefaultSplitType),

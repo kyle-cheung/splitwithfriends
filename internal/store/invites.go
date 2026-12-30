@@ -311,7 +311,7 @@ func (s *Store) JoinGroupAsNewMember(
 func getGroupByTokenTx(ctx context.Context, tx *sql.Tx, token string) (*domain.Group, error) {
 	row := tx.QueryRowContext(
 		ctx,
-		`SELECT id, name, default_currency, available_currencies, default_split_type,
+		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
 		        simplify_debts, invite_token, created_by, created_at
 		 FROM groups
 		 WHERE invite_token = ?`,

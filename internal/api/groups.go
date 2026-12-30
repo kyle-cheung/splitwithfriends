@@ -63,6 +63,7 @@ type groupMemberDTO struct {
 type groupDTO struct {
 	ID                   string           `json:"id"`
 	Name                 string           `json:"name"`
+	Emoji                string           `json:"emoji"`
 	DefaultCurrency      string           `json:"default_currency"`
 	AvailableCurrencies  []string         `json:"available_currencies"`
 	DefaultSplitType     domain.SplitType `json:"default_split_type"`
@@ -75,6 +76,7 @@ type groupDTO struct {
 
 type createGroupRequest struct {
 	Name                string           `json:"name"`
+	Emoji               string           `json:"emoji"`
 	DefaultCurrency     string           `json:"default_currency"`
 	AvailableCurrencies []string         `json:"available_currencies"`
 	DefaultSplitType    domain.SplitType `json:"default_split_type"`
@@ -85,6 +87,7 @@ type createGroupRequest struct {
 
 type updateGroupRequest struct {
 	Name                *string           `json:"name"`
+	Emoji               *string           `json:"emoji"`
 	DefaultCurrency     *string           `json:"default_currency"`
 	AvailableCurrencies *[]string         `json:"available_currencies"`
 	DefaultSplitType    *domain.SplitType `json:"default_split_type"`
@@ -145,6 +148,7 @@ func toGroupDTO(g domain.Group, members []domain.GroupMember, totalSpend map[str
 	return groupDTO{
 		ID:                   g.ID,
 		Name:                 g.Name,
+		Emoji:                g.Emoji,
 		DefaultCurrency:      g.DefaultCurrency,
 		AvailableCurrencies:  avail,
 		DefaultSplitType:     g.DefaultSplitType,
@@ -248,14 +252,17 @@ func (h *GroupHandlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 
 	group, members, err := h.store.CreateGroup(
 		r.Context(),
-		p.User.ID,
-		p.User.Name,
-		req.Name,
-		defaultCurrency,
-		req.AvailableCurrencies,
-		defaultSplit,
-		simplifyDebts,
-		initialMembers,
+		store.CreateGroupInput{
+			UserID:              p.User.ID,
+			UserName:            p.User.Name,
+			Name:                req.Name,
+			Emoji:               req.Emoji,
+			DefaultCurrency:     defaultCurrency,
+			AvailableCurrencies: req.AvailableCurrencies,
+			DefaultSplitType:    defaultSplit,
+			SimplifyDebts:       simplifyDebts,
+			InitialMemberNames:  initialMembers,
+		},
 	)
 	if err != nil {
 		writeGroupStoreError(w, err)
@@ -301,6 +308,7 @@ func (h *GroupHandlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 
 	patch := store.GroupPatch{
 		Name:                req.Name,
+		Emoji:               req.Emoji,
 		DefaultCurrency:     req.DefaultCurrency,
 		AvailableCurrencies: req.AvailableCurrencies,
 		DefaultSplitType:    req.DefaultSplitType,
@@ -496,6 +504,8 @@ func writeGroupStoreError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusNotFound, "INVITE_NOT_FOUND", "Invite link is invalid or has been rotated", nil)
 	case errors.Is(err, store.ErrInvalidName):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "name"})
+	case errors.Is(err, store.ErrInvalidEmoji):
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "emoji"})
 	case errors.Is(err, store.ErrInvalidCurrency):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "currency"})
 	case errors.Is(err, store.ErrInvalidSplitType):

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import BrandMark from './BrandMark.svelte';
   import ExpenseItems from './ExpenseItems.svelte';
   import Icon from './Icon.svelte';
   import { APIError, api } from '../api/client';
@@ -550,8 +551,7 @@
     <!-- Minimal Top Bar only for loading / 404 / error states -->
     <header class="se-topbar">
       <button type="button" class="se-brand" onclick={onGoHome}>
-        <span class="se-logo" aria-hidden="true">R</span>
-        <span class="se-brand-name">Receipt Club</span>
+        <BrandMark size="sm" />
       </button>
     </header>
   {/if}
@@ -1041,23 +1041,7 @@
   .se-brand {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    font-weight: 600;
-    font-size: 13.5px;
     color: var(--ink-primary);
-  }
-
-  .se-logo {
-    width: 20px;
-    height: 20px;
-    border-radius: 5px;
-    background: var(--ink-primary);
-    color: var(--ink-inverse);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 11px;
-    font-weight: 700;
   }
 
   /* ---------- Main Stage ---------- */

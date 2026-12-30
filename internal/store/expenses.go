@@ -143,13 +143,14 @@ func loadGroupSummaryWithExec(ctx context.Context, exec queryExecutor, groupID s
 	)
 	err := exec.QueryRowContext(
 		ctx,
-		`SELECT id, name, default_currency, available_currencies, default_split_type, simplify_debts, invite_token, created_by, created_at
+		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type, simplify_debts, invite_token, created_by, created_at
 		 FROM groups
 		 WHERE id = ?`,
 		groupID,
 	).Scan(
 		&g.ID,
 		&g.Name,
+		&g.Emoji,
 		&g.DefaultCurrency,
 		&currenciesRaw,
 		&defaultSplitType,
@@ -189,7 +190,7 @@ func (s *Store) LoadUserGroupsTx(ctx context.Context, tx *sql.Tx, userID string)
 func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID string) ([]domain.Group, error) {
 	rows, err := exec.QueryContext(
 		ctx,
-		`SELECT g.id, g.name, g.default_currency, g.available_currencies, g.default_split_type,
+		`SELECT g.id, g.name, g.emoji, g.default_currency, g.available_currencies, g.default_split_type,
 		        g.simplify_debts, g.invite_token, g.created_by, g.created_at
 		 FROM groups g
 		 JOIN group_members gm ON gm.group_id = g.id
@@ -214,6 +215,7 @@ func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID stri
 		if err := rows.Scan(
 			&g.ID,
 			&g.Name,
+			&g.Emoji,
 			&g.DefaultCurrency,
 			&currenciesRaw,
 			&defaultSplitType,

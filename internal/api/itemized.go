@@ -733,6 +733,8 @@ func writeItemizedStoreError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 	case errors.Is(err, store.ErrInvalidName):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "group_name"})
+	case errors.Is(err, store.ErrInvalidEmoji):
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "emoji"})
 	case errors.Is(err, store.ErrInvalidCurrency):
 		WriteError(w, http.StatusBadRequest, "UNSUPPORTED_CURRENCY", err.Error(), map[string]any{"field": "currency"})
 	case errors.Is(err, store.ErrForbidden):

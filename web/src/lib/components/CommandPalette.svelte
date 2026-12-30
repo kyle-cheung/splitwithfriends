@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import { formatMinor, minorToInputString } from '../currency';
+  import { resolveGroupEmoji } from '../groupEmoji';
   import type { Expense, Group, GroupMember } from '../types';
 
   interface CommandItem {
@@ -13,6 +14,7 @@
     shortcut?: string;
     meta?: string;
     icon: IconName;
+    emoji?: string;
     active?: boolean;
     onSelect: () => void;
   }
@@ -124,6 +126,7 @@
       keywords: `switch group ${g.name} ${g.default_currency}`,
       meta: g.default_currency,
       icon: 'users',
+      emoji: resolveGroupEmoji(g),
       active: g.id === activeGroupId,
       onSelect: () => onSelectGroup(g.id),
     })),
@@ -476,9 +479,13 @@
                 onclick={() => runItem(row.item)}
               >
                 <span class="cp-row-left">
-                  <span class="cp-row-icon">
-                    <Icon name={row.item.icon} size={14} />
-                  </span>
+                  {#if row.item.emoji}
+                    <span class="cp-emoji" aria-hidden="true">{row.item.emoji}</span>
+                  {:else}
+                    <span class="cp-row-icon">
+                      <Icon name={row.item.icon} size={14} />
+                    </span>
+                  {/if}
                   <span class="cp-row-copy">
                     <span class="cp-row-label">{row.item.label}</span>
                     {#if row.item.sublabel}
@@ -635,8 +642,21 @@
   }
 
   :global(.cp-row-icon) {
+    width: 16px;
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
     color: var(--ink-secondary);
+    flex-shrink: 0;
+  }
+
+  :global(.cp-emoji) {
+    width: 16px;
+    font-size: 14px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
   }
 

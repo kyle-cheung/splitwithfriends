@@ -1,9 +1,11 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import EmojiPickerPopover from './EmojiPickerPopover.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { CURRENCY_LIST, getCurrencyInfo } from '../currency';
+  import { inferGroupEmoji } from '../groupEmoji';
   import { appState, extractErrorMessage } from '../stores/app.svelte';
   import type { DefaultSplitType, Group } from '../types';
 
@@ -25,6 +27,9 @@
 
   let name = $state('');
   let nameInputEl = $state<HTMLInputElement | null>(null);
+  let customEmoji = $state('');
+  let emojiPickerOpen = $state(false);
+  let emojiTriggerEl = $state<HTMLButtonElement | null>(null);
   let defaultCurrency = $state('USD');
   let availableCurrencies = $state<string[]>(['USD']);
   let extraCurrencyCodes = $state<string[]>([]);
@@ -63,6 +68,9 @@
     });
   });
 
+  let autoEmoji = $derived(inferGroupEmoji(name.trim() || 'New group'));
+  let displayedEmoji = $derived(customEmoji || autoEmoji);
+
   let remainingCurrencyOptions = $derived<PopoverSelectOption[]>(
     allCurrencyOptions.filter((opt) => !availableCurrencies.includes(opt.value)),
   );
@@ -84,6 +92,8 @@
 
   function resetForm(): void {
     name = '';
+    customEmoji = '';
+    emojiPickerOpen = false;
     defaultCurrency = 'USD';
     availableCurrencies = ['USD'];
     extraCurrencyCodes = [];
@@ -103,6 +113,8 @@
       if (prefill) {
         name = prefill;
       }
+    } else if (!open && wasOpen) {
+      emojiPickerOpen = false;
     }
     wasOpen = open;
   });
@@ -265,6 +277,7 @@
     try {
       const created = await appState.createGroup({
         name: trimmedName,
+        ...(customEmoji ? { emoji: customEmoji } : {}),
         default_currency: defaultCurrency,
         available_currencies: currencies,
         default_split_type: defaultSplitType,
@@ -300,22 +313,37 @@
     <div class="cg-pair">
       <div class="field">
         <label class="field-label" for="cg-name">Group name</label>
-        <input
-          bind:this={nameInputEl}
-          id="cg-name"
-          data-autofocus
-          class="input cg-input"
-          type="text"
-          bind:value={name}
-          placeholder="e.g. Vietnam Trip"
-          maxlength={80}
-          autocomplete="off"
-          required
-          disabled={submitting}
-          oninput={() => {
-            if (errorMessage) errorMessage = '';
-          }}
-        />
+        <div class="cg-name-row">
+          <button
+            bind:this={emojiTriggerEl}
+            type="button"
+            class="cg-emoji-btn {emojiPickerOpen ? 'open' : ''}"
+            title={customEmoji ? 'Change group emoji' : 'Auto emoji — click to customize'}
+            aria-label="Choose group emoji"
+            aria-haspopup="dialog"
+            aria-expanded={emojiPickerOpen}
+            disabled={submitting}
+            onclick={() => (emojiPickerOpen = !emojiPickerOpen)}
+          >
+            <span class="cg-emoji-glyph" aria-hidden="true">{displayedEmoji}</span>
+          </button>
+          <input
+            bind:this={nameInputEl}
+            id="cg-name"
+            data-autofocus
+            class="input cg-input"
+            type="text"
+            bind:value={name}
+            placeholder="e.g. Vietnam Trip"
+            maxlength={80}
+            autocomplete="off"
+            required
+            disabled={submitting}
+            oninput={() => {
+              if (errorMessage) errorMessage = '';
+            }}
+          />
+        </div>
       </div>
 
       <div class="field">
@@ -538,6 +566,24 @@
   {/snippet}
 </Modal>
 
+<EmojiPickerPopover
+  open={open && emojiPickerOpen}
+  anchorEl={emojiTriggerEl}
+  selectedEmoji={customEmoji}
+  {autoEmoji}
+  onSelect={(e) => {
+    customEmoji = e;
+    emojiPickerOpen = false;
+  }}
+  onClose={(returnFocus) => {
+    emojiPickerOpen = false;
+    if (returnFocus) {
+      emojiTriggerEl?.focus({ preventScroll: true });
+    }
+  }}
+  align="left"
+/>
+
 <style>
   .cg-form {
     --cg-control-h: 34px;
@@ -587,6 +633,53 @@
     font-size: 11.5px;
     color: var(--ink-muted);
     line-height: 1.45;
+  }
+
+  .cg-name-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .cg-name-row .cg-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .cg-emoji-btn {
+    width: var(--cg-control-h);
+    height: var(--cg-control-h);
+    margin-left: -4px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: transparent;
+    transition:
+      background var(--dur-fast) ease,
+      box-shadow var(--dur-fast) ease;
+  }
+
+  .cg-emoji-btn:hover:not(:disabled),
+  .cg-emoji-btn.open {
+    background: var(--bg-hover);
+  }
+
+  .cg-emoji-btn:focus-visible {
+    outline: none;
+    background: var(--bg-hover);
+    box-shadow:
+      inset 0 0 0 1px var(--focus-ring),
+      0 0 0 3px var(--focus-ring-soft);
+  }
+
+  .cg-emoji-glyph {
+    font-size: 18px;
+    line-height: 1;
+    user-select: none;
   }
 
   .cg-input {

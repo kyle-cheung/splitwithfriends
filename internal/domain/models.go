@@ -162,6 +162,7 @@ type APIToken struct {
 type Group struct {
 	ID                  string    `json:"id"`
 	Name                string    `json:"name"`
+	Emoji               string    `json:"emoji"`
 	DefaultCurrency     string    `json:"default_currency"`
 	AvailableCurrencies []string  `json:"available_currencies"`
 	DefaultSplitType    SplitType `json:"default_split_type"`

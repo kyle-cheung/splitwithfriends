@@ -3,6 +3,7 @@
   import { api } from './lib/api/client';
   import AuthView from './lib/components/AuthView.svelte';
   import BalancesPanel from './lib/components/BalancesPanel.svelte';
+  import BrandMark from './lib/components/BrandMark.svelte';
   import BulkActionBar from './lib/components/BulkActionBar.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import CreateGroupModal from './lib/components/CreateGroupModal.svelte';
@@ -985,7 +986,7 @@
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
+        '.ps-menu, .sp-popover, .ep-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
@@ -1418,10 +1419,7 @@
 {#if !appState.authChecked}
   <div class="boot-shell" role="status" aria-label="Loading workspace">
     <div class="boot-card">
-      <span class="boot-mark" aria-hidden="true">
-        <Icon name="scale" size={16} strokeWidth={2.1} />
-      </span>
-      <span class="boot-label">Receipt Club</span>
+      <BrandMark size="lg" />
     </div>
   </div>
 {:else if joinToken !== null}
@@ -1500,13 +1498,13 @@
           >
             <Icon name="menu" size={18} />
           </button>
-          <span class="empty-mobile-brand">Receipt Club</span>
+          <BrandMark size="sm" />
         </header>
 
         <section class="empty-workspace" aria-label="Get started">
           <div class="empty-card">
             <span class="empty-icon" aria-hidden="true">
-              <Icon name="scale" size={20} strokeWidth={1.9} />
+              <Icon name="receipt" size={20} strokeWidth={1.9} />
             </span>
             <h1 class="empty-title">Create your first spend group</h1>
             <p class="empty-copy">
@@ -1791,26 +1789,7 @@
   .boot-card {
     display: inline-flex;
     align-items: center;
-    gap: 9px;
     animation: bootPulse 1.4s ease-in-out infinite;
-  }
-
-  .boot-mark {
-    width: 26px;
-    height: 26px;
-    border-radius: var(--radius-sm);
-    background: var(--action-primary);
-    color: var(--ink-inverse);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .boot-label {
-    font-size: 13.5px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: var(--ink-secondary);
   }
 
   @keyframes bootPulse {
@@ -2092,13 +2071,6 @@
     .empty-menu-btn {
       width: 44px;
       height: 44px;
-    }
-
-    .empty-mobile-brand {
-      font-size: 14px;
-      font-weight: 600;
-      letter-spacing: -0.02em;
-      color: var(--ink-primary);
     }
 
     .empty-cta-kbd,

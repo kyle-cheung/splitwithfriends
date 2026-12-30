@@ -31,6 +31,7 @@ type inviteResponse struct {
 type invitePreviewResponse struct {
 	GroupID                      string           `json:"group_id"`
 	GroupName                    string           `json:"group_name"`
+	Emoji                        string           `json:"emoji"`
 	DefaultCurrency              string           `json:"default_currency"`
 	AvailableCurrencies          []string         `json:"available_currencies"`
 	MemberCount                  int              `json:"member_count"`
@@ -163,6 +164,7 @@ func (h *GroupHandlers) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, invitePreviewResponse{
 		GroupID:                      group.ID,
 		GroupName:                    group.Name,
+		Emoji:                        group.Emoji,
 		DefaultCurrency:              group.DefaultCurrency,
 		AvailableCurrencies:          avail,
 		MemberCount:                  len(members),

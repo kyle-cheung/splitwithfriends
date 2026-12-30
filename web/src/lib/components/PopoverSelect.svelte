@@ -8,6 +8,7 @@
     sublabel?: string;
     badge?: string;
     dotColor?: string;
+    emoji?: string;
     disabled?: boolean;
   }
 
@@ -342,7 +343,9 @@
   onkeydown={handleTriggerKeydown}
 >
   <span class="ps-trigger-content">
-    {#if selectedOption?.dotColor}
+    {#if selectedOption?.emoji}
+      <span class="ps-emoji" aria-hidden="true">{selectedOption.emoji}</span>
+    {:else if selectedOption?.dotColor}
       <span class="ps-dot" style="background:{selectedOption.dotColor}"></span>
     {/if}
     {#if selectedOption}
@@ -408,7 +411,9 @@
             onclick={() => pickOption(opt)}
           >
             <span class="ps-option-main">
-              {#if opt.dotColor}
+              {#if opt.emoji}
+                <span class="ps-emoji" aria-hidden="true">{opt.emoji}</span>
+              {:else if opt.dotColor}
                 <span class="ps-dot" style="background:{opt.dotColor}"></span>
               {/if}
               <span class="ps-option-text">
@@ -533,6 +538,13 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .ps-emoji,
+  :global(.ps-emoji) {
+    font-size: 13.5px;
+    line-height: 1;
     flex-shrink: 0;
   }
 
