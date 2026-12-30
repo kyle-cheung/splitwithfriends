@@ -1,5 +1,5 @@
 import type { Page, Request } from '@playwright/test';
-import { type Api, expect, expectBackLeaves, fakeViewport, openApp, sheet, test } from './fixtures';
+import { type Api, composer, expect, expectBackLeaves, fakeViewport, openApp, openComposer, test } from './fixtures';
 
 /** The phone composer: what fits, what it remembers, and what it sends. */
 
@@ -7,7 +7,6 @@ const LONG_NAME = 'Christopher Montgomery-Featherstonehaugh the Third';
 const FIVE = ['Jay', 'Eric', 'Mai', LONG_NAME];
 const TWELVE = [...FIVE, 'Ana', 'Bo', 'Cy', 'Di', 'Ed', 'Flo', 'Gus'];
 
-const composer = (page: Page) => sheet(page, 'New expense');
 const shares = (page: Page) => page.getByRole('dialog', { name: /^Split/ });
 const title = (page: Page) => page.getByLabel('Description');
 const amount = (page: Page) => page.getByLabel('Amount', { exact: true });
@@ -16,7 +15,6 @@ const payer = (page: Page) => page.getByRole('button', { name: /^Paid by/ });
 const split = (page: Page) => page.getByRole('button', { name: /^Split:/ });
 const share = (page: Page, name: string) => page.getByLabel(`share for ${name}`);
 const settled = (page: Page) => composer(page).getByLabel('Settled amount in CAD');
-const openComposer = (page: Page) => page.getByRole('button', { name: 'Add an expense' }).click();
 
 interface GroupOptions {
   splitType?: 'equal' | 'exact' | 'percentage';
@@ -216,6 +214,66 @@ for (const [currency, typed, minor] of [
     expect(total(sent.splits)).toBe(minor);
   });
 }
+
+test('closing with Back keeps the split', async ({ page, api }) => {
+  await start(page, api);
+  await amount(page).fill('40');
+  await split(page).click();
+  await page.getByRole('checkbox', { name: 'Eric' }).click();
+  await page.goBack();
+  await expect(composer(page)).toBeHidden();
+  await openComposer(page);
+  await expect(split(page)).toHaveText('Equally, 4 of 5');
+
+  await split(page).click();
+  await page.getByRole('button', { name: 'Exact', exact: true }).click();
+  await share(page, 'Jay').fill('25');
+  await page.goBack();
+  await expect(split(page)).toHaveText('CA$15.00 over');
+  await page.goBack();
+  await expect(composer(page)).toBeHidden();
+  await openComposer(page);
+  await split(page).click();
+  await expect(share(page, 'Jay')).toHaveValue('25');
+  await expect(page.getByRole('checkbox', { name: 'Eric' })).not.toBeChecked();
+});
+
+test('nothing can be changed while saving, and a failed save keeps everything', async ({ page, api }) => {
+  await start(page, api);
+  let respond = () => {};
+  const held = new Promise<void>((resolve) => (respond = resolve));
+  await page.route('**/api/v1/groups/*/expenses', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await held;
+    await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL', message: 'Try again' } } });
+  });
+  await title(page).fill('Dinner');
+  await amount(page).fill('50');
+  await payer(page).click();
+  await composer(page).getByRole('button', { name: 'Jay' }).click();
+  await split(page).click();
+  await page.getByRole('checkbox', { name: 'Eric' }).click();
+  await add(page).click();
+  await expect(composer(page).getByRole('button', { name: 'Adding...' })).toBeVisible();
+
+  await page.keyboard.type('lost words');
+  for (const control of ['[data-demo="qa-title"]', '[data-demo="qa-payer"]', '.cc-chip-split', '.mcr-toggle']) {
+    await composer(page).locator(control).first().click({ force: true });
+    await page.keyboard.type('x');
+  }
+  // Items hands the draft to the receipt screen, which would close the sheet mid-save
+  await composer(page).locator('.smt-btn').last().click({ force: true });
+  await expect(composer(page)).toBeVisible();
+
+  respond();
+  await expect(add(page)).toBeEnabled();
+  await expect(title(page)).toHaveValue('Dinner');
+  await expect(amount(page)).toHaveValue('50');
+  await expect(payer(page)).toHaveText('Jay');
+  await expect(split(page)).toHaveText('Equally, 4 of 5');
+  await title(page).fill('Dinner again');
+  await expect(title(page)).toHaveValue('Dinner again');
+});
 
 test('Back leaves the Exact view, then the sheet, then the app', async ({ page, api }) => {
   await start(page, api);

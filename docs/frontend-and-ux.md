@@ -129,7 +129,7 @@ Supports 5 recorded methods: `etransfer` (Interac e-Transfer), `venmo`, `zelle`,
 
 ## Keyboard Shortcuts (`App.svelte`, `Sidebar.svelte` & `ShortcutsModal.svelte`)
 
-Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typing in inputs or when any modal, popover (`.ps-menu`, `.sp-popover`, `.gh-popover`, `.ep-popover`, `.ei-picker`, `.ei-menu`, `.ei-lightbox-backdrop`, `.sr-lightbox-backdrop`, `[data-lightbox-open="true"]`, `.qa-sheet-backdrop`, `.bp-breakdown-popover`, `.bp-amt-breakdown-tip`, `.im-backfill-tooltip`), or mobile drawer is open. Supports two-pane keyboard focus (`expenses` ↔ `sidebar` on desktop `>= 768px`) synced with DOM focus and mouse clicks.
+Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typing in inputs or when any modal, popover (`.ps-menu`, `.sp-popover`, `.gh-popover`, `.ep-popover`, `.ei-picker`, `.ei-menu`, `.ei-lightbox-backdrop`, `.sr-lightbox-backdrop`, `[data-lightbox-open="true"]`, `[data-sheet-blocking]`, `.bp-breakdown-popover`, `.bp-amt-breakdown-tip`, `.im-backfill-tooltip`), or mobile drawer is open. Supports two-pane keyboard focus (`expenses` ↔ `sidebar` on desktop `>= 768px`) synced with DOM focus and mouse clicks.
 
 | Key | Action |
 | :--- | :--- |
@@ -168,6 +168,7 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
   - **`CompactComposer`** renders description, amount, the optional FX row, "Paid by [You] split [Equally]" and Add. Payer and split open *below* Add, in their own scroller, so Add never moves; focusing a text field closes them. It owns no positioning, history or draft: `QuickAddBar` holds those and the `Sheet`.
   - **345px budget:** at 393px wide, everything through Add must fit in 345px with the FX row and an error showing, so errors render inside their field's box. `e2e/composer.spec.ts` checks it.
   - **Exact and %** switch the same sheet to `SharesView` (`composerView === 'shares'`), with `SharesFooter` pinned. It registers with `useOverlay`, so Back and Escape return to the composer first; X closes the sheet.
+  - **While saving**, every field and choice is `inert` and the itemized/scan handoff does nothing, because a successful save clears the draft. A failed save leaves it as it was.
   - **Split button text** comes from `splitSummary.ts`: `Equally`, `Equally, 4 of 5`, `Exact`, `By %`, or in red what's wrong (`CA$6.90 left`).
 - **Split state (`lib/splitEditor.svelte.ts`, `lib/splitMath.ts`):** `splitMath` is the only copy of the split arithmetic. `SplitEditor` holds one split's state and builds its `SplitDraft`; `SplitPopover` makes a private one unless given `editor`. `QuickAddBar` owns a single editor for the desktop popover and the mobile composer, which is why the split survives closing.
   - **`composer: true`** (drafts started in the sheet only) makes exact shares follow the amount until someone edits a share, after which all of them stay put, and keeps a changed split when a member joins or the group default changes. Desktop editors don't set it.
@@ -175,6 +176,36 @@ Strictly natural **Arrow keys** (no `J`/`K`). Disabled automatically while typin
 - **16px text fields on touch (`web/src/styles/touch.css`):** iOS zooms the page when a focused field is under 16px. Under `@media (pointer: coarse)`, at any width, every text-like `<input>` and `<textarea>` is forced to 16px (`!important`, so scoped component sizes cannot win); mouse desktops are unaffected. A field that wants to be larger sets `--touch-input-size`. Compact boxes that no longer fit their value are widened in the same file, and hidden sizing mirrors (`.gh-title-mirror`) must use the same size. Never set `maximum-scale` or `user-scalable=no`.
 - **Programmatic focus:** never call a bare `focus()` on a field; use `focusInView(el)` (`web/src/lib/focusInView.ts`), which focuses with `preventScroll: true` and scrolls only the field's own scroll container, or `focus({ preventScroll: true })` when the target is known to be visible.
 - **Mobile Toasts (`ToastHost.svelte`):** Docked at top below the header so notifications never cover the bottom composer, sheets, or drawers.
+
+## Mobile Sheets & the Overlay Stack (`Sheet.svelte`, `web/src/lib/overlays/`)
+
+One sheet and one stack, so keyboard, Back, drag, Escape and unsaved-work behaviour live in one place.
+
+```svelte
+<Sheet {open} onClose={() => (open = false)} title="New expense" dirty={hasWork} busy={saving}>
+  …scrolling body…
+  {#snippet footer({ close })}
+    <button type="button" class="btn" onclick={close}>Cancel</button>
+  {/snippet}
+</Sheet>
+```
+
+| Need | Use |
+| :--- | :--- |
+| A sheet | `<Sheet>` |
+| A dialog that is a sheet below 768px | `<Modal mobile="sheet" …>`. Same DOM on both sides of the breakpoint, so crossing it keeps form state |
+| Back, Escape and the guard on something that isn't a sheet | `useOverlay(() => ({ open, onClose, dirty, busy }))` during component setup |
+| To know if anything is open | `hasOpenOverlay()` (reactive) |
+
+- **Closing:** `onClose` runs only once closing is allowed. `busy` blocks every route (X, backdrop, drag, Escape, Back); `dirty` shows "Discard changes?" first (`DiscardPrompt.svelte`, mounted once in `App.svelte`). Cancel buttons call the `close` passed to the snippets, not the component's own `onClose`, or they skip the guard. Setting `open = false` yourself, as after a save, never asks.
+- **Back** closes the topmost overlay only. Each open overlay owns one history entry, marked in `history.state`; `history.ts` compares the marker with the stack after every change, so overlays that swap in one tick reuse the entry. Closing any other way steps back over it. A Back that is refused steps *forward* onto the same entry, because browsers may skip one pushed without a tap. Reloads and leftover entries are stepped over on arrival. Overlays opened at 768px and up never touch history. Plain `Modal`s don't either unless they set `closeOnBack`.
+- **Escape** belongs to the stack while anything is open. `App.svelte` checks `hasOpenOverlay()` first and must not close overlays itself, which would skip the guard.
+- **Keyboard:** the sheet sits in the area `visualViewport` leaves visible, the body scrolls and the footer stays pinned. Only `height * scale` shrinking counts as a keyboard, so pinch-zoom doesn't. Focused fields are scrolled into view within the body.
+- **Focus on iOS:** the keyboard only rises for a focus made inside the tap's own call stack. Content mounts in the same flush as `open`, so `flushSync(() => (open = true))` followed by `focus({ preventScroll: true })` works. Never put an `await` or timer between them.
+- **`contained`** keeps a sheet inside its nearest positioned ancestor for the landing phone: no portal, stack, history, page lock or keyboard tracking. `--sheet-bottom-inset` replaces the safe area there.
+- **`blocking={false}`** keeps app shortcuts and background sync running while a sheet is open. Otherwise it carries `[data-sheet-blocking]`, which `App.svelte` and `BalancesPanel.svelte` look for.
+- **In an effect's teardown Svelte returns a signal's previous value,** which is why the stack is a plain array with a reactive count beside it.
+- **Tests:** `web/e2e/` runs in Playwright WebKit at iPhone 14 Pro size. `sheet.spec.ts` covers the shared pieces on a harness page; `overlays.spec.ts` covers the app. Playwright has no on-screen keyboard or focus zoom, so the keyboard tests fake `visualViewport`; check those on a real phone.
 
 ## Sharing & Home Screen
 

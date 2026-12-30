@@ -2,7 +2,13 @@
   import type { SplitEditor } from '../../splitEditor.svelte';
   import { splitProblem } from './splitSummary';
 
-  let { editor, onDone }: { editor: SplitEditor; onDone: () => void } = $props();
+  interface Props {
+    editor: SplitEditor;
+    disabled: boolean;
+    onDone: () => void;
+  }
+
+  let { editor, disabled, onDone }: Props = $props();
 
   let isExact = $derived(editor.activeType === 'exact');
   let problem = $derived(splitProblem(editor));
@@ -22,12 +28,14 @@
     {problem ?? 'All assigned'}
   </span>
   {#if canAssignRest}
-    <button type="button" class="sf-rest" onclick={assignRest}>
+    <button type="button" class="sf-rest" {disabled} onclick={assignRest}>
       {left > 0 ? 'Split the rest' : 'Split evenly'}
     </button>
   {/if}
 </div>
-<button type="button" class="btn btn-primary sf-done" onclick={onDone}>Done</button>
+<button type="button" class="btn btn-primary sf-done" {disabled} onclick={onDone}>
+  Done
+</button>
 
 <style>
   .sf {

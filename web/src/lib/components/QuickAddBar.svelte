@@ -305,6 +305,7 @@
   }
 
   function openItemizedModal(initialTab: 'scan' | 'manual'): void {
+    if (submitting) return;
     mobileSheetOpen = false;
     onOpenScanReceipt?.({
       initialTab,
@@ -879,7 +880,7 @@
 
 <!-- Mobile Bottom-Sheet Composer -->
 {#snippet sharesFooter()}
-  <SharesFooter editor={splitEditor} onDone={leaveShares} />
+  <SharesFooter editor={splitEditor} disabled={submitting} onDone={leaveShares} />
 {/snippet}
 
 <Sheet
@@ -901,6 +902,7 @@
           type="button"
           class="btn-icon qa-sheet-nav"
           aria-label="Back to expense"
+          disabled={submitting}
           onclick={leaveShares}
         >
           <Icon name="chevron-left" size={18} />

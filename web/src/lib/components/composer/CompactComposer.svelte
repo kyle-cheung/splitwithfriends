@@ -127,99 +127,104 @@
 </script>
 
 {#if view === 'shares'}
-  <SharesView
-    {editor}
-    onSelectType={chooseSplitType}
-    {onSelectItemized}
-    onDone={() => void returnToForm()}
-  />
+  <div class="cc-shares" inert={submitting}>
+    <SharesView
+      {editor}
+      onSelectType={chooseSplitType}
+      {onSelectItemized}
+      onDone={() => void returnToForm()}
+    />
+  </div>
 {:else}
   <div class={['cc', { tight: fx !== null }]}>
     <div class="cc-form">
-      <input
-        bind:this={titleEl}
-        bind:value={title}
-        data-demo="qa-title"
-        type="text"
-        enterkeyhint={hasAmount ? 'done' : 'next'}
-        class="cc-title"
-        placeholder="Dinner, flights, groceries..."
-        aria-label="Description"
-        autocomplete="off"
-        onfocus={closeChoices}
-        onkeydown={onTitleKeydown}
-      />
-
-      <div class="cc-amount {amountError ? 'has-error' : ''}">
-        <PopoverSelect
-          options={currencyOptions}
-          value={currency}
-          onSelect={onSelectCurrency}
-          compact
-          ariaLabel={`Expense currency (${currency})`}
-          title={`${currency} — ${getCurrencyInfo(currency).name}`}
-          minWidth={168}
-          class="cc-currency"
+      <!-- A successful save clears the draft, so nothing typed during it may be lost -->
+      <div class="cc-fields" inert={submitting}>
+        <input
+          bind:this={titleEl}
+          bind:value={title}
+          data-demo="qa-title"
+          type="text"
+          enterkeyhint={hasAmount ? 'done' : 'next'}
+          class="cc-title"
+          placeholder="Dinner, flights, groceries..."
+          aria-label="Description"
+          autocomplete="off"
+          onfocus={closeChoices}
+          onkeydown={onTitleKeydown}
         />
-        <label class="cc-amount-stack">
-          <input
-            bind:this={amountEl}
-            bind:value={amount}
-            data-demo="qa-amount"
-            type="text"
-            inputmode={getCurrencyInfo(currency).decimals === 0 ? 'numeric' : 'decimal'}
-            enterkeyhint={title.trim() ? 'done' : 'next'}
-            class="cc-amount-input mono-num"
-            placeholder={amountPlaceholder(currency)}
-            aria-label="Amount"
-            aria-invalid={amountError ? 'true' : undefined}
-            aria-describedby={amountError ? amountErrorId : undefined}
-            autocomplete="off"
-            onfocus={closeChoices}
-            onkeydown={onAmountKeydown}
+
+        <div class="cc-amount {amountError ? 'has-error' : ''}">
+          <PopoverSelect
+            options={currencyOptions}
+            value={currency}
+            onSelect={onSelectCurrency}
+            compact
+            ariaLabel={`Expense currency (${currency})`}
+            title={`${currency} — ${getCurrencyInfo(currency).name}`}
+            minWidth={168}
+            class="cc-currency"
           />
-          {#if amountError}
-            <span id={amountErrorId} class="cc-amount-error" role="alert">{amountError}</span>
-          {/if}
-        </label>
-      </div>
+          <label class="cc-amount-stack">
+            <input
+              bind:this={amountEl}
+              bind:value={amount}
+              data-demo="qa-amount"
+              type="text"
+              inputmode={getCurrencyInfo(currency).decimals === 0 ? 'numeric' : 'decimal'}
+              enterkeyhint={title.trim() ? 'done' : 'next'}
+              class="cc-amount-input mono-num"
+              placeholder={amountPlaceholder(currency)}
+              aria-label="Amount"
+              aria-invalid={amountError ? 'true' : undefined}
+              aria-describedby={amountError ? amountErrorId : undefined}
+              autocomplete="off"
+              onfocus={closeChoices}
+              onkeydown={onAmountKeydown}
+            />
+            {#if amountError}
+              <span id={amountErrorId} class="cc-amount-error" role="alert">{amountError}</span>
+            {/if}
+          </label>
+        </div>
 
-      {#if fx}
-        <ComposerFxRow {fx} bind:inputEl={fxInputEl} onFocus={closeChoices} />
-      {/if}
+        {#if fx}
+          <ComposerFxRow {fx} bind:inputEl={fxInputEl} onFocus={closeChoices} />
+        {/if}
 
-      <div class="cc-sentence">
-        <span class="cc-word">Paid by</span>
-        <button
-          bind:this={payerBtnEl}
-          type="button"
-          data-demo="qa-payer"
-          class="cc-chip cc-chip-payer {choices === 'payer' ? 'open' : ''}"
-          aria-label="Paid by {payerName}"
-          aria-expanded={choices === 'payer'}
-          aria-controls={choices === 'payer' ? choicesId : undefined}
-          onclick={() => toggleChoices('payer')}
-        >
-          <span class="cc-pill">
-            <span class="cc-pill-text">{payerName}</span>
-            <Icon name="chevron-down" size={13} strokeWidth={2} />
-          </span>
-        </button>
-        <span class="cc-word">split</span>
-        <button
-          bind:this={splitBtnEl}
-          type="button"
-          class="cc-chip cc-chip-split {choices === 'split' ? 'open' : ''} {editor.draft.isValid ? '' : 'invalid'}"
-          aria-label="Split: {splitLabel}"
-          aria-expanded={choices === 'split'}
-          aria-controls={choices === 'split' ? choicesId : undefined}
-          onclick={() => toggleChoices('split')}
-        >
-          <span class="cc-pill">
-            <span class="cc-pill-text">{splitLabel}</span>
-            <Icon name="chevron-down" size={13} strokeWidth={2} />
-          </span>
-        </button>
+        <div class="cc-sentence">
+          <span class="cc-word">Paid by</span>
+          <button
+            bind:this={payerBtnEl}
+            type="button"
+            data-demo="qa-payer"
+            class="cc-chip cc-chip-payer {choices === 'payer' ? 'open' : ''}"
+            aria-label="Paid by {payerName}"
+            aria-expanded={choices === 'payer'}
+            aria-controls={choices === 'payer' ? choicesId : undefined}
+            onclick={() => toggleChoices('payer')}
+          >
+            <span class="cc-pill">
+              <span class="cc-pill-text">{payerName}</span>
+              <Icon name="chevron-down" size={13} strokeWidth={2} />
+            </span>
+          </button>
+          <span class="cc-word">split</span>
+          <button
+            bind:this={splitBtnEl}
+            type="button"
+            class="cc-chip cc-chip-split {choices === 'split' ? 'open' : ''} {editor.draft.isValid ? '' : 'invalid'}"
+            aria-label="Split: {splitLabel}"
+            aria-expanded={choices === 'split'}
+            aria-controls={choices === 'split' ? choicesId : undefined}
+            onclick={() => toggleChoices('split')}
+          >
+            <span class="cc-pill">
+              <span class="cc-pill-text">{splitLabel}</span>
+              <Icon name="chevron-down" size={13} strokeWidth={2} />
+            </span>
+          </button>
+        </div>
       </div>
 
       <button
@@ -233,7 +238,7 @@
     </div>
 
     {#if choices}
-      <div id={choicesId} class="cc-choices">
+      <div id={choicesId} class="cc-choices" inert={submitting}>
         {#if choices === 'payer'}
           <PayerList options={payerOptions} value={payerId} onSelect={choosePayer} />
         {:else}
@@ -245,6 +250,10 @@
 {/if}
 
 <style>
+  .cc-shares {
+    flex: none;
+  }
+
   .cc {
     display: flex;
     flex-direction: column;
@@ -252,17 +261,22 @@
     min-height: 0;
   }
 
-  .cc-form {
+  .cc-form,
+  .cc-fields {
     display: flex;
     flex-direction: column;
     gap: 8px;
     flex: none;
+  }
+
+  .cc-form {
     padding: 0 16px;
     background: var(--bg-canvas);
   }
 
   /* The extra row still has to fit above the keyboard */
-  .tight .cc-form {
+  .tight .cc-form,
+  .tight .cc-fields {
     gap: 6px;
   }
 
