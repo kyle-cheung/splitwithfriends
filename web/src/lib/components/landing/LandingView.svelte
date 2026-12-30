@@ -1,5 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import GlassButton from '../glass/GlassButton.svelte';
+  import GlassRim from '../glass/GlassRim.svelte';
+  import GlassSegmentedControl from '../glass/GlassSegmentedControl.svelte';
+  import GlassSurface from '../glass/GlassSurface.svelte';
   import LegalLinks from '../LegalLinks.svelte';
   import PhoneDemo from './PhoneDemo.svelte';
   import {
@@ -7,11 +11,6 @@
     type DemoPresetScenarioId,
   } from '../../landing/demoStore.svelte';
   import { attachPaperGrain } from '../../landing/grain';
-  import {
-    createCapsuleLens,
-    supportsBackdropRefraction,
-    type GlassLens,
-  } from '../../landing/liquidGlass';
   import {
     getDowntownMapData,
     getTokyoMapData,
@@ -29,6 +28,10 @@
     'Lisbon, long weekend',
   ] as const;
   const HERO_CTA_LABEL = 'Start a club';
+  const DEMO_SCENARIOS: readonly { value: DemoPresetScenarioId; label: string }[] = [
+    { value: 'tokyo', label: 'Tokyo trip' },
+    { value: 'night', label: 'Night out' },
+  ];
 
   interface Props {
     onStartAuth: (mode: 'login' | 'register', pendingGroupName?: string) => void;
@@ -42,8 +45,6 @@
 
   let grainCanvas = $state<HTMLCanvasElement | null>(null);
   let phoneStageEl = $state<HTMLDivElement | null>(null);
-  let controlsEl = $state<HTMLDivElement | null>(null);
-  let glassLens = $state<GlassLens | null>(null);
   let ctaInputEl = $state<HTMLInputElement | null>(null);
   let phoneDemoRef = $state<{
     replayDemo: () => void;
@@ -75,12 +76,6 @@
   let lvhProbeEl = $state<HTMLDivElement | null>(null);
   let stageTop = $state(0);
 
-  // Keep refraction below the bezel width: above it the lens folds the map over itself and smears
-  const GLASS_BEZEL_PX = 15;
-  const GLASS_REFRACTION_PX = 13;
-
-  // Stacked, the capsule sits on bare paper: nothing to refract, and the lens would streak the grain
-  let activeLens = $derived(isStacked ? null : glassLens);
   let activeMap = $derived(store.mapScene);
   let currentPlaceholder = $derived(HERO_PLACEHOLDERS[placeholderIndex]);
 
@@ -115,17 +110,6 @@
     if (store.scenarioId === id) return;
     store.switchScenario(id);
     phoneDemoRef?.onScenarioChanged(true);
-  }
-
-  function handleScenarioKeydown(e: KeyboardEvent, current: DemoPresetScenarioId): void {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') {
-      return;
-    }
-    e.preventDefault();
-    const next: DemoPresetScenarioId = current === 'tokyo' ? 'night' : 'tokyo';
-    handleSelectScenario(next);
-    const btn = document.querySelector<HTMLButtonElement>(`[data-landing-scene="${next}"]`);
-    btn?.focus();
   }
 
   function handleReplay(): void {
@@ -169,19 +153,6 @@
     const onResize = () => computeLayout();
     window.addEventListener('resize', onResize, { passive: true });
 
-    // The lens map must match the capsule's size, which changes with layout and font loading
-    const lensObserver = supportsBackdropRefraction()
-      ? new ResizeObserver(() => {
-          if (!controlsEl) return;
-          glassLens = createCapsuleLens(
-            controlsEl.offsetWidth,
-            controlsEl.offsetHeight,
-            GLASS_BEZEL_PX,
-          );
-        })
-      : null;
-    if (controlsEl) lensObserver?.observe(controlsEl);
-
     const placeholderInterval = setInterval(() => {
       if (reducedMotion || ctaFocused || clubNameInput.trim().length > 0) return;
       placeholderIndex = (placeholderIndex + 1) % HERO_PLACEHOLDERS.length;
@@ -189,7 +160,6 @@
 
     return () => {
       cleanupGrain?.();
-      lensObserver?.disconnect();
       mq?.removeEventListener?.('change', onMotionChange);
       window.removeEventListener('resize', onResize);
       clearInterval(placeholderInterval);
@@ -590,109 +560,59 @@
       <p class="landing-sub">{HERO_SUBCOPY}</p>
 
       <form class="landing-cta" onsubmit={handleCtaSubmit} novalidate>
-        <input
-          bind:this={ctaInputEl}
-          bind:value={clubNameInput}
-          type="text"
-          maxlength="48"
-          placeholder={currentPlaceholder}
-          aria-label="Name a trip or club"
-          autocomplete="off"
-          onfocus={() => (ctaFocused = true)}
-          onblur={() => (ctaFocused = false)}
-        />
-        <button type="submit">{HERO_CTA_LABEL}</button>
+        <GlassSurface>
+          <input
+            bind:this={ctaInputEl}
+            bind:value={clubNameInput}
+            type="text"
+            maxlength="48"
+            placeholder={currentPlaceholder}
+            aria-label="Name a trip or club"
+            autocomplete="off"
+            onfocus={() => (ctaFocused = true)}
+            onblur={() => (ctaFocused = false)}
+          />
+          <GlassButton type="submit">{HERO_CTA_LABEL}</GlassButton>
+        </GlassSurface>
       </form>
     </section>
 
     <!-- Right Live Phone Stage + Liquid Glass Demo Controls -->
     <div bind:this={phoneStageEl} class="landing-stage">
-      {#if activeLens}
-        <svg class="landing-lens-defs" width="0" height="0" aria-hidden="true">
-          <filter
-            id="landing-glass-lens"
-            filterUnits="userSpaceOnUse"
-            primitiveUnits="userSpaceOnUse"
-            x="0"
-            y="0"
-            width={activeLens.width}
-            height={activeLens.height}
-            color-interpolation-filters="sRGB"
-          >
-            <feImage
-              href={activeLens.mapUrl}
-              x="0"
-              y="0"
-              width={activeLens.width}
-              height={activeLens.height}
-              preserveAspectRatio="none"
-              result="lens"
-            />
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="lens"
-              scale={GLASS_REFRACTION_PX}
-              xChannelSelector="R"
-              yChannelSelector="G"
-            />
-          </filter>
-        </svg>
-      {/if}
-      <div bind:this={controlsEl} class="landing-controls {activeLens ? 'has-lens' : ''}">
-        <span class="landing-glass-rim" aria-hidden="true"></span>
-        <div
-          class="landing-scenes"
-          role="radiogroup"
-          aria-label="Live phone demo scenario"
-          data-active={store.scenarioId}
-        >
-          <span class="landing-glass-pill" aria-hidden="true"></span>
+      <div class="landing-controls">
+        <!-- Stacked, the capsule sits mostly on bare paper: the lens would streak the grain -->
+        <GlassSurface refract={!isStacked}>
+          <GlassSegmentedControl
+            options={DEMO_SCENARIOS}
+            value={store.scenarioId}
+            label="Live phone demo scenario"
+            onSelect={handleSelectScenario}
+          />
+
+          <span class="landing-controls-divider" aria-hidden="true"></span>
+
           <button
             type="button"
-            role="radio"
-            data-landing-scene="tokyo"
-            aria-checked={store.scenarioId === 'tokyo'}
-            tabindex={store.scenarioId === 'tokyo' || store.scenarioId === 'custom' ? 0 : -1}
-            onclick={() => handleSelectScenario('tokyo')}
-            onkeydown={(e) => handleScenarioKeydown(e, 'tokyo')}
+            class="landing-replay"
+            aria-label="Replay demo"
+            title="Replay demo"
+            onclick={handleReplay}
           >
-            Tokyo trip
+            <GlassRim />
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M2.5 8a5.5 5.5 0 1 0 1.7-4" />
+              <path d="M2.3 1.8v3h3" />
+            </svg>
           </button>
-          <button
-            type="button"
-            role="radio"
-            data-landing-scene="night"
-            aria-checked={store.scenarioId === 'night'}
-            tabindex={store.scenarioId === 'night' ? 0 : -1}
-            onclick={() => handleSelectScenario('night')}
-            onkeydown={(e) => handleScenarioKeydown(e, 'night')}
-          >
-            Night out
-          </button>
-        </div>
-
-        <span class="landing-controls-divider" aria-hidden="true"></span>
-
-        <button
-          type="button"
-          class="landing-replay"
-          aria-label="Replay demo"
-          title="Replay demo"
-          onclick={handleReplay}
-        >
-          <svg
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M2.5 8a5.5 5.5 0 1 0 1.7-4" />
-            <path d="M2.3 1.8v3h3" />
-          </svg>
-        </button>
+        </GlassSurface>
       </div>
 
       <div class="landing-phone-anchor">
@@ -931,34 +851,17 @@
     letter-spacing: -0.008em;
   }
 
-  /* Frosted Polsia Pill CTA */
+  /* Glass name field + dark glass button. Over bare paper, so the body needs almost no white fill. */
   .landing-cta {
-    display: flex;
-    align-items: center;
+    --glass-fill: 0.04;
     width: min(100%, calc(var(--u) * 432));
     height: clamp(52px, calc(var(--u) * 60), 66px);
-    padding: 5px;
     border-radius: 999px;
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.95),
-      rgba(255, 255, 255, 0.74)
-    );
-    -webkit-backdrop-filter: blur(14px);
-    backdrop-filter: blur(14px);
-    box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.92),
-      0 0 0 1.5px rgba(17, 24, 39, 0.05),
-      0 14px 34px -14px rgba(17, 24, 39, 0.22),
-      inset 0 -1px 0 rgba(17, 24, 39, 0.04);
     transition: box-shadow 180ms ease;
   }
 
   .landing-cta:focus-within {
-    box-shadow:
-      0 0 0 1px #ffffff,
-      0 0 0 3px rgba(17, 24, 39, 0.16),
-      0 14px 34px -14px rgba(17, 24, 39, 0.26);
+    box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.16);
   }
 
   .landing-cta input {
@@ -975,237 +878,21 @@
   }
 
   .landing-cta input::placeholder {
-    color: #6b7280;
+    color: var(--ink-secondary);
   }
 
-  .landing-cta button {
+  .landing-cta :global(button) {
     height: 100%;
     padding: 0 clamp(18px, calc(var(--u) * 24), 28px);
-    border-radius: 999px;
-    color: #ffffff;
-    font-weight: 600;
     font-size: clamp(14.5px, calc(var(--u) * 15.5), 17px);
-    letter-spacing: -0.012em;
-    white-space: nowrap;
-    background: linear-gradient(180deg, #3a4354 0%, #1b2331 46%, #111827 100%);
-    box-shadow:
-      inset 0 0 0 1px #0b111d,
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.24),
-      0 4px 10px -3px rgba(17, 24, 39, 0.45);
-    transition:
-      filter 150ms ease,
-      transform 150ms var(--ease-out);
   }
 
-  .landing-cta button:hover {
-    filter: brightness(1.13);
-  }
-
-  .landing-cta button:active {
-    transform: scale(0.975);
-  }
-
-  /*
-   * Clear Liquid Glass scenario control. The map must stay readable through it, so the body has almost
-   * no white fill or blur; the rim, bevel and shadows do the work of making it look like glass.
-   *
-   * The body and bevel are sibling layers on purpose: an element with `backdrop-filter` becomes the
-   * backdrop root for its children, which would stop the nested pill from sampling the map.
-   */
+  /* Liquid Glass scenario control, sitting on the map below the phone */
   .landing-controls {
-    --glass-rim: linear-gradient(
-      128deg,
-      #ffffff 0%,
-      rgba(255, 255, 255, 0.85) 18%,
-      rgba(255, 255, 255, 0.28) 42%,
-      rgba(150, 176, 206, 0.42) 62%,
-      rgba(255, 255, 255, 0.8) 84%,
-      #ffffff 100%
-    );
     position: relative;
     z-index: 1;
-    isolation: isolate;
-    display: inline-flex;
-    align-items: center;
     height: 44px;
-    padding: 4px;
-    margin: 0;
-    border-radius: 999px;
     pointer-events: auto;
-    box-shadow:
-      0 0 0 0.5px rgba(17, 24, 39, 0.2),
-      0 1px 2px rgba(17, 24, 39, 0.1),
-      0 12px 22px -10px rgba(17, 24, 39, 0.26);
-  }
-
-  /* Out of flow, or it would add an extra flex gap to the phone stage */
-  .landing-lens-defs {
-    position: absolute;
-  }
-
-  .landing-controls::before,
-  .landing-controls::after,
-  .landing-glass-rim {
-    content: '';
-    position: absolute;
-    z-index: -1;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-  }
-
-  /* Clear body: no blur at all, because even 0.5px erases the map's hairline streets in Safari */
-  .landing-controls::before {
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.16) 0%,
-      rgba(255, 255, 255, 0.02) 50%,
-      rgba(255, 255, 255, 0.1) 100%
-    );
-    -webkit-backdrop-filter: saturate(1.6) brightness(1.03);
-    backdrop-filter: saturate(1.6) brightness(1.03);
-    box-shadow:
-      inset 0 2px 3px -1px rgba(255, 255, 255, 0.95),
-      inset 0 -3px 5px -2px rgba(71, 105, 145, 0.34),
-      inset 5px 0 7px -5px rgba(255, 255, 255, 0.9),
-      inset -5px 0 7px -5px rgba(71, 105, 145, 0.26);
-  }
-
-  .landing-controls.has-lens::before {
-    backdrop-filter: url('#landing-glass-lens') saturate(1.6) brightness(1.03);
-  }
-
-  /* Bevel for browsers without the lens: the curved edge smears what is behind it */
-  .landing-controls::after {
-    padding: 3px;
-    -webkit-backdrop-filter: blur(1.5px);
-    backdrop-filter: blur(1.5px);
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    mask-composite: exclude;
-  }
-
-  .landing-controls.has-lens::after {
-    display: none;
-  }
-
-  /* Specular rim: a gradient hairline masked to the edge, brightest where light enters and leaves */
-  .landing-glass-rim,
-  .landing-glass-pill::before,
-  .landing-replay::before {
-    padding: 1.25px;
-    background: var(--glass-rim);
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    mask-composite: exclude;
-  }
-
-  /* Above the bevel layer, which would otherwise blur it away */
-  .landing-glass-rim {
-    z-index: 0;
-  }
-
-  .landing-glass-pill::before,
-  .landing-replay::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-  }
-
-  /* Equal columns let the active pill slide with pure CSS (no measuring) */
-  .landing-scenes {
-    position: relative;
-    display: inline-grid;
-    grid-template-columns: 1fr 1fr;
-    height: 100%;
-  }
-
-  /* Raised clear pill. The leading edge moves faster than the trailing one, so it stretches like liquid. */
-  .landing-glass-pill {
-    --lead: 260ms;
-    --trail: 460ms;
-    position: absolute;
-    z-index: 0;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    right: 50%;
-    border-radius: 999px;
-    background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.4) 0%,
-      rgba(255, 255, 255, 0.14) 48%,
-      rgba(255, 255, 255, 0.28) 100%
-    );
-    -webkit-backdrop-filter: brightness(1.03);
-    backdrop-filter: brightness(1.03);
-    box-shadow:
-      inset 0 2px 3px -1px #ffffff,
-      inset 0 -3px 5px -2px rgba(71, 105, 145, 0.3),
-      0 0 0 0.5px rgba(17, 24, 39, 0.2),
-      0 1px 2px rgba(17, 24, 39, 0.14),
-      0 5px 10px -4px rgba(17, 24, 39, 0.28);
-    transition:
-      left var(--lead) var(--ease-out),
-      right var(--trail) var(--ease-out),
-      opacity 200ms ease,
-      scale 200ms var(--ease-out);
-    pointer-events: none;
-  }
-
-  .landing-scenes[data-active='night'] .landing-glass-pill {
-    left: 50%;
-    right: 0;
-    transition:
-      left var(--trail) var(--ease-out),
-      right var(--lead) var(--ease-out),
-      opacity 200ms ease,
-      scale 200ms var(--ease-out);
-  }
-
-  /* A visitor's own club matches neither preset */
-  .landing-scenes[data-active='custom'] .landing-glass-pill {
-    opacity: 0;
-    scale: 0.92;
-  }
-
-  .landing-scenes:active .landing-glass-pill {
-    scale: 0.97;
-  }
-
-  /* Labels sit directly over map lines, so they carry a soft light halo instead of a foggy background */
-  .landing-scenes [role='radio'],
-  .landing-replay {
-    color: var(--ink-primary);
-  }
-
-  .landing-scenes [role='radio'] {
-    position: relative;
-    z-index: 1;
-    height: 100%;
-    padding: 0 16px;
-    border-radius: 999px;
-    font-size: 13px;
-    font-weight: 500;
-    letter-spacing: -0.008em;
-    white-space: nowrap;
-    text-shadow:
-      0 0 1px rgba(255, 255, 255, 0.9),
-      0 0 2px rgba(255, 255, 255, 0.9),
-      0 0 5px rgba(255, 255, 255, 0.85),
-      0 0 10px rgba(255, 255, 255, 0.6);
   }
 
   .landing-controls-divider {
@@ -1222,6 +909,8 @@
   }
 
   .landing-replay {
+    --glass-rim-opacity: 0;
+    color: var(--ink-primary);
     position: relative;
     width: 36px;
     height: 36px;
@@ -1236,16 +925,8 @@
       scale 200ms var(--ease-out);
   }
 
-  .landing-replay::before {
-    opacity: 0;
-    transition: opacity 200ms ease;
-  }
-
-  .landing-replay:hover::before {
-    opacity: 1;
-  }
-
   .landing-replay:hover {
+    --glass-rim-opacity: 1;
     background: rgba(255, 255, 255, 0.24);
     box-shadow:
       inset 0 2px 3px -1px #ffffff,
@@ -1270,38 +951,6 @@
 
   .landing-replay:hover svg {
     transform: rotate(-360deg);
-  }
-
-  .landing-scenes [role='radio']:focus-visible,
-  .landing-replay:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
-  }
-
-  @media (prefers-reduced-transparency: reduce) {
-    .landing-controls::before,
-    .landing-controls.has-lens::before {
-      background: #f3f4f6;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
-
-    .landing-glass-pill {
-      background: #ffffff;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
-  }
-
-  @media (forced-colors: active) {
-    .landing-controls {
-      border: 1px solid ButtonText;
-    }
-
-    .landing-scenes [aria-checked='true'] {
-      outline: 2px solid Highlight;
-      outline-offset: -2px;
-    }
   }
 
   /* Right Phone Stage (flex centering, zero CSS transforms on phone) */
@@ -1429,21 +1078,15 @@
     padding: 0 10px 0 18px;
   }
 
-  .landing-root.is-stacked .landing-cta button {
+  .landing-root.is-stacked .landing-cta :global(button) {
     font-size: 15px;
     padding: 0 18px;
     min-height: 44px;
   }
 
   .landing-root.is-stacked .landing-controls {
+    --glass-label-size: 13.5px;
     height: 52px;
-    padding: 4px;
-  }
-
-  .landing-root.is-stacked .landing-scenes [role='radio'] {
-    height: 44px;
-    padding: 0 16px;
-    font-size: 13.5px;
   }
 
   .landing-root.is-stacked .landing-replay {
@@ -1501,10 +1144,7 @@
     .map-scene,
     .landing-replay,
     .landing-replay svg,
-    .landing-scenes [role='radio'],
-    .landing-scenes .landing-glass-pill,
-    .landing-cta,
-    .landing-cta button {
+    .landing-cta {
       transition-duration: 0.01ms !important;
       animation-duration: 0.01ms !important;
     }
