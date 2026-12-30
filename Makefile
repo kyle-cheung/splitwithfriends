@@ -1,4 +1,4 @@
-.PHONY: dev-api dev-web build test
+.PHONY: dev-api dev-web build test test-container
 
 dev-api:
 	go run ./cmd/server
@@ -12,3 +12,6 @@ build:
 
 test:
 	go test -v ./...
+
+test-container:
+	scripts/test-container.sh

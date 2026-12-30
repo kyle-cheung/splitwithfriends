@@ -61,7 +61,8 @@ The repository includes a multi-stage [`Dockerfile`](Dockerfile) and [`railway.t
    - `DB_PATH=/data/split.db`
    - `APP_ENV=production`
    - `BASE_URL=https://<your-app>.up.railway.app`
-   - `RAILWAY_RUN_UID=0` *(recommended if Railway mounts `/data` as `root:root` so the container can write to the volume)*
+
+   `RAILWAY_RUN_UID` is not needed: the container fixes volume ownership at startup, then runs the server as a non-root user.
 4. Deploy. Railway verifies readiness via `GET /healthz` (`200 {"status":"ok"}` when SQLite responds, `503` otherwise).
 
 ## Agent API Quickstart
