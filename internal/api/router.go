@@ -101,7 +101,7 @@ func NewRouterWithServices(st *store.Store, cfg config.Config, distFS fs.FS, fxS
 	RegisterOpenAPIRoutes(mux)
 
 	if distFS != nil {
-		mux.Handle("/", NewSPAHandler(distFS))
+		mux.Handle("/", NewSPAHandler(distFS, cfg.BaseURL))
 	}
 
 	authLimiter := newIPRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)

@@ -6,14 +6,16 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 )
 
 // NewSPAHandler returns an http.Handler that serves static files from distFS,
 // sets immutable cache headers for /assets/*, returns JSON 404 for unmatched /api/*
-// routes, and falls back to index.html for client-side SPA routes.
-func NewSPAHandler(distFS fs.FS) http.Handler {
+// routes, and falls back to index.html for client-side SPA routes. Public pages get a
+// canonical Link header under baseURL.
+func NewSPAHandler(distFS fs.FS, baseURL string) http.Handler {
 	fileServer := http.FileServer(http.FS(distFS))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +35,8 @@ func NewSPAHandler(distFS fs.FS) http.Handler {
 
 		relPath := strings.TrimPrefix(cleanPath, "/")
 		if relPath == "" || relPath == "index.html" {
-			serveIndex(w, r, distFS)
+			setCanonical(w, baseURL, "/")
+			serveIndex(w, r, distFS, "/")
 			return
 		}
 
@@ -52,8 +55,18 @@ func NewSPAHandler(distFS fs.FS) http.Handler {
 			// overrides it so leaked or discovered secret links never land in search results.
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		}
-		serveIndex(w, r, distFS)
+		switch cleanPath {
+		case "/how-it-works", "/terms", "/privacy":
+			setCanonical(w, baseURL, cleanPath)
+		}
+		serveIndex(w, r, distFS, cleanPath)
 	})
+}
+
+// setCanonical points search engines at one address when the same page is reachable from
+// several hosts. It is a header, not a tag, because every route shares one index.html.
+func setCanonical(w http.ResponseWriter, baseURL, canonicalPath string) {
+	w.Header().Set("Link", "<"+baseURL+canonicalPath+`>; rel="canonical"`)
 }
 
 // secretSharePrefixes are SPA routes whose final path segment is a bearer secret
@@ -70,7 +83,24 @@ func isSecretShareRoute(cleanPath string) bool {
 	return false
 }
 
-func serveIndex(w http.ResponseWriter, r *http.Request, distFS fs.FS) {
+// pageBlock matches the per-page head tags and crawler copy that web/landingHtml.ts writes into
+// index.html. Only the requested page's block is served, so no route claims another's content.
+var pageBlock = regexp.MustCompile(`(?s)<!--page (\S+?)-->(.*?)<!--/page-->`)
+
+func selectPageBlocks(index []byte, cleanPath string) []byte {
+	key := "other"
+	if cleanPath == "/" || cleanPath == "/how-it-works" {
+		key = cleanPath
+	}
+	return pageBlock.ReplaceAllFunc(index, func(block []byte) []byte {
+		if m := pageBlock.FindSubmatch(block); string(m[1]) == key {
+			return m[2]
+		}
+		return nil
+	})
+}
+
+func serveIndex(w http.ResponseWriter, r *http.Request, distFS fs.FS, cleanPath string) {
 	f, err := distFS.Open("index.html")
 	if err != nil {
 		http.NotFound(w, r)
@@ -83,6 +113,8 @@ func serveIndex(w http.ResponseWriter, r *http.Request, distFS fs.FS) {
 		http.Error(w, "failed to read index.html", http.StatusInternalServerError)
 		return
 	}
+
+	data = selectPageBlocks(data, cleanPath)
 
 	var modTime time.Time
 	if info, err := f.Stat(); err == nil {

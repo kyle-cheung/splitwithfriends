@@ -3,26 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Receipt Club — Splitting the bill just got easier</title>
-    <meta
-      name="description"
-      content="Dead-simple group expense splitting for trips and nights out. Track multi-currency tabs, split bills any way you like, and settle up with friends in seconds."
-    />
+    <!--landing-head-->
     <meta name="theme-color" content="#f5f5f3" />
     <meta name="robots" content="index, follow" />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Receipt Club" />
-    <meta property="og:title" content="Receipt Club — Splitting the bill just got easier" />
-    <meta
-      property="og:description"
-      content="Dead-simple group expense splitting for trips and nights out. Track multi-currency tabs, split bills any way you like, and settle up with friends in seconds."
-    />
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="Receipt Club — Splitting the bill just got easier" />
-    <meta
-      name="twitter:description"
-      content="Dead-simple group expense splitting for trips and nights out. Track multi-currency tabs, split bills any way you like, and settle up with friends in seconds."
-    />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -34,9 +17,19 @@
       href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <style>
+      /* Shown only when scripts are off; main.ts clears it before the app mounts */
+      .static-landing { max-width: 640px; margin: 0 auto; padding: 40px 20px; font-size: 16px; }
+      .static-landing > * { margin-bottom: 14px; }
+      @media (scripting: enabled) {
+        .static-landing { display: none; }
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <!--landing-body-->
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
