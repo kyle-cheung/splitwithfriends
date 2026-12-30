@@ -65,7 +65,7 @@ Incoming HTTP Request
 - Returns JSON `404` for any unmatched `/api` or `/api/*` path (never serves `index.html` for missing API routes).
 - Serves `/assets/*` with `Cache-Control: public, max-age=31536000, immutable`.
 - Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, etc.), setting `X-Robots-Tag: noindex, nofollow` on secret-token routes (`/join/*`, `/e/*`, `/claim/*`).
-- When `CLOUDFLARE_WEB_ANALYTICS_TOKEN` is configured, injects the external Cloudflare Web Analytics `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" ...>` before `</body>` on non-secret routes only (always omitted on `/join/*`, `/e/*`, `/claim/*`).
+- When `CLOUDFLARE_WEB_ANALYTICS_TOKEN` is configured, injects the external Cloudflare Web Analytics `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" ...>` before `</body>` on non-secret routes only (always omitted on `/join/*`, `/e/*`, `/claim/*`).
 
 Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout: 30s`, `WriteTimeout: 60s` (sized for multimodal AI receipt scans), `IdleTimeout: 120s`, graceful shutdown `10s` on `SIGINT`/`SIGTERM`.
 

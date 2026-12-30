@@ -132,7 +132,7 @@ func buildCloudflareBeaconTag(token string) []byte {
 		}
 	}
 	return []byte(fmt.Sprintf(
-		`<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"%s"}'></script>`,
+		`<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"%s"}'></script>`,
 		tok,
 	))
 }

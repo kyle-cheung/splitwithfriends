@@ -232,7 +232,7 @@ func TestRouter_PublicLegalRoutesAccessibleWithoutAuth(t *testing.T) {
 
 func TestNewSPAHandler_CloudflareWebAnalyticsInjection(t *testing.T) {
 	const token = "0123456789abcdef0123456789abcdef"
-	wantTag := `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef"}'></script>`
+	wantTag := `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef"}'></script>`
 
 	distFS := fstest.MapFS{
 		"index.html":           {Data: []byte("<!doctype html><html><body>Receipt Club</body></html>")},
