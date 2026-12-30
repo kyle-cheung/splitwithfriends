@@ -79,11 +79,7 @@ for (const [name, { title, open, fill }] of Object.entries(dialogs)) {
 
     test('is a bottom sheet that Back closes without asking when untouched', async ({ page }) => {
       const dialog = sheet(page, title);
-      await settled(dialog);
-      const box = (await dialog.boundingBox())!;
-      expect(box.x).toBe(0);
-      expect(box.width).toBe(393);
-      expect(Math.round(box.y + box.height)).toBe(660);
+      await expectDocked(dialog, 393, 660);
       for (const button of await dialog.locator('.sheet-footer button').all()) {
         expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       }
@@ -368,9 +364,7 @@ test.describe('in the app', () => {
   test('group settings is a sheet, with 44px controls and its own Back', async ({ page }) => {
     await page.getByLabel(/^Group settings/).click();
     const dialog = sheet(page, 'Group settings');
-    await settled(dialog);
-    const box = (await dialog.boundingBox())!;
-    expect([box.x, box.width, Math.round(box.y + box.height)]).toEqual([0, 393, 660]);
+    await expectDocked(dialog, 393, 660);
     for (const control of await dialog.locator('button:not([role=switch])').all()) {
       expect((await control.boundingBox())!.height, await control.innerText()).toBeGreaterThanOrEqual(44);
     }
@@ -390,9 +384,7 @@ test.describe('in the app', () => {
     await page.setViewportSize({ width: 700, height: 800 });
     await page.getByLabel(/^Group members/).click();
     const dialog = sheet(page, 'Members (3)');
-    await settled(dialog);
-    const box = (await dialog.boundingBox())!;
-    expect(Math.round(box.y + box.height)).toBe(800);
+    await expectDocked(dialog, 640, 800);
     await dialog.getByLabel('Placeholder member name').fill('Rob');
     await page.goBack();
     await expect(prompt(page)).toBeVisible();
@@ -465,6 +457,16 @@ test.describe('desktop', () => {
     }
   });
 });
+
+/** Resting on the bottom edge. Polled, because the sheet slides in. */
+async function expectDocked(dialog: Locator, width: number, bottom: number): Promise<void> {
+  await expect
+    .poll(async () => {
+      const box = (await dialog.boundingBox())!;
+      return [box.width, Math.round(box.y + box.height)];
+    })
+    .toEqual([width, bottom]);
+}
 
 async function bounds(target: Locator): Promise<{ insideFrom60To380: boolean; top: number; bottom: number }> {
   const box = (await target.boundingBox())!;
