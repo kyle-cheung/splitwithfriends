@@ -4,10 +4,17 @@ All monetary math is deterministic and exact using integer minor units (`int64` 
 
 ## Currency Registry & Parsing Parity
 
-Both [`internal/domain/currency.go`](../internal/domain/currency.go) and [`web/src/lib/currency.ts`](../web/src/lib/currency.ts) share an identical 15-currency registry:
+[`internal/domain/currency.go`](../internal/domain/currency.go) is the single source of truth for the registry: all **153 active ISO 4217 currencies** (per CLDR 48 territory data, every one priced by the FX provider). `go generate ./internal/domain` runs [`cmd/gencurrencies`](../cmd/gencurrencies/main.go) to write the frontend copy, [`web/src/lib/currencyData.generated.ts`](../web/src/lib/currencyData.generated.ts), which [`web/src/lib/currency.ts`](../web/src/lib/currency.ts) consumes; `TestGeneratedFileIsCurrent` fails if it is stale.
 
-- **2-decimal currencies (minor unit = 1/100):** `USD` (`$`), `CAD` (`CA$`), `EUR` (`€`), `GBP` (`£`), `AUD` (`A$`), `CHF` (`CHF`), `SGD` (`S$`), `NZD` (`NZ$`), `MXN` (`MX$`), `THB` (`฿`).
-- **0-decimal currencies (minor unit = 1 whole unit):** `VND` (`₫`), `JPY` (`¥`), `KRW` (`₩`), `IDR` (`Rp`), `TWD` (`NT$`).
+- **Ordering:** the 15 launch currencies first (`USD`, `CAD`, `EUR`, `GBP`, `AUD`, `CHF`, `SGD`, `NZD`, `MXN`, `THB`, `VND`, `JPY`, `KRW`, `IDR`, `TWD`), then the rest alphabetically.
+- **Decimals:** from CLDR (`0`, `2`, or `3` — e.g. `KWD`, `BHD`, `JOD`, `OMR`, `TND`, `LYD` use 3). The launch entries are frozen (`TWD` stays `0`); **never change `Decimals` for an existing currency** because stored `*_minor` amounts depend on it.
+- **Symbols:** CLDR `en` standard symbol, or the narrow symbol when it is unique in the registry (`₹`, `zł`, `₺`); otherwise the ISO code. Formatting (Go `symbolNeedsSpace` / TS `symbolPrefix`) keeps currency-sign symbols tight (`$12.50`, `₹12.50`) and separates letter symbols with a space (`CHF 12.50`, `Rp 250,000`, `KWD 12.345`).
+- **Country map:** `domain.CurrencyForCountry` (ISO 3166 alpha-2 → main tender currency from CLDR; `PA`/`ZW` map to `USD`) powers user default-currency inference (see below) and is generated into the same TS file.
+
+### User Default Currency
+- `users.default_currency` (`007_user_default_currency.sql`, default `'USD'`) prefills `default_currency` / `available_currencies` in `CreateGroupModal`. It never affects existing groups or ledgers.
+- **Detection at signup (frontend, `web/src/lib/detectCurrency.ts`):** time zone country first (`Intl` time zone → country via `timezoneCountry.generated.ts`, built from CLDR BCP 47 zone keys by `web/scripts/gen-timezone-country.mjs`, including legacy aliases like `Asia/Calcutta`), then `navigator.languages` regions, then `USD`. Sent as `default_currency` on register and as `?currency=` on `GET /api/v1/auth/google/start`.
+- **Server fallback:** when register omits `default_currency` (API clients), or a new Google account has no `currency` in its state cookie, `domain.InferCurrencyFromAcceptLanguage` uses the first `Accept-Language` tag with a known region, else `USD`.
 
 ### Bounds & Exact Parsing
 - **Upper cap:** `domain.MaxAmountMinor = 1_000_000_000_000_000` (1 quadrillion minor units) prevents `int64` overflow during ledger accumulation while supporting large 0-decimal totals (e.g., VND).
@@ -66,7 +73,7 @@ Both transfer graphs are always computed and returned in `GET /api/v1/groups/{id
 Canonical per-currency minor-unit ledgers (`currencies[]`) and settlements are **never** altered by FX conversion — all settlements execute strictly in each debt's original `settle_currency`. Alongside `currencies[]`, `GET /api/v1/groups/{id}/balances` (and `GET /api/v1/groups/{id}/digest`) returns an additive `unified_summary` converted into `group.default_currency`:
 
 - **Providers & Persistent SQLite Cache (`fx_rates` table, `002_fx_rates.sql`):**
-  - Primary provider: jsDelivr `@fawazahmed0/currency-api@{date}/v1/currencies/{base}.json` (covers all 15 supported currencies including `VND` and `TWD`), with automatic fallback to the Cloudflare Pages mirror (`{date}.currency-api.pages.dev`) and Frankfurter/ECB (`api.frankfurter.app`, historical data back to 1999 for 13 ECB currencies).
+  - Primary provider: jsDelivr `@fawazahmed0/currency-api@{date}/v1/currencies/{base}.json` (covers every supported currency, including `VND` and `TWD`), with automatic fallback to the Cloudflare Pages mirror (`{date}.currency-api.pages.dev`) and Frankfurter/ECB (`api.frankfurter.app`, historical data back to 1999 for 13 ECB currencies).
   - Rates are fetched using `group.default_currency` as base so multiple foreign currencies on the same date share a single HTTP request, stored as exact decimal strings (`rate_decimal`) preserving >=12 significant digits (avoiding micro-unit precision loss on `VND`/`IDR`), and persisted in both `(base, quote)` and `(quote, base)` directions in SQLite.
   - All outbound HTTP fetches run strictly outside SQLite transactions with singleflight deduplication, strict per-attempt (`1.5s`), per-fetch (`4s`), and batch (`4.5s`) timeouts, 1 MiB body caps, same-host HTTPS redirect enforcement, and graceful offline fallback to the nearest cached date in SQLite (`is_stale: true`) or `missing_currencies` without ever failing the balances endpoint.
 - **Zero Ghost FX Balances & Historical Weighting (`split.ComputeCurrencyDateWeights`):**
@@ -102,7 +109,7 @@ Implemented in [`internal/store/expenses.go`](../internal/store/expenses.go) (`P
   - Rejects edits changing `paid_by_member_id` or `settle_currency` (`409 EXPENSE_HAS_SETTLEMENTS`).
   - Rejects removing any participant with `settled_minor > 0` or reducing any participant's `share_minor < settled_minor` (`409 EXPENSE_HAS_SETTLEMENTS`).
   - Rejects `SoftDeleteExpense` and `BulkSoftDeleteExpenses` (`409 EXPENSE_HAS_SETTLEMENTS`).
-  - Rejects `BulkUpdateExpenses` changing `paid_by_member_id`, `settle_currency`, or `split_type` on any settled expense (and always rejects bulk converting `split_type` to/from `itemized` with `409 CANNOT_BULK_CONVERT_ITEMIZED`).
+  - Rejects `BulkUpdateExpenses` changing `paid_by_member_id`, `settle_currency`, or `split_type` on any settled expense (and always rejects bulk converting `split_type` to/from `itemized` with `409 CANNOT_BULK_CONVERT_ITEMIZED`). Bulk currency changes keep the stored `*_minor` integers, so they are rejected with `409 CURRENCY_PRECISION_MISMATCH` when the paid or settle currency would change decimal places (e.g. `JPY` → `USD`/`KWD`); same-precision moves (`JPY` → `KRW`, `USD` → `EUR`) are allowed.
   - **Itemized expenses:** Editing items, unit claims, payer, or extra charges immediately recompiles `expense_splits` in place and rejects (`409 EXPENSE_HAS_SETTLEMENTS`) any mutation that changes `paid_by_member_id` while settled, drops a settled participant, or lowers any participant's `share_minor < settled_minor`. Combined with settlement-stable rounding (where claiming unclaimed items never shifts an already-settled member's share), this protects settled members cleanly without needing locking or finalization.
   - Users must void linked settlements first before making destructive edits or deleting.
 - Kept splits are updated **in place** (via `UPDATE expense_splits`, not delete-and-reinsert) to preserve `settlement_splits` foreign-key references.

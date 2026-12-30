@@ -59,6 +59,19 @@ func TestCurrencyRegistry(t *testing.T) {
 	if len(list) < len(required) {
 		t.Fatalf("expected at least %d supported currencies, got %d", len(required), len(list))
 	}
+	seen := make(map[string]bool, len(list))
+	for _, info := range list {
+		if seen[info.Code] {
+			t.Errorf("duplicate currency %s", info.Code)
+		}
+		seen[info.Code] = true
+		if len(info.Code) != 3 || info.Name == "" || info.Symbol == "" {
+			t.Errorf("incomplete currency entry %+v", info)
+		}
+		if info.Decimals < 0 || info.Decimals > 3 {
+			t.Errorf("currency %s has unsupported decimals %d", info.Code, info.Decimals)
+		}
+	}
 	list[0].Code = "MUTATED"
 	if info, ok := LookupCurrency("USD"); !ok || info.Code != "USD" {
 		t.Errorf("mutating SupportedCurrencies() affected registry")
@@ -94,7 +107,13 @@ func TestFormatMinor(t *testing.T) {
 		{1000, "JPY", "¥1,000"},
 		{-3200, "JPY", "-¥3,200"},
 		{50000, "KRW", "₩50,000"},
-		{250000, "IDR", "Rp250,000"},
+		{250000, "IDR", "Rp 250,000"},
+		{1250, "INR", "₹12.50"},
+		{1250, "PLN", "zł 12.50"},
+		{1250, "AED", "AED 12.50"},
+		{12345, "KWD", "KWD 12.345"},
+		{-1250, "HKD", "-HK$12.50"},
+		{1250, "XCG", "Cg. 12.50"},
 		{1500, "TWD", "NT$1,500"},
 		{1250, "usd", "$12.50"},
 		{1250, "XYZ", "XYZ 12.50"},

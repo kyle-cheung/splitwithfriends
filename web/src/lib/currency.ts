@@ -1,32 +1,31 @@
+import type { PopoverSelectOption } from './components/PopoverSelect.svelte';
+import { CURRENCY_DATA } from './currencyData.generated';
+
 export interface CurrencyInfo {
   code: string;
   name: string;
   symbol: string;
-  decimals: 0 | 2;
+  decimals: number;
 }
 
-export const CURRENCIES: Record<string, CurrencyInfo> = {
-  // 2-decimal currencies
-  USD: { code: 'USD', name: 'US Dollar', symbol: '$', decimals: 2 },
-  CAD: { code: 'CAD', name: 'Canadian Dollar', symbol: 'CA$', decimals: 2 },
-  EUR: { code: 'EUR', name: 'Euro', symbol: '€', decimals: 2 },
-  GBP: { code: 'GBP', name: 'British Pound', symbol: '£', decimals: 2 },
-  AUD: { code: 'AUD', name: 'Australian Dollar', symbol: 'A$', decimals: 2 },
-  CHF: { code: 'CHF', name: 'Swiss Franc', symbol: 'CHF ', decimals: 2 },
-  SGD: { code: 'SGD', name: 'Singapore Dollar', symbol: 'S$', decimals: 2 },
-  NZD: { code: 'NZD', name: 'New Zealand Dollar', symbol: 'NZ$', decimals: 2 },
-  MXN: { code: 'MXN', name: 'Mexican Peso', symbol: 'MX$', decimals: 2 },
-  THB: { code: 'THB', name: 'Thai Baht', symbol: '฿', decimals: 2 },
-
-  // 0-decimal currencies
-  VND: { code: 'VND', name: 'Vietnamese Dong', symbol: '₫', decimals: 0 },
-  JPY: { code: 'JPY', name: 'Japanese Yen', symbol: '¥', decimals: 0 },
-  KRW: { code: 'KRW', name: 'South Korean Won', symbol: '₩', decimals: 0 },
-  IDR: { code: 'IDR', name: 'Indonesian Rupiah', symbol: 'Rp', decimals: 0 },
-  TWD: { code: 'TWD', name: 'New Taiwan Dollar', symbol: 'NT$', decimals: 0 },
-};
+/** Every supported currency, keyed by ISO code (generated from internal/domain). */
+export const CURRENCIES: Record<string, CurrencyInfo> = Object.fromEntries(
+  CURRENCY_DATA.map((c) => [c.code, { ...c }]),
+);
 
 export const CURRENCY_LIST: CurrencyInfo[] = Object.values(CURRENCIES);
+
+/** PopoverSelect options for every currency, searchable by code, name ("yen"), or symbol. */
+export const CURRENCY_OPTIONS: PopoverSelectOption[] = CURRENCY_LIST.map((c) => ({
+  value: c.code,
+  label: c.code,
+  sublabel: c.name,
+  badge: c.symbol !== c.code ? c.symbol : undefined,
+}));
+
+export function isSupportedCurrency(code: string | null | undefined): boolean {
+  return !!code && Object.hasOwn(CURRENCIES, code.trim().toUpperCase());
+}
 
 export function getCurrencyInfo(code: string): CurrencyInfo {
   const upper = (code || 'USD').trim().toUpperCase();
@@ -34,10 +33,24 @@ export function getCurrencyInfo(code: string): CurrencyInfo {
     CURRENCIES[upper] ?? {
       code: upper,
       name: upper,
-      symbol: `${upper} `,
+      symbol: upper,
       decimals: 2,
     }
   );
+}
+
+/**
+ * Symbol as printed before a number: "$" and "₹" stay tight, letter symbols get a
+ * space ("CHF ", "Rp "). Mirrors symbolNeedsSpace in internal/domain/currency.go.
+ */
+export function symbolPrefix(info: CurrencyInfo): string {
+  return /\p{Sc}$/u.test(info.symbol) ? info.symbol : `${info.symbol} `;
+}
+
+/** Empty-input placeholder with the currency's decimal places ("0", "0.00", "0.000"). */
+export function amountPlaceholder(code: string): string {
+  const { decimals } = getCurrencyInfo(code);
+  return decimals > 0 ? `0.${'0'.repeat(decimals)}` : '0';
 }
 
 export interface FormatMinorOptions {
@@ -65,7 +78,7 @@ export function formatMinor(
 
   const sign = safeMinor < 0 ? '-' : options.signed && safeMinor > 0 ? '+' : '';
   const suffix = options.showCode ? ` ${info.code}` : '';
-  return `${sign}${info.symbol}${formattedNumber}${suffix}`;
+  return `${sign}${symbolPrefix(info)}${formattedNumber}${suffix}`;
 }
 
 /**

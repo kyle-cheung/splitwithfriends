@@ -8,7 +8,7 @@ Receipt Club compiles a Svelte 5 SPA into `web/dist` and embeds it inside a sing
 cmd/server/main.go          # Process entrypoint: slog JSON logger, config, store, HTTP server, graceful shutdown
 internal/
   config/                   # Env var loading (PORT, DB_PATH, APP_ENV, BASE_URL, SECURE_COOKIES, FX_DISABLED, receipt AI vars)
-  domain/                   # Core structs, enums, 15-currency registry, exact int64 money parsing/formatting
+  domain/                   # Core structs, enums, ISO 4217 currency registry + country map, exact int64 money parsing/formatting
   split/                    # Pure-logic Split Engine (equal/exact/percentage/itemized/backfill) & Ledger/Balances engine
   fx/                       # Historical daily FX providers, singleflight cache service & exact big.Rat conversions
   receipt/                  # Multimodal AI receipt extraction (Gemini/OpenAI/Mock), image validation & deterministic reconciliation
@@ -21,6 +21,7 @@ internal/
       004_expense_audit_events.sql # Per-expense immutable audit trail table + hash chain + indexes
       005_group_emoji.sql          # Optional persisted group emoji column (`groups.emoji`)
       006_oauth_identities.sql     # External OAuth/OIDC identities (user_identities) + user_id index
+      007_user_default_currency.sql # users.default_currency (prefills new groups)
     audit.go                       # Transactional audit event writer & paginated history query
   api/                      # HTTP router, middleware, rate limiter, idempotency, handlers, OpenAPI 3.1, SPA server
 web/
@@ -73,9 +74,9 @@ Managed in [`internal/store/db.go`](../internal/store/db.go):
 - **Embedded migrations:** `//go:embed migrations/*.sql` runs pending files alphabetically inside per-file transactions, tracked in `schema_migrations(version, applied_at)`. Before applying pending migrations, the runner executes `PRAGMA foreign_keys=OFF;` outside transactions so SQLite table rebuilds (e.g., rebuilding `expenses` in `003_itemized_expenses.sql`) succeed cleanly, then immediately re-enables `PRAGMA foreign_keys=ON;` and validates `PRAGMA foreign_key_check;` (aborting startup if any violation exists).
 - **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`, `itm_`, `rcp_`, `evt_`).
 
-## Relational Schema (18 Tables Across 6 Migrations)
+## Relational Schema (18 Tables Across 7 Migrations)
 
-Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql), [`internal/store/migrations/005_group_emoji.sql`](../internal/store/migrations/005_group_emoji.sql), and [`internal/store/migrations/006_oauth_identities.sql`](../internal/store/migrations/006_oauth_identities.sql) (`schema_migrations` plus 17 application tables):
+Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql), [`internal/store/migrations/005_group_emoji.sql`](../internal/store/migrations/005_group_emoji.sql), [`internal/store/migrations/006_oauth_identities.sql`](../internal/store/migrations/006_oauth_identities.sql), and [`internal/store/migrations/007_user_default_currency.sql`](../internal/store/migrations/007_user_default_currency.sql) (`schema_migrations` plus 17 application tables):
 
 ```text
 users (1) ──< user_identities (provider, provider_subject)
@@ -96,7 +97,7 @@ users (1) ──< user_identities (provider, provider_subject)
 
 | Table | Purpose & Key Columns |
 | :--- | :--- |
-| `users` | Registered accounts (`id`, `name`, `email` UNIQUE, `password_hash` — empty string for SSO-only accounts, `payment_method`, `payment_handle`). |
+| `users` | Registered accounts (`id`, `name`, `email` UNIQUE, `password_hash` — empty string for SSO-only accounts, `payment_method`, `payment_handle`, `default_currency` ISO code used to prefill new groups). |
 | `user_identities` | Linked OAuth/OIDC identities (`id` `oid_`, `provider` `'google'`, `provider_subject`, `user_id` FK → `users(id)`, `email`, `UNIQUE(provider, provider_subject)`). |
 | `sessions` | Browser sessions keyed by SHA-256 `token_hash` (`user_id`, `csrf_token`, `expires_at`). |
 | `api_tokens` | Scoped personal access tokens (`id`, `user_id`, `name`, `token_prefix`, `token_hash` UNIQUE, `scopes` JSON array, `last_used_at`, `revoked_at`). |

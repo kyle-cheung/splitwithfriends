@@ -136,8 +136,8 @@ func TestGoogleOAuth_ProvidersAndEndToEndFlow(t *testing.T) {
 		t.Fatalf("expected google=true password=true, got %+v", prov)
 	}
 
-	// Step A: Start OAuth preserving /join/<token>.
-	startRec := doJSONReq(t, handler, http.MethodGet, "/api/v1/auth/google/start?next=/join/secret_invite_tok", nil, nil)
+	// Step A: Start OAuth preserving /join/<token> and carrying the detected signup currency.
+	startRec := doJSONReq(t, handler, http.MethodGet, "/api/v1/auth/google/start?next=/join/secret_invite_tok&currency=gbp", nil, nil)
 	if startRec.Code != http.StatusFound {
 		t.Fatalf("expected 302 from /google/start, got %d: %s", startRec.Code, startRec.Body.String())
 	}
@@ -189,6 +189,9 @@ func TestGoogleOAuth_ProvidersAndEndToEndFlow(t *testing.T) {
 	if meResp.User == nil || meResp.User.Email != "kyle@example.com" || meResp.CSRFToken == "" {
 		t.Fatalf("unexpected /auth/me response: %+v", meResp)
 	}
+	if meResp.User.DefaultCurrency != "GBP" {
+		t.Fatalf("expected new Google user default_currency GBP from start ?currency=, got %q", meResp.User.DefaultCurrency)
+	}
 
 	// Step D: Returning Google sign-in does NOT append ?welcome=1.
 	startRec2 := doJSONReq(t, handler, http.MethodGet, "/api/v1/auth/google/start?next=/e/share_abc", nil, nil)
@@ -232,7 +235,7 @@ func TestGoogleOAuth_ProvidersAndEndToEndFlow(t *testing.T) {
 
 	// Step H: First-time Google link to an existing password account redirects with ?linked=1.
 	emailVerified = true
-	if _, err := authSvc.CreateUser(context.Background(), "Pre Existing", "pre@example.com", "secret123", "venmo", "@pre"); err != nil {
+	if _, err := authSvc.CreateUser(context.Background(), "Pre Existing", "pre@example.com", "secret123", "venmo", "@pre", ""); err != nil {
 		t.Fatalf("create pre-existing password user: %v", err)
 	}
 	mockSub = "google-user-pre-99"
@@ -431,7 +434,7 @@ func TestSecurityHardening_ClientIPModesAndPasswordToggleAndGlobalScanCap(t *tes
 
 	var tokens []string
 	for i, email := range []string{"u1@example.com", "u2@example.com", "u3@example.com"} {
-		u, err := authSvc.CreateUser(context.Background(), "User", email, "password123", "", "")
+		u, err := authSvc.CreateUser(context.Background(), "User", email, "password123", "", "", "")
 		if err != nil {
 			t.Fatalf("create user %d: %v", i, err)
 		}
@@ -488,7 +491,7 @@ func TestSecurityHardening_SanitizeNextPathAndSessionRevocationRace(t *testing.T
 	authSvc := auth.NewService(st)
 	ctx := context.Background()
 
-	victim, err := authSvc.CreateUser(ctx, "Victim", "victim@example.com", "attacker-pw-123", "venmo", "@attacker")
+	victim, err := authSvc.CreateUser(ctx, "Victim", "victim@example.com", "attacker-pw-123", "venmo", "@attacker", "")
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
@@ -506,7 +509,7 @@ func TestSecurityHardening_SanitizeNextPathAndSessionRevocationRace(t *testing.T
 	}
 
 	// Victim completes first Google link -> wipes password_hash, sessions, tokens, payout.
-	res, err := authSvc.FindOrCreateOAuthUser(ctx, "google", "google-sub-victim", "victim@example.com", "Victim")
+	res, err := authSvc.FindOrCreateOAuthUser(ctx, "google", "google-sub-victim", "victim@example.com", "Victim", "")
 	if err != nil {
 		t.Fatalf("first google link: %v", err)
 	}
@@ -515,7 +518,7 @@ func TestSecurityHardening_SanitizeNextPathAndSessionRevocationRace(t *testing.T
 	}
 
 	// In-flight profile/payout write with revoked session hash MUST fail with ErrSessionNotFound.
-	if _, err := authSvc.UpdateUserProfileForSession(ctx, victim.ID, attackerSessHash, "Victim", "venmo", "@attacker-again"); !errors.Is(err, auth.ErrSessionNotFound) {
+	if _, err := authSvc.UpdateUserProfileForSession(ctx, victim.ID, attackerSessHash, "Victim", "venmo", "@attacker-again", "USD"); !errors.Is(err, auth.ErrSessionNotFound) {
 		t.Fatalf("expected ErrSessionNotFound on revoked session profile update, got %v", err)
 	}
 

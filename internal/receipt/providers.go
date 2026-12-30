@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
+	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
 const (
@@ -25,17 +26,29 @@ const (
 	maxProviderResponseBytes = 2 * 1024 * 1024 // 2 MiB safety cap on provider responses
 )
 
-const extractionSystemPrompt = `You are a precision receipt parser for an expense-splitting app.
+var extractionSystemPrompt = fmt.Sprintf(`You are a precision receipt parser for an expense-splitting app.
 Extract all visible information from the receipt image strictly following the output JSON schema.
 
 Rules:
 1. Represent EVERY monetary amount and quantity as a plain decimal string (for example "14.50", "1", "4", "50000"). NEVER output numbers as JSON floats or include currency symbols or thousands commas inside numeric strings.
-2. For zero-decimal currencies (JPY, VND, KRW, IDR, TWD), output integer strings without decimal points (for example "1200", "50000").
+2. Use the currency's decimal places. For zero-decimal currencies (%s), output integer strings without decimal points (for example "1200", "50000"). For three-decimal currencies (%s), keep up to 3 decimals (for example "1.250").
 3. Set "currency" to the 3-letter uppercase ISO 4217 code (for example "USD", "EUR", "JPY", "VND"), or "" if the currency cannot be determined.
 4. Set "expense_date" to YYYY-MM-DD, or "" if no clear date is printed on the receipt.
 5. Extract each line item exactly as printed. When a line shows a quantity greater than 1 (for example "4 Pitchers of Beer @ 18.00 = 72.00"), set quantity="4", unit_price="18.00", total_price="72.00". If no unit price is shown, set unit_price="". If no quantity is shown, set quantity="1".
 6. Set "discount" to a positive decimal string (for example "5.00") if a discount/coupon is present, or "" if none.
-7. NEVER invent, guess, or adjust any line item price, tax, tip, fee, subtotal, or total to make arithmetic add up. Always copy the exact printed numbers. If text is blurry, cut off, or ambiguous, leave the unreadable field as "", set confidence to "low", and explain in "notes".`
+7. NEVER invent, guess, or adjust any line item price, tax, tip, fee, subtotal, or total to make arithmetic add up. Always copy the exact printed numbers. If text is blurry, cut off, or ambiguous, leave the unreadable field as "", set confidence to "low", and explain in "notes".`, currencyCodesWithDecimals(0), currencyCodesWithDecimals(3))
+
+// currencyCodesWithDecimals lists supported currency codes with the given minor-unit
+// precision, e.g. "JPY, VND, ..." for 0.
+func currencyCodesWithDecimals(decimals int) string {
+	var codes []string
+	for _, c := range domain.SupportedCurrencies() {
+		if c.Decimals == decimals {
+			codes = append(codes, c.Code)
+		}
+	}
+	return strings.Join(codes, ", ")
+}
 
 const extractionUserPrompt = "Extract the merchant, date, currency, every line item, subtotal, tax, tip, fee, discount, and total from this receipt image."
 

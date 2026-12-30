@@ -460,7 +460,7 @@ func TestIdempotencyMiddleware(t *testing.T) {
 	})))
 
 	// Create two users and their API tokens.
-	alice, err := env.authSvc.CreateUser(t.Context(), "Alice", "alice@example.com", "password123", "", "")
+	alice, err := env.authSvc.CreateUser(t.Context(), "Alice", "alice@example.com", "password123", "", "", "")
 	if err != nil {
 		t.Fatalf("create alice: %v", err)
 	}
@@ -469,7 +469,7 @@ func TestIdempotencyMiddleware(t *testing.T) {
 		t.Fatalf("create alice token: %v", err)
 	}
 
-	bob, err := env.authSvc.CreateUser(t.Context(), "Bob", "bob@example.com", "password123", "", "")
+	bob, err := env.authSvc.CreateUser(t.Context(), "Bob", "bob@example.com", "password123", "", "", "")
 	if err != nil {
 		t.Fatalf("create bob: %v", err)
 	}

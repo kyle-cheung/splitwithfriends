@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { getGoogleAuthStartUrl } from '../api/client';
+  import { detectHomeCurrency } from '../detectCurrency';
 
   interface Props {
     nextPath?: string;
@@ -9,6 +10,8 @@
     variant?: 'primary' | 'outline';
     pill?: boolean;
     label?: string;
+    /** Default currency for a new account; detected from the browser when omitted. */
+    currency?: string;
   }
 
   let {
@@ -18,6 +21,7 @@
     variant = 'outline',
     pill = false,
     label = 'Continue with Google',
+    currency,
   }: Props = $props();
 
   let redirecting = $state(false);
@@ -52,7 +56,7 @@
   function handleContinueWithGoogle(): void {
     if (disabled || redirecting) return;
     redirecting = true;
-    const url = getGoogleAuthStartUrl(resolveNextPath());
+    const url = getGoogleAuthStartUrl(resolveNextPath(), currency ?? detectHomeCurrency());
     window.location.assign(url);
   }
 </script>

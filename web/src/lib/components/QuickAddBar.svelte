@@ -14,6 +14,7 @@
     getCurrencyInfo,
     minorToInputString,
     parseToMinor,
+    amountPlaceholder,
   } from '../currency';
   import type {
     CreateExpensePayload,
@@ -482,7 +483,9 @@
     const paidMajor = paidMinor / paidFactor;
     const settleMajor = manualSettleMinor / settleFactor;
     if (paidMajor <= 0) return null;
-    return Math.round((settleMajor / paidMajor) * 1_000_000);
+    // Rates below 0.0000005 (e.g. IRR -> KWD) round to 0 micros; send no rate rather than 0.
+    const micros = Math.round((settleMajor / paidMajor) * 1_000_000);
+    return micros > 0 ? micros : null;
   }
 
   function formatLocalDate(d: Date = new Date()): string {
@@ -663,7 +666,7 @@
         type="text"
         inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
         class="qa-amount-input mono-num {amountError ? 'is-invalid' : ''}"
-        placeholder={getCurrencyInfo(paidCurrency).decimals === 0 ? '0' : '0.00'}
+        placeholder={amountPlaceholder(paidCurrency)}
         aria-label="Expense amount"
         aria-invalid={amountError ? 'true' : undefined}
         aria-describedby={amountError ? desktopAmountErrorId : undefined}
@@ -768,7 +771,7 @@
                 type="text"
                 inputmode={getCurrencyInfo(group.default_currency).decimals === 0 ? 'numeric' : 'decimal'}
                 class="qa-fx-input mono-num"
-                placeholder={getCurrencyInfo(group.default_currency).decimals === 0 ? '0' : '0.00'}
+                placeholder={amountPlaceholder(group.default_currency)}
                 aria-label="Settled amount in {group.default_currency}"
                 aria-invalid={settleAmountError ? 'true' : undefined}
                 aria-describedby={settleAmountError ? desktopFxErrorId : undefined}
@@ -914,7 +917,7 @@
               inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
               enterkeyhint={title.trim() ? 'done' : 'next'}
               class="qa-amount-input mono-num {amountError ? 'is-invalid' : ''}"
-              placeholder={getCurrencyInfo(paidCurrency).decimals === 0 ? '0' : '0.00'}
+              placeholder={amountPlaceholder(paidCurrency)}
               aria-invalid={amountError ? 'true' : undefined}
               aria-describedby={amountError ? mobileAmountErrorId : undefined}
               autocomplete="off"
@@ -967,7 +970,7 @@
                     type="text"
                     inputmode={getCurrencyInfo(group.default_currency).decimals === 0 ? 'numeric' : 'decimal'}
                     class="qa-amount-input mono-num"
-                    placeholder={getCurrencyInfo(group.default_currency).decimals === 0 ? '0' : '0.00'}
+                    placeholder={amountPlaceholder(group.default_currency)}
                     aria-label="Settled amount in {group.default_currency}"
                     aria-invalid={settleAmountError ? 'true' : undefined}
                     aria-describedby={settleAmountError ? mobileFxErrorId : undefined}

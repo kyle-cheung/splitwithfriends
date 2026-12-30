@@ -43,7 +43,7 @@ func newLedgerTestEnv(t *testing.T) *ledgerTestEnv {
 
 func (e *ledgerTestEnv) createUserWithToken(t *testing.T, name, email, payMethod, payHandle string, scopes []string) (*domain.User, string) {
 	t.Helper()
-	u, err := e.authSvc.CreateUser(t.Context(), name, email, "password123", payMethod, payHandle)
+	u, err := e.authSvc.CreateUser(t.Context(), name, email, "password123", payMethod, payHandle, "")
 	if err != nil {
 		t.Fatalf("create user %s: %v", email, err)
 	}
@@ -805,5 +805,38 @@ func TestScopeEnforcementOnExpensesSettlementsAndBalances(t *testing.T) {
 	rec = doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g1+"/settlements", map[string]any{}, authHeaders(readOnlyTok))
 	if rec.Code != http.StatusForbidden || decodeErrorEnvelope(t, rec).Error.Details["required_scope"] != auth.ScopeWriteSettlements {
 		t.Fatalf("expected 403 INSUFFICIENT_SCOPE write:settlements, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Bulk currency changes keep the stored minor-unit integers, so they must not cross
+// currencies with different decimal places (1000 JPY would silently become 1.000 KWD).
+func TestBulkUpdateRejectsCurrencyPrecisionChange(t *testing.T) {
+	env := newLedgerTestEnv(t)
+	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
+	groupID := env.seedGroupWithCurrencies(t, "Trip", "JPY", []string{"JPY", "KRW", "USD", "KWD"}, true, alice.ID)
+	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
+
+	create := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title": "Ramen", "paid_currency": "JPY", "paid_amount_minor": 1000,
+		"paid_by_member_id": aliceMem, "split_type": "equal",
+	}, authHeaders(aliceTok))
+	var exp expenseResponse
+	_ = json.Unmarshal(create.Body.Bytes(), &exp)
+
+	for _, target := range []string{"KWD", "USD"} {
+		rec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+groupID+"/expenses/bulk", map[string]any{
+			"expense_ids": []string{exp.ID}, "paid_currency": target,
+		}, authHeaders(aliceTok))
+		if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "CURRENCY_PRECISION_MISMATCH" {
+			t.Fatalf("bulk JPY -> %s: expected 409 CURRENCY_PRECISION_MISMATCH, got %d: %s", target, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Same precision (JPY -> KRW, both 0 decimals) is still allowed.
+	rec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+groupID+"/expenses/bulk", map[string]any{
+		"expense_ids": []string{exp.ID}, "paid_currency": "KRW",
+	}, authHeaders(aliceTok))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bulk JPY -> KRW: expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

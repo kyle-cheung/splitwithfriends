@@ -3,6 +3,8 @@
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
+  import { CURRENCY_OPTIONS } from '../currency';
+  import { detectHomeCurrency } from '../detectCurrency';
   import {
     appState,
     AUTH_PAYMENT_METHOD_OPTIONS,
@@ -40,12 +42,13 @@
 
   let mode = $state<'login' | 'register'>('login');
   let showEmailForm = $state(false);
-  let showOptionalPayout = $state(false);
+  let showAdvanced = $state(false);
   let name = $state('');
   let email = $state('');
   let password = $state('');
   let paymentMethod = $state<PaymentMethod>('');
   let paymentHandle = $state('');
+  let defaultCurrency = $state(detectHomeCurrency());
   let submitting = $state(false);
   let errorMessage = $state('');
 
@@ -120,6 +123,7 @@
           name: trimmedName,
           email: trimmedEmail,
           password,
+          default_currency: defaultCurrency,
           ...(effectivePaymentMethod
             ? {
                 payment_method: effectivePaymentMethod,
@@ -185,7 +189,13 @@
       <!-- Sleek Linear-style primary choice view -->
       <div class="choice-stack">
         {#if googleEnabled}
-          <GoogleContinueButton variant="primary" pill {nextPath} disabled={submitting} />
+          <GoogleContinueButton
+            variant="primary"
+            pill
+            {nextPath}
+            currency={defaultCurrency}
+            disabled={submitting}
+          />
         {/if}
 
         {#if passwordEnabled}
@@ -267,25 +277,42 @@
         />
 
         {#if mode === 'register'}
-          {#if !showOptionalPayout}
+          {#if !showAdvanced}
             <button
               type="button"
               class="payout-toggle"
-              onclick={() => (showOptionalPayout = true)}
+              onclick={() => (showAdvanced = true)}
             >
-              + Add default payout method (optional)
+              + Advanced settings
+              <span class="adv-summary">{defaultCurrency}</span>
             </button>
           {:else}
             <div class="payment-section">
-              <PopoverSelect
-                options={AUTH_PAYMENT_METHOD_OPTIONS}
-                value={paymentMethod}
-                onSelect={handlePaymentMethodSelect}
-                placeholder="Default payout method (optional)"
-                ariaLabel="Default payment method"
-                disabled={submitting}
-                class="auth-select-full"
-              />
+              <div class="adv-row">
+                <span class="adv-label">Default currency</span>
+                <PopoverSelect
+                  options={CURRENCY_OPTIONS}
+                  value={defaultCurrency}
+                  onSelect={(code) => (defaultCurrency = code)}
+                  searchable
+                  align="right"
+                  ariaLabel="Default currency"
+                  disabled={submitting}
+                  minWidth={232}
+                />
+              </div>
+
+              <div class="adv-row">
+                <span class="adv-label">Payout method <span class="adv-opt">(optional)</span></span>
+                <PopoverSelect
+                  options={AUTH_PAYMENT_METHOD_OPTIONS}
+                  value={paymentMethod}
+                  onSelect={handlePaymentMethodSelect}
+                  align="right"
+                  ariaLabel="Default payment method"
+                  disabled={submitting}
+                />
+              </div>
 
               {#if paymentMethod}
                 <input
@@ -546,16 +573,33 @@
     color: var(--ink-primary);
   }
 
+  .adv-summary {
+    margin-left: 6px;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .adv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 42px;
+  }
+
+  .adv-label {
+    font-size: 13px;
+    color: var(--ink-secondary);
+  }
+
+  .adv-opt {
+    color: var(--ink-muted);
+  }
+
   .payment-section {
     display: flex;
     flex-direction: column;
     gap: 8px;
-  }
-
-  .auth-form :global(.auth-select-full) {
-    width: 100%;
-    height: 42px;
-    border-radius: 10px;
   }
 
   .auth-submit-pill {
@@ -662,8 +706,7 @@
       font-size: 14px;
     }
 
-    .auth-input,
-    .auth-form :global(.auth-select-full) {
+    .auth-input {
       height: 44px;
       font-size: 14px;
     }
