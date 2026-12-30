@@ -1,7 +1,7 @@
 <script lang="ts">
   import AuthView from './AuthView.svelte';
   import Icon from './Icon.svelte';
-  import { api } from '../api/client';
+  import { api, APIError } from '../api/client';
   import { appState, extractErrorMessage, getInitials } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type { InvitePreviewResponse } from '../types';
@@ -20,9 +20,16 @@
   let actionError = $state('');
 
   let claimingMemberId = $state<string | null>(null);
+  let upgradingGuest = $state(false);
   let joiningNew = $state(false);
   let displayName = $state('');
   let addToHistorical = $state(false);
+
+  let existingGuestMemberId = $derived(
+    preview && !preview.already_member && preview.existing_guest_member_id
+      ? preview.existing_guest_member_id
+      : null,
+  );
 
   async function loadPreview(inviteToken: string): Promise<void> {
     loading = true;
@@ -84,8 +91,31 @@
     await loadPreview(token);
   }
 
+  async function handleUpgradeGuestSeat(): Promise<void> {
+    if (upgradingGuest || claimingMemberId || joiningNew || !preview || !existingGuestMemberId) {
+      return;
+    }
+    upgradingGuest = true;
+    actionError = '';
+    try {
+      const res = await api.join.join(token, {
+        claim_member_id: existingGuestMemberId,
+      });
+      await appState.loadGroups(res.group.id);
+      toast.success(`Joined "${res.group.name}"`);
+      navigateToApp(res.group.id);
+    } catch (err) {
+      actionError = extractErrorMessage(
+        err,
+        'Could not upgrade your guest seat to full group membership.',
+      );
+    } finally {
+      upgradingGuest = false;
+    }
+  }
+
   async function handleClaimSeat(memberId: string, memberName: string): Promise<void> {
-    if (claimingMemberId || joiningNew || !preview) return;
+    if (upgradingGuest || claimingMemberId || joiningNew || !preview) return;
     claimingMemberId = memberId;
     actionError = '';
     try {
@@ -94,7 +124,13 @@
       toast.success(`Claimed ${memberName}'s seat in "${res.group.name}"`);
       navigateToApp(res.group.id);
     } catch (err) {
-      actionError = extractErrorMessage(err, `Could not claim ${memberName}'s seat.`);
+      if (err instanceof APIError && err.code === 'SEAT_MERGE_CONFLICT') {
+        actionError =
+          err.message ||
+          `Cannot merge your guest seat with ${memberName}'s seat because both have overlapping expenses or settlements. Upgrade your existing guest seat instead.`;
+      } else {
+        actionError = extractErrorMessage(err, `Could not claim ${memberName}'s seat.`);
+      }
     } finally {
       claimingMemberId = null;
     }
@@ -102,7 +138,7 @@
 
   async function handleJoinAsNew(e: SubmitEvent): Promise<void> {
     e.preventDefault();
-    if (claimingMemberId || joiningNew || !preview) return;
+    if (upgradingGuest || claimingMemberId || joiningNew || !preview) return;
 
     const trimmedName = displayName.trim();
     if (!trimmedName) {
@@ -220,6 +256,35 @@
             </div>
           {/if}
 
+          <!-- Option 0: Upgrade existing expense_only guest seat -->
+          {#if existingGuestMemberId}
+            <div class="option-block">
+              <div class="option-head">
+                <h2 class="option-title">You already claimed a shared bill in this group</h2>
+                <p class="option-sub">
+                  Upgrade your guest seat for full access to {preview.group_name} while keeping all your existing claims and balances.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                class="btn btn-primary join-cta"
+                disabled={upgradingGuest || Boolean(claimingMemberId) || joiningNew}
+                onclick={handleUpgradeGuestSeat}
+              >
+                {upgradingGuest
+                  ? 'Upgrading your seat...'
+                  : 'Join group (upgrade your guest seat)'}
+              </button>
+            </div>
+
+            {#if preview.unclaimed_members.length > 0}
+              <div class="or-divider" aria-hidden="true">
+                <span>or merge with another unclaimed seat</span>
+              </div>
+            {/if}
+          {/if}
+
           <!-- Option 1: Claim existing placeholder seat -->
           {#if preview.unclaimed_members.length > 0}
             <div class="option-block">
@@ -235,7 +300,7 @@
                   <button
                     type="button"
                     class="seat-card"
-                    disabled={Boolean(claimingMemberId) || joiningNew}
+                    disabled={upgradingGuest || Boolean(claimingMemberId) || joiningNew}
                     onclick={() => handleClaimSeat(member.id, member.display_name)}
                   >
                     <span class="seat-avatar">{getInitials(member.display_name)}</span>
@@ -255,64 +320,68 @@
               </div>
             </div>
 
-            <div class="or-divider" aria-hidden="true">
-              <span>or join as a new member</span>
-            </div>
-          {/if}
-
-          <!-- Option 2: Join as new member -->
-          <form class="option-block" onsubmit={handleJoinAsNew} novalidate>
-            {#if preview.unclaimed_members.length === 0}
-              <div class="option-head">
-                <h2 class="option-title">Join {preview.group_name}</h2>
-                <p class="option-sub">
-                  Confirm how your name should appear in this group.
-                </p>
+            {#if !existingGuestMemberId}
+              <div class="or-divider" aria-hidden="true">
+                <span>or join as a new member</span>
               </div>
             {/if}
+          {/if}
 
-            <div class="field">
-              <label class="field-label" for="join-display-name">Display name</label>
-              <input
-                id="join-display-name"
-                class="input join-input"
-                type="text"
-                bind:value={displayName}
-                placeholder="Your name"
-                maxlength={60}
-                required
-                disabled={joiningNew || Boolean(claimingMemberId)}
-              />
-            </div>
+          <!-- Option 2: Join as new member (hidden when upgrading existing guest seat) -->
+          {#if !existingGuestMemberId}
+            <form class="option-block" onsubmit={handleJoinAsNew} novalidate>
+              {#if preview.unclaimed_members.length === 0}
+                <div class="option-head">
+                  <h2 class="option-title">Join {preview.group_name}</h2>
+                  <p class="option-sub">
+                    Confirm how your name should appear in this group.
+                  </p>
+                </div>
+              {/if}
 
-            {#if preview.backfill_eligible_expense_count > 0}
-              <label class="backfill-card">
+              <div class="field">
+                <label class="field-label" for="join-display-name">Display name</label>
                 <input
-                  type="checkbox"
-                  class="backfill-check"
-                  bind:checked={addToHistorical}
-                  disabled={joiningNew || Boolean(claimingMemberId)}
+                  id="join-display-name"
+                  class="input join-input"
+                  type="text"
+                  bind:value={displayName}
+                  placeholder="Your name"
+                  maxlength={60}
+                  required
+                  disabled={upgradingGuest || joiningNew || Boolean(claimingMemberId)}
                 />
-                <span class="backfill-copy">
-                  <span class="backfill-title">
-                    Add me to {preview.backfill_eligible_expense_count} historical "split equally with group"
-                    {preview.backfill_eligible_expense_count === 1 ? 'expense' : 'expenses'}
-                  </span>
-                  <span class="backfill-desc">
-                    Recalculates equal group shares so past group expenses include you.
-                  </span>
-                </span>
-              </label>
-            {/if}
+              </div>
 
-            <button
-              type="submit"
-              class="btn btn-primary join-cta"
-              disabled={joiningNew || Boolean(claimingMemberId)}
-            >
-              {joiningNew ? 'Joining group...' : 'Join group'}
-            </button>
-          </form>
+              {#if preview.backfill_eligible_expense_count > 0}
+                <label class="backfill-card">
+                  <input
+                    type="checkbox"
+                    class="backfill-check"
+                    bind:checked={addToHistorical}
+                    disabled={upgradingGuest || joiningNew || Boolean(claimingMemberId)}
+                  />
+                  <span class="backfill-copy">
+                    <span class="backfill-title">
+                      Add me to {preview.backfill_eligible_expense_count} historical "split equally with group"
+                      {preview.backfill_eligible_expense_count === 1 ? 'expense' : 'expenses'}
+                    </span>
+                    <span class="backfill-desc">
+                      Recalculates equal group shares so past group expenses include you.
+                    </span>
+                  </span>
+                </label>
+              {/if}
+
+              <button
+                type="submit"
+                class="btn btn-primary join-cta"
+                disabled={upgradingGuest || joiningNew || Boolean(claimingMemberId)}
+              >
+                {joiningNew ? 'Joining group...' : 'Join group'}
+              </button>
+            </form>
+          {/if}
         </section>
       {/if}
     {/if}

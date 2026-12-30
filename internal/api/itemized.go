@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
@@ -19,9 +20,11 @@ import (
 
 // ItemizedHandlers serves v2 live itemized expense, receipt scanning, and shared expense endpoints.
 type ItemizedHandlers struct {
-	store      *store.Store
-	cfg        config.Config
-	receiptSvc *receipt.Service
+	store               *store.Store
+	cfg                 config.Config
+	receiptSvc          *receipt.Service
+	scanUserLimiter     *userDailyRateLimiter
+	lastOrphanPurgeUnix atomic.Int64
 }
 
 // NewItemizedHandlers constructs an ItemizedHandlers instance.
@@ -30,9 +33,10 @@ func NewItemizedHandlers(st *store.Store, cfg config.Config, receiptSvc *receipt
 		receiptSvc = receipt.NewService(nil, cfg.ReceiptMaxUploadBytes)
 	}
 	return &ItemizedHandlers{
-		store:      st,
-		cfg:        cfg,
-		receiptSvc: receiptSvc,
+		store:           st,
+		cfg:             cfg,
+		receiptSvc:      receiptSvc,
+		scanUserLimiter: newUserDailyRateLimiter(defaultUserDailyScanLimit, defaultUserDailyScanWindow),
 	}
 }
 
@@ -109,6 +113,7 @@ type setItemClaimsRequest struct {
 	MemberID  string    `json:"member_id"`
 	On        *bool     `json:"on"`
 	MemberIDs *[]string `json:"member_ids"`
+	All       bool      `json:"all"`
 }
 
 type itemizedDetailResponse struct {
@@ -467,7 +472,7 @@ func (h *ItemizedHandlers) SetItemClaims(w http.ResponseWriter, r *http.Request)
 	var claimsInput store.SetItemClaimsInput
 
 	if !isFullGroupMember {
-		if req.MemberIDs != nil {
+		if req.All || req.MemberIDs != nil {
 			WriteError(w, http.StatusForbidden, "FORBIDDEN", "Guests cannot batch-assign claims for other members", nil)
 			return
 		}
@@ -487,19 +492,35 @@ func (h *ItemizedHandlers) SetItemClaims(w http.ResponseWriter, r *http.Request)
 			On:        req.On,
 		}
 	} else {
-		if req.MemberIDs != nil && targetMemberID != "" {
-			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Specify either member_id or member_ids, not both", nil)
-			return
+		modeCount := 0
+		if req.All {
+			modeCount++
 		}
 		if req.MemberIDs != nil {
+			modeCount++
+		}
+		if targetMemberID != "" {
+			modeCount++
+		}
+		if modeCount > 1 {
+			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Specify only one of all, member_id, or member_ids", nil)
+			return
+		}
+		switch {
+		case req.All:
+			claimsInput = store.SetItemClaimsInput{
+				UnitIndex: req.UnitIndex,
+				All:       true,
+			}
+		case req.MemberIDs != nil:
 			claimsInput = store.SetItemClaimsInput{
 				UnitIndex: req.UnitIndex,
 				MemberIDs: *req.MemberIDs,
 			}
-		} else {
+		default:
 			if targetMemberID == "" {
 				if req.On == nil {
-					WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "member_id or member_ids is required", nil)
+					WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "all, member_id, or member_ids is required", nil)
 					return
 				}
 				targetMemberID = viewer.ID
@@ -644,11 +665,19 @@ func toStoreExpenseItemInput(in itemInputRequest) store.ExpenseItemInput {
 			if *in.QuantityMilli < 0 {
 				qty = -1
 			} else if *in.QuantityMilli > 0 {
-				rounded := int(math.Round(float64(*in.QuantityMilli) / 1000.0))
-				if rounded < 1 {
-					rounded = 1
+				var rounded64 int64
+				if *in.QuantityMilli > math.MaxInt64-500 {
+					rounded64 = math.MaxInt64 / 1000
+				} else {
+					rounded64 = (*in.QuantityMilli + 500) / 1000
 				}
-				qty = rounded
+				if rounded64 < 1 {
+					rounded64 = 1
+				}
+				if rounded64 > split.MaxItemQuantity+1 {
+					rounded64 = split.MaxItemQuantity + 1
+				}
+				qty = int(rounded64)
 			} else {
 				qty = 1
 			}
@@ -712,6 +741,12 @@ func writeItemizedStoreError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusForbidden, "FORBIDDEN", "You do not have permission to attach this receipt", nil)
 	case errors.Is(err, store.ErrReceiptAlreadyAttached):
 		WriteError(w, http.StatusConflict, "RECEIPT_ALREADY_ATTACHED", "Receipt is already attached to another expense", nil)
+	case errors.Is(err, store.ErrSeatRequiresGroupInvite):
+		WriteError(w, http.StatusConflict, "SEAT_REQUIRES_GROUP_INVITE", "That member seat has activity on other group expenses and requires a group invite link to claim", nil)
+	case errors.Is(err, store.ErrSeatMergeConflict):
+		WriteError(w, http.StatusConflict, "SEAT_MERGE_CONFLICT", "Cannot merge your guest seat into this member because both have activity on the same expense or settlement", nil)
+	case errors.Is(err, store.ErrCannotPromoteExpenseOnly):
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "role"})
 	case errors.Is(err, domain.ErrAmountOverflow), errors.Is(err, domain.ErrAmountNotPositive):
 		WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", err.Error(), nil)
 	default:

@@ -131,6 +131,8 @@
   let itemizedError = $state<string | null>(null);
 
   let itemizedFetchSeq = 0;
+  let mutationQueue: Promise<void> = Promise.resolve();
+  let mutationSeq = 0;
 
   let isItemized = $derived(expense.split_type === 'itemized');
   let nonItemizedSplitType = $derived<DefaultSplitType>(
@@ -162,16 +164,23 @@
     opts?: { silent?: boolean },
   ): Promise<void> {
     const seq = ++itemizedFetchSeq;
+    const startMutationSeq = mutationSeq;
     if (!opts?.silent) {
       loadingItemized = true;
     }
     itemizedError = null;
     try {
       const detail = await api.itemized.get(expenseId);
-      if (seq !== itemizedFetchSeq || expense.id !== expenseId) return;
+      if (
+        seq !== itemizedFetchSeq ||
+        startMutationSeq !== mutationSeq ||
+        expense.id !== expenseId
+      ) {
+        return;
+      }
       itemizedDetail = detail;
     } catch (err) {
-      if (seq === itemizedFetchSeq) {
+      if (seq === itemizedFetchSeq && startMutationSeq === mutationSeq) {
         itemizedError = extractErrorMessage(err, 'Could not load itemized receipt details');
       }
     } finally {
@@ -184,23 +193,33 @@
   $effect(() => {
     const expId = expense.id;
     const updatedAt = expense.updated_at;
+    const settledSig = (expense.splits ?? [])
+      .map((s) => `${s.member_id}:${s.settled_minor}`)
+      .join(',');
     const itemized = expense.split_type === 'itemized';
     if (!itemized) {
       itemizedDetail = null;
       itemizedError = null;
       return;
     }
-    // Skip redundant fetch if our in-memory detail already matches this expense revision.
+    // Skip redundant fetch if our in-memory detail already matches this expense revision and settled state.
     const currentDetail = untrack(() => itemizedDetail);
+    const currentSettledSig = currentDetail
+      ? (currentDetail.expense.splits ?? [])
+          .map((s) => `${s.member_id}:${s.settled_minor}`)
+          .join(',')
+      : '';
     if (
       currentDetail &&
       currentDetail.expense.id === expId &&
-      currentDetail.expense.updated_at === updatedAt
+      currentDetail.expense.updated_at === updatedAt &&
+      currentSettledSig === settledSig
     ) {
       return;
     }
     const switchingExpense = currentDetail?.expense.id !== expId;
     if (switchingExpense) {
+      mutationSeq += 1;
       itemizedDetail = null;
     }
     void untrack(() =>
@@ -212,17 +231,27 @@
     action: () => Promise<ItemizedExpenseDetail>,
     successToast?: string,
   ): Promise<void> {
-    const seq = ++itemizedFetchSeq;
+    const seq = ++mutationSeq;
     const targetExpenseId = expense.id;
-    try {
+    const task = mutationQueue.then(async () => {
       const next = await action();
-      if (seq === itemizedFetchSeq && expense.id === targetExpenseId) {
+      if (seq === mutationSeq && expense.id === targetExpenseId) {
+        itemizedFetchSeq += 1;
         itemizedDetail = next;
       }
       if (successToast) toast.success(successToast);
-      void onRefreshGroup?.();
+      if (seq === mutationSeq && expense.id === targetExpenseId) {
+        void onRefreshGroup?.();
+      }
+    });
+    mutationQueue = task.catch(() => {});
+    try {
+      await task;
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not update itemized expense'));
+      if (seq === mutationSeq && expense.id === targetExpenseId) {
+        void loadItemization(targetExpenseId, { silent: true });
+      }
       throw err;
     }
   }
@@ -263,12 +292,16 @@
     itemId: string,
     memberIds: string[],
     unitIndex?: number | null,
+    opts?: { all?: boolean },
   ): Promise<void> {
     await applyItemizedMutation(() =>
-      api.itemized.setClaims(expense.id, itemId, {
-        member_ids: memberIds,
-        unit_index: unitIndex ?? null,
-      }),
+      api.itemized.setClaims(
+        expense.id,
+        itemId,
+        opts?.all
+          ? { all: true, unit_index: unitIndex ?? null }
+          : { member_ids: memberIds, unit_index: unitIndex ?? null },
+      ),
     );
   }
 
@@ -307,7 +340,7 @@
     );
   }
 
-  async function handleCopyShareLink(reset = false): Promise<void> {
+  async function handleCopyShareLink(reset = false): Promise<boolean> {
     try {
       const res = await api.itemized.getOrCreateShareLink(
         expense.id,
@@ -322,6 +355,7 @@
       } else {
         toast.error('Could not copy share link');
       }
+      return copied;
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not create share link'));
       throw err;

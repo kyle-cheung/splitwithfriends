@@ -13,15 +13,21 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
-// Sentinel error returned when a share token does not match any active expense.
-var ErrShareLinkNotFound = errors.New("expense share link not found")
+// Sentinel errors returned by expense share link operations.
+var (
+	ErrShareLinkNotFound       = errors.New("expense share link not found")
+	ErrSeatRequiresGroupInvite = fmt.Errorf("%w: seat has activity on other group expenses and requires a group invite link to claim", ErrConflict)
+)
 
 // SharedExpensePreview bundles non-sensitive group metadata with a live itemized expense detail
 // for rendering a shared expense link (/e/{token}). Never includes invite_token or share_token.
 type SharedExpensePreview struct {
-	GroupID   string                 `json:"group_id"`
-	GroupName string                 `json:"group_name"`
-	Detail    *ItemizedExpenseDetail `json:"detail"`
+	GroupID            string                 `json:"group_id"`
+	GroupName          string                 `json:"group_name"`
+	Detail             *ItemizedExpenseDetail `json:"detail"`
+	ClaimableMemberIDs []string               `json:"claimable_member_ids"`
+	ViewerPayableMinor *int64                 `json:"viewer_payable_minor,omitempty"`
+	ViewerNetSettled   bool                   `json:"viewer_net_settled,omitempty"`
 }
 
 func generateShareToken() (string, error) {
@@ -50,6 +56,13 @@ func (s *Store) GetOrCreateExpenseShareToken(ctx context.Context, expenseID stri
 		return "", fmt.Errorf("commit get/create share token tx: %w", err)
 	}
 	return token, nil
+}
+
+// ResetExpenseShareToken rotates an expense's durable share_token and revokes
+// expense_share_grants for expense_only guests on that expense while preserving
+// full group members' access.
+func (s *Store) ResetExpenseShareToken(ctx context.Context, expenseID string) (string, error) {
+	return s.GetOrCreateExpenseShareToken(ctx, expenseID, true)
 }
 
 func getOrCreateExpenseShareTokenTx(ctx context.Context, tx *sql.Tx, expenseID string, reset bool) (string, error) {
@@ -89,6 +102,21 @@ func getOrCreateExpenseShareTokenTx(ctx context.Context, tx *sql.Tx, expenseID s
 	); err != nil {
 		return "", fmt.Errorf("persist expense share token: %w", err)
 	}
+
+	if reset {
+		if _, err := tx.ExecContext(
+			ctx,
+			`DELETE FROM expense_share_grants
+			 WHERE expense_id = ?
+			   AND member_id IN (
+			       SELECT id FROM group_members WHERE access_scope = 'expense_only'
+			   )`,
+			expenseID,
+		); err != nil {
+			return "", fmt.Errorf("revoke expense_only grants on share token reset: %w", err)
+		}
+	}
+
 	return token, nil
 }
 
@@ -118,31 +146,98 @@ func getExpenseIDByShareTokenWithExec(ctx context.Context, exec queryExecutor, t
 }
 
 // GetSharedExpensePreview loads the group name, live itemized expense detail, items, claims,
-// eligible members, and summary for a valid share token without exposing sensitive tokens.
+// eligible members, claimable placeholder IDs, and summary for a valid share token inside a
+// consistent read-only snapshot without exposing sensitive tokens.
 func (s *Store) GetSharedExpensePreview(ctx context.Context, token string) (*SharedExpensePreview, error) {
-	expenseID, groupID, err := getExpenseIDByShareTokenWithExec(ctx, s.db, token)
+	return s.GetSharedExpensePreviewForUser(ctx, token, "")
+}
+
+// GetSharedExpensePreviewForUser loads a consistent read-only snapshot of the shared expense
+// preview and, when viewerUserID has access to the expense, populates net-aware ViewerPayableMinor
+// and ViewerNetSettled fields so guests are never prompted to double-pay after simplified settlements.
+func (s *Store) GetSharedExpensePreviewForUser(ctx context.Context, token, viewerUserID string) (*SharedExpensePreview, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin shared preview read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	expenseID, groupID, err := getExpenseIDByShareTokenWithExec(ctx, tx, token)
 	if err != nil {
 		return nil, err
 	}
 
 	var groupName string
-	if err := s.db.QueryRowContext(ctx, `SELECT name FROM groups WHERE id = ?`, groupID).Scan(&groupName); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT name FROM groups WHERE id = ?`, groupID).Scan(&groupName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrShareLinkNotFound
 		}
 		return nil, fmt.Errorf("lookup group name for shared preview: %w", err)
 	}
 
-	detail, err := getItemizedExpenseDetailWithExec(ctx, s.db, expenseID)
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, expenseID)
 	if err != nil {
 		return nil, err
 	}
 
-	return &SharedExpensePreview{
-		GroupID:   groupID,
-		GroupName: groupName,
-		Detail:    detail,
-	}, nil
+	participatingOnExpense := make(map[string]struct{})
+	if detail.Expense != nil {
+		participatingOnExpense[detail.Expense.PaidByMemberID] = struct{}{}
+		for _, sp := range detail.Expense.Splits {
+			participatingOnExpense[sp.MemberID] = struct{}{}
+		}
+	}
+	for _, it := range detail.Items {
+		for _, c := range it.Claims {
+			participatingOnExpense[c.MemberID] = struct{}{}
+		}
+	}
+
+	claimableIDs := make([]string, 0)
+	filteredMembers := make([]domain.GroupMember, 0, len(detail.Members))
+	for _, m := range detail.Members {
+		if m.UserID != nil {
+			filteredMembers = append(filteredMembers, m)
+			continue
+		}
+		hasOtherActivity, err := placeholderHasOtherGroupActivityTx(ctx, tx, groupID, m.ID, expenseID)
+		if err != nil {
+			return nil, err
+		}
+		if !hasOtherActivity {
+			claimableIDs = append(claimableIDs, m.ID)
+			filteredMembers = append(filteredMembers, m)
+		} else if _, onThisExpense := participatingOnExpense[m.ID]; onThisExpense {
+			// Keep display metadata for placeholders already participating on this expense,
+			// but omit them from ClaimableMemberIDs and reject claiming them via share link.
+			filteredMembers = append(filteredMembers, m)
+		}
+	}
+	detail.Members = filteredMembers
+
+	preview := &SharedExpensePreview{
+		GroupID:            groupID,
+		GroupName:          groupName,
+		Detail:             detail,
+		ClaimableMemberIDs: claimableIDs,
+	}
+
+	viewerUserID = strings.TrimSpace(viewerUserID)
+	if viewerUserID != "" {
+		viewerMember, _, accessErr := canUserAccessExpenseWithExec(ctx, tx, expenseID, groupID, viewerUserID)
+		if accessErr == nil && viewerMember != nil {
+			payable, netSettled, err := computeViewerExpensePayableWithExec(ctx, tx, groupID, detail.Expense, viewerMember.ID)
+			if err != nil {
+				return nil, err
+			}
+			preview.ViewerPayableMinor = payable
+			preview.ViewerNetSettled = netSettled
+		} else if accessErr != nil && !errors.Is(accessErr, ErrForbidden) {
+			return nil, accessErr
+		}
+	}
+
+	return preview, nil
 }
 
 // GrantExpenseShareAccess binds an authenticated user to a member seat on the expense
@@ -207,6 +302,27 @@ func (s *Store) GrantExpenseShareAccess(
 		memberID = existingMemberID
 
 	case claimMemberID != "":
+		var placeholderCount int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(1) FROM group_members WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+			claimMemberID,
+			groupID,
+		).Scan(&placeholderCount); err != nil {
+			return nil, "", "", fmt.Errorf("check placeholder seat via share token: %w", err)
+		}
+		if placeholderCount == 0 {
+			return nil, "", "", ErrSeatAlreadyClaimed
+		}
+
+		hasOtherActivity, err := placeholderHasOtherGroupActivityTx(ctx, tx, groupID, claimMemberID, expenseID)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if hasOtherActivity {
+			return nil, "", "", ErrSeatRequiresGroupInvite
+		}
+
 		res, err := tx.ExecContext(
 			ctx,
 			`UPDATE group_members
@@ -306,7 +422,11 @@ func (s *Store) CanUserAccessExpense(ctx context.Context, expenseID, userID stri
 		return nil, false, fmt.Errorf("lookup expense group for access check: %w", err)
 	}
 
-	memberID, scope, err := lookupAnyMemberIDByUserWithExec(ctx, s.db, groupID, userID)
+	return canUserAccessExpenseWithExec(ctx, s.db, expenseID, groupID, userID)
+}
+
+func canUserAccessExpenseWithExec(ctx context.Context, exec queryExecutor, expenseID, groupID, userID string) (*domain.GroupMember, bool, error) {
+	memberID, scope, err := lookupAnyMemberIDByUserWithExec(ctx, exec, groupID, userID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, ErrForbidden
@@ -315,7 +435,7 @@ func (s *Store) CanUserAccessExpense(ctx context.Context, expenseID, userID stri
 	}
 
 	if scope == domain.MemberAccessScopeGroup {
-		member, err = getMemberByIDWithExec(ctx, s.db, groupID, memberID)
+		member, err := getMemberByIDWithExec(ctx, exec, groupID, memberID)
 		if err != nil {
 			return nil, false, fmt.Errorf("load full group member: %w", err)
 		}
@@ -323,7 +443,7 @@ func (s *Store) CanUserAccessExpense(ctx context.Context, expenseID, userID stri
 	}
 
 	var granted int
-	if err := s.db.QueryRowContext(
+	if err := exec.QueryRowContext(
 		ctx,
 		`SELECT COUNT(1) FROM expense_share_grants WHERE expense_id = ? AND member_id = ?`,
 		expenseID,
@@ -335,9 +455,54 @@ func (s *Store) CanUserAccessExpense(ctx context.Context, expenseID, userID stri
 		return nil, false, ErrForbidden
 	}
 
-	member, err = getMemberByIDWithExec(ctx, s.db, groupID, memberID)
+	member, err := getMemberByIDWithExec(ctx, exec, groupID, memberID)
 	if err != nil {
 		return nil, false, fmt.Errorf("load granted expense_only member: %w", err)
 	}
 	return member, false, nil
+}
+
+// placeholderHasOtherGroupActivityTx reports whether memberID has any activity (payer, split
+// participant, item claimant, or settlement party) on any other non-deleted expense or
+// non-voided settlement in groupID outside excludeExpenseID.
+func placeholderHasOtherGroupActivityTx(ctx context.Context, exec queryExecutor, groupID, memberID, excludeExpenseID string) (bool, error) {
+	var hasActivity int
+	err := exec.QueryRowContext(
+		ctx,
+		`SELECT CASE WHEN
+			EXISTS (
+				SELECT 1 FROM expenses
+				WHERE group_id = ? AND deleted_at IS NULL AND id != ? AND paid_by_member_id = ?
+			)
+			OR EXISTS (
+				SELECT 1 FROM expense_splits es
+				JOIN expenses e ON e.id = es.expense_id
+				WHERE e.group_id = ? AND e.deleted_at IS NULL AND e.id != ? AND es.member_id = ?
+			)
+			OR EXISTS (
+				SELECT 1 FROM expense_item_claims eic
+				JOIN expense_items ei ON ei.id = eic.item_id
+				JOIN expenses e ON e.id = ei.expense_id
+				WHERE e.group_id = ? AND e.deleted_at IS NULL AND e.id != ? AND eic.member_id = ?
+			)
+			OR EXISTS (
+				SELECT 1 FROM settlements s
+				WHERE s.group_id = ? AND s.voided_at IS NULL
+				  AND (s.from_member_id = ? OR s.to_member_id = ?)
+				  AND (
+				      s.mode != 'expense_split'
+				      OR NOT EXISTS (SELECT 1 FROM settlement_splits ss WHERE ss.settlement_id = s.id)
+				      OR EXISTS (SELECT 1 FROM settlement_splits ss WHERE ss.settlement_id = s.id AND ss.expense_id != ?)
+				  )
+			)
+		THEN 1 ELSE 0 END`,
+		groupID, excludeExpenseID, memberID,
+		groupID, excludeExpenseID, memberID,
+		groupID, excludeExpenseID, memberID,
+		groupID, memberID, memberID, excludeExpenseID,
+	).Scan(&hasActivity)
+	if err != nil {
+		return false, fmt.Errorf("check placeholder other group activity: %w", err)
+	}
+	return hasActivity != 0, nil
 }

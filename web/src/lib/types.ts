@@ -296,6 +296,7 @@ export interface InvitePreviewResponse {
   unclaimed_members: GroupMember[];
   backfill_eligible_expense_count: number;
   already_member?: boolean;
+  existing_guest_member_id?: string | null;
 }
 
 export interface JoinGroupPayload {
@@ -582,6 +583,10 @@ export interface SharedExpenseResponse extends ItemizedExpenseDetail {
   group_name: string;
   authenticated: boolean;
   is_group_member: boolean;
+  claimable_member_ids?: string[];
+  viewer_payable_minor?: number | null;
+  viewer_net_settled?: boolean;
+  can_access_receipt?: boolean;
 }
 
 export interface ExpenseShareLinkResponse {
@@ -655,6 +660,7 @@ export interface SetItemClaimsInput {
   member_id?: string;
   on?: boolean;
   member_ids?: string[];
+  all?: boolean;
 }
 
 export interface CreateReceiptFirstExpenseInput {

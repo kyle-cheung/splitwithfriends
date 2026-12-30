@@ -171,11 +171,11 @@ func TestLoadReceiptConfigDefaultsAndClamping(t *testing.T) {
 	if cfg.ReceiptAIProvider != "auto" {
 		t.Errorf("expected invalid provider to fall back to auto, got %q", cfg.ReceiptAIProvider)
 	}
-	if cfg.ReceiptScanTimeoutSec != 120 {
-		t.Errorf("expected clamped high ReceiptScanTimeoutSec 120, got %d", cfg.ReceiptScanTimeoutSec)
+	if cfg.ReceiptScanTimeoutSec != 55 {
+		t.Errorf("expected clamped high ReceiptScanTimeoutSec 55, got %d", cfg.ReceiptScanTimeoutSec)
 	}
-	if cfg.ReceiptMaxUploadBytes != 20971520 {
-		t.Errorf("expected clamped high ReceiptMaxUploadBytes 20971520, got %d", cfg.ReceiptMaxUploadBytes)
+	if cfg.ReceiptMaxUploadBytes != 5*1024*1024 {
+		t.Errorf("expected clamped high ReceiptMaxUploadBytes 5MB, got %d", cfg.ReceiptMaxUploadBytes)
 	}
 
 	// Unparseable numbers fall back to defaults

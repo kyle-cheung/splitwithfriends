@@ -152,11 +152,15 @@
     return Number(rounded);
   }
 
+  let fullGroupMembers = $derived(
+    members.filter((m) => m.access_scope !== 'expense_only'),
+  );
+
   function defaultPayerId(): string {
-    if (currentMemberId && members.some((m) => m.id === currentMemberId)) {
+    if (currentMemberId && fullGroupMembers.some((m) => m.id === currentMemberId)) {
       return currentMemberId;
     }
-    return members[0]?.id ?? '';
+    return fullGroupMembers[0]?.id ?? '';
   }
 
   function groupCurrencyList(): string[] {
@@ -211,7 +215,7 @@
       resetToDefaults();
       return;
     }
-    if (!paidByMemberId || !members.some((m) => m.id === paidByMemberId)) {
+    if (!paidByMemberId || !fullGroupMembers.some((m) => m.id === paidByMemberId)) {
       paidByMemberId = defaultPayerId();
     }
     const allowed = groupCurrencyList();
@@ -270,7 +274,7 @@
   );
 
   let memberOptions = $derived<PopoverSelectOption[]>(
-    members.map((m) => ({
+    fullGroupMembers.map((m) => ({
       value: m.id,
       label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
       sublabel: m.user_id ? undefined : 'Unclaimed',
@@ -591,7 +595,7 @@
           paidByMemberId = val;
         }}
         compact
-        searchable={members.length > 6}
+        searchable={fullGroupMembers.length > 6}
         placeholder="Paid by"
         ariaLabel="Paid by member"
         minWidth={168}
@@ -600,7 +604,7 @@
 
     {#if !mobileSheetOpen}
       <SplitPopover
-        {members}
+        members={fullGroupMembers}
         totalMinor={effectiveSettleMinor}
         currency={effectiveSettleCurrency}
         splitType={group.default_split_type}
@@ -908,7 +912,7 @@
         <div class="qa-sheet-field">
           <span class="qa-sheet-label">Split</span>
           <SplitPopover
-            {members}
+            members={fullGroupMembers}
             totalMinor={effectiveSettleMinor}
             currency={effectiveSettleCurrency}
             splitType={group.default_split_type}

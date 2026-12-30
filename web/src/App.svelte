@@ -524,7 +524,6 @@
     if (
       hasOpenModal() ||
       hasOpenPopover() ||
-      hasOpenMobileDrawer() ||
       expenseTableRef?.isEditingInline()
     ) {
       return false;
@@ -912,7 +911,7 @@
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
+        '.ps-menu, .sp-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
@@ -994,6 +993,13 @@
           return;
         }
         if (scanReceiptOpen) {
+          if (
+            document.querySelector(
+              '.sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"], [data-modal-busy="true"]',
+            )
+          ) {
+            return;
+          }
           e.preventDefault();
           scanReceiptOpen = false;
           return;

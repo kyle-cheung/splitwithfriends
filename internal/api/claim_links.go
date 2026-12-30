@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 	"github.com/kyle-cheung/splitwithfriends/internal/split"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
@@ -31,19 +33,36 @@ type joinSharedExpenseRequest struct {
 	DisplayName string `json:"display_name"`
 }
 
+type sharedMemberDTO struct {
+	ID            string            `json:"id"`
+	DisplayName   string            `json:"display_name"`
+	IsClaimed     bool              `json:"is_claimed"`
+	UserID        *string           `json:"user_id,omitempty"`
+	Role          domain.MemberRole `json:"role,omitempty"`
+	AccessScope   string            `json:"access_scope,omitempty"`
+	PaymentMethod string            `json:"payment_method,omitempty"`
+	PaymentHandle string            `json:"payment_handle,omitempty"`
+	JoinedAt      time.Time         `json:"joined_at"`
+	ClaimedAt     *time.Time        `json:"claimed_at,omitempty"`
+}
+
 type sharedExpenseResponse struct {
-	GroupID         string                      `json:"group_id"`
-	GroupName       string                      `json:"group_name"`
-	Authenticated   bool                        `json:"authenticated"`
-	IsGroupMember   bool                        `json:"is_group_member"`
-	ViewerMemberID  *string                     `json:"viewer_member_id"`
-	CanAssignOthers bool                        `json:"can_assign_others"`
-	Expense         expenseResponse             `json:"expense"`
-	Items           []domain.ExpenseItem        `json:"items"`
-	Members         []domain.GroupMember        `json:"members"`
-	Summary         split.ItemizedCompileResult `json:"summary"`
-	HasReceipt      bool                        `json:"has_receipt"`
-	ReceiptID       *string                     `json:"receipt_id,omitempty"`
+	GroupID            string                      `json:"group_id"`
+	GroupName          string                      `json:"group_name"`
+	Authenticated      bool                        `json:"authenticated"`
+	IsGroupMember      bool                        `json:"is_group_member"`
+	ViewerMemberID     *string                     `json:"viewer_member_id"`
+	CanAssignOthers    bool                        `json:"can_assign_others"`
+	CanAccessReceipt   bool                        `json:"can_access_receipt"`
+	ClaimableMemberIDs []string                    `json:"claimable_member_ids"`
+	ViewerPayableMinor *int64                      `json:"viewer_payable_minor,omitempty"`
+	ViewerNetSettled   bool                        `json:"viewer_net_settled,omitempty"`
+	Expense            expenseResponse             `json:"expense"`
+	Items              []domain.ExpenseItem        `json:"items"`
+	Members            []sharedMemberDTO           `json:"members"`
+	Summary            split.ItemizedCompileResult `json:"summary"`
+	HasReceipt         bool                        `json:"has_receipt"`
+	ReceiptID          *string                     `json:"receipt_id,omitempty"`
 }
 
 // GetOrCreateShareLink handles POST /api/v1/expenses/{id}/share-link.
@@ -83,8 +102,20 @@ func (h *ItemizedHandlers) GetOrCreateShareLink(w http.ResponseWriter, r *http.R
 // GetSharedExpense handles GET /api/v1/shared/{token} (optional auth public preview).
 func (h *ItemizedHandlers) GetSharedExpense(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.PathValue("token"))
+	p := PrincipalFromContext(r.Context())
 
-	preview, err := h.store.GetSharedExpensePreview(r.Context(), token)
+	// Only personalize responses for browser sessions or Bearer tokens with read:groups.
+	effectivePrincipal := p
+	if p != nil && p.AuthMethod == AuthMethodBearer && !p.HasScope(auth.ScopeReadGroups) {
+		effectivePrincipal = nil
+	}
+
+	viewerUserID := ""
+	if effectivePrincipal != nil && effectivePrincipal.User != nil {
+		viewerUserID = effectivePrincipal.User.ID
+	}
+
+	preview, err := h.store.GetSharedExpensePreviewForUser(r.Context(), token, viewerUserID)
 	if err != nil {
 		if errors.Is(err, store.ErrShareLinkNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Shared expense not found", nil)
@@ -94,7 +125,7 @@ func (h *ItemizedHandlers) GetSharedExpense(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	resp, err := h.buildSharedExpenseResponse(r.Context(), preview, PrincipalFromContext(r.Context()))
+	resp, err := h.buildSharedExpenseResponse(r.Context(), preview, effectivePrincipal)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load shared expense", nil)
 		return
@@ -123,6 +154,10 @@ func (h *ItemizedHandlers) JoinSharedExpense(w http.ResponseWriter, r *http.Requ
 		switch {
 		case errors.Is(err, store.ErrShareLinkNotFound):
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Shared expense not found", nil)
+		case errors.Is(err, store.ErrSeatRequiresGroupInvite):
+			WriteError(w, http.StatusConflict, "SEAT_REQUIRES_GROUP_INVITE", "That member seat has activity on other group expenses and requires a group invite link to claim", nil)
+		case errors.Is(err, store.ErrSeatMergeConflict):
+			WriteError(w, http.StatusConflict, "SEAT_MERGE_CONFLICT", "Cannot merge your guest seat into this member because both have activity on the same expense or settlement", nil)
 		case errors.Is(err, store.ErrSeatAlreadyClaimed):
 			WriteError(w, http.StatusConflict, "SEAT_ALREADY_CLAIMED", "That member seat has already been claimed or does not exist", nil)
 		case errors.Is(err, store.ErrInvalidName):
@@ -135,7 +170,7 @@ func (h *ItemizedHandlers) JoinSharedExpense(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	preview, err := h.store.GetSharedExpensePreview(r.Context(), token)
+	preview, err := h.store.GetSharedExpensePreviewForUser(r.Context(), token, p.User.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrShareLinkNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Shared expense not found", nil)
@@ -162,14 +197,11 @@ func (h *ItemizedHandlers) buildSharedExpenseResponse(
 	authenticated := p != nil && p.User != nil
 
 	var (
-		viewerMemberID  *string
-		isGroupMember   bool
-		canAssignOthers bool
-		members         = detail.Members
+		viewerMemberID   *string
+		isGroupMember    bool
+		canAssignOthers  bool
+		hasExpenseAccess bool
 	)
-	if members == nil {
-		members = []domain.GroupMember{}
-	}
 
 	if authenticated {
 		member, isFullGroup, err := h.store.CanUserAccessExpense(ctx, detail.Expense.ID, p.User.ID)
@@ -178,13 +210,44 @@ func (h *ItemizedHandlers) buildSharedExpenseResponse(
 			viewerMemberID = &id
 			isGroupMember = isFullGroup
 			canAssignOthers = isFullGroup
-		} else if errors.Is(err, store.ErrForbidden) {
-			members = sanitizeMembersForPublicPreview(members)
-		} else {
+			hasExpenseAccess = true
+		} else if !errors.Is(err, store.ErrForbidden) {
 			return sharedExpenseResponse{}, err
 		}
-	} else {
-		members = sanitizeMembersForPublicPreview(members)
+	}
+
+	payerID := ""
+	if detail.Expense != nil {
+		payerID = detail.Expense.PaidByMemberID
+	}
+
+	rawMembers := detail.Members
+	if rawMembers == nil {
+		rawMembers = []domain.GroupMember{}
+	}
+	memberDTOs := make([]sharedMemberDTO, 0, len(rawMembers))
+	for _, m := range rawMembers {
+		dto := sharedMemberDTO{
+			ID:          m.ID,
+			DisplayName: m.DisplayName,
+			IsClaimed:   m.UserID != nil,
+			JoinedAt:    m.JoinedAt,
+		}
+		if hasExpenseAccess {
+			dto.UserID = m.UserID
+			dto.Role = m.Role
+			scope := string(m.AccessScope)
+			if scope == "" {
+				scope = string(domain.MemberAccessScopeGroup)
+			}
+			dto.AccessScope = scope
+			dto.ClaimedAt = m.ClaimedAt
+			if m.ID == payerID {
+				dto.PaymentMethod = m.PaymentMethod
+				dto.PaymentHandle = m.PaymentHandle
+			}
+		}
+		memberDTOs = append(memberDTOs, dto)
 	}
 
 	items := detail.Items
@@ -198,31 +261,43 @@ func (h *ItemizedHandlers) buildSharedExpenseResponse(
 	if summary.Splits == nil {
 		summary.Splits = []domain.ExpenseSplit{}
 	}
+	claimable := preview.ClaimableMemberIDs
+	if claimable == nil {
+		claimable = []string{}
+	}
+
+	canAccessReceipt := authenticated && hasExpenseAccess
+	var receiptID *string
+	if canAccessReceipt {
+		receiptID = detail.ReceiptID
+	}
+
+	expResp := buildExpenseResponse(*detail.Expense, indexMemberNames(rawMembers))
+	if !hasExpenseAccess {
+		expResp.CreatedBy = ""
+	}
+	if !canAccessReceipt {
+		expResp.ReceiptID = nil
+	}
 
 	return sharedExpenseResponse{
-		GroupID:         preview.GroupID,
-		GroupName:       preview.GroupName,
-		Authenticated:   authenticated,
-		IsGroupMember:   isGroupMember,
-		ViewerMemberID:  viewerMemberID,
-		CanAssignOthers: canAssignOthers,
-		Expense:         buildExpenseResponse(*detail.Expense, indexMemberNames(detail.Members)),
-		Items:           items,
-		Members:         members,
-		Summary:         summary,
-		HasReceipt:      detail.HasReceipt,
-		ReceiptID:       detail.ReceiptID,
+		GroupID:            preview.GroupID,
+		GroupName:          preview.GroupName,
+		Authenticated:      authenticated,
+		IsGroupMember:      isGroupMember,
+		ViewerMemberID:     viewerMemberID,
+		CanAssignOthers:    canAssignOthers,
+		CanAccessReceipt:   canAccessReceipt,
+		ClaimableMemberIDs: claimable,
+		ViewerPayableMinor: preview.ViewerPayableMinor,
+		ViewerNetSettled:   preview.ViewerNetSettled,
+		Expense:            expResp,
+		Items:              items,
+		Members:            memberDTOs,
+		Summary:            summary,
+		HasReceipt:         detail.HasReceipt,
+		ReceiptID:          receiptID,
 	}, nil
-}
-
-func sanitizeMembersForPublicPreview(members []domain.GroupMember) []domain.GroupMember {
-	out := make([]domain.GroupMember, len(members))
-	for i, m := range members {
-		m.PaymentMethod = ""
-		m.PaymentHandle = ""
-		out[i] = m
-	}
-	return out
 }
 
 func (h *ItemizedHandlers) buildSharedExpenseURL(r *http.Request, token string) string {

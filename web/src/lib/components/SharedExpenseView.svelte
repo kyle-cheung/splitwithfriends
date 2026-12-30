@@ -13,7 +13,12 @@
     extractErrorMessage,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
-  import type { GroupMember, SharedExpenseResponse, User } from '../types';
+  import type {
+    GroupMember,
+    ItemizedExpenseDetail,
+    SharedExpenseResponse,
+    User,
+  } from '../types';
 
   interface Props {
     token: string;
@@ -76,12 +81,16 @@
   }
 
   // Page state
+  const FOCUS_REFRESH_THROTTLE_MS = 3000;
   let shared = $state<SharedExpenseResponse | null>(null);
   let loading = $state(true);
   let notFound = $state(false);
   let loadError = $state('');
   let reqSeq = 0;
   let loadedToken = '';
+  let lastRefreshAt = 0;
+  let mutationQueue: Promise<void> = Promise.resolve();
+  let mutationSeq = 0;
 
   let expenseItemsRef = $state<{ openReceipt: () => void } | null>(null);
 
@@ -119,6 +128,7 @@
 
   async function loadShared(activeToken: string, silent = false): Promise<void> {
     const seq = ++reqSeq;
+    const startMutationSeq = mutationSeq;
     const isNewToken = activeToken !== loadedToken;
     if (!silent || isNewToken) {
       loading = true;
@@ -128,8 +138,9 @@
 
     try {
       const res = await api.shared.get(activeToken);
-      if (seq !== reqSeq) return;
+      if (seq !== reqSeq || startMutationSeq !== mutationSeq) return;
       loadedToken = activeToken;
+      lastRefreshAt = Date.now();
 
       if (res.is_group_member) {
         onEnterGroupExpense(res.group_id, res.expense.id);
@@ -138,7 +149,7 @@
 
       shared = res;
     } catch (err) {
-      if (seq !== reqSeq) return;
+      if (seq !== reqSeq || startMutationSeq !== mutationSeq) return;
       if (err instanceof APIError && (err.status === 404 || err.status === 410)) {
         shared = null;
         notFound = true;
@@ -161,8 +172,32 @@
       loading = false;
       return;
     }
+    if (activeToken !== loadedToken) {
+      mutationSeq += 1;
+    }
     const isSilent = untrack(() => Boolean(shared && loadedToken === activeToken));
     void untrack(() => loadShared(activeToken, isSilent));
+  });
+
+  // Throttled (min 3s) refresh when viewer returns to this tab/window
+  $effect(() => {
+    const activeToken = token;
+    if (!activeToken) return;
+
+    const handleReturnRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (loading || joiningSeat || authSubmitting) return;
+      if (Date.now() - lastRefreshAt < FOCUS_REFRESH_THROTTLE_MS) return;
+      lastRefreshAt = Date.now();
+      void loadShared(activeToken, true);
+    };
+
+    window.addEventListener('focus', handleReturnRefresh);
+    document.addEventListener('visibilitychange', handleReturnRefresh);
+    return () => {
+      window.removeEventListener('focus', handleReturnRefresh);
+      document.removeEventListener('visibilitychange', handleReturnRefresh);
+    };
   });
 
   // Derived view models
@@ -182,8 +217,16 @@
 
   let unclaimedSeats = $derived.by<GroupMember[]>(() => {
     if (!shared) return [];
+    if (Array.isArray(shared.claimable_member_ids)) {
+      const allowed = new Set(shared.claimable_member_ids);
+      return shared.members.filter((m) => allowed.has(m.id));
+    }
     return shared.members.filter((m) => !m.user_id);
   });
+
+  let canViewReceipt = $derived(
+    Boolean(shared?.has_receipt && shared?.receipt_id && shared.can_access_receipt),
+  );
 
   let viewerMemberId = $derived(shared?.viewer_member_id ?? null);
   let viewerMember = $derived.by<GroupMember | null>(() => {
@@ -240,13 +283,23 @@
     mySplit?.share_minor ?? myBreakdown?.settle_minor ?? myTotalMinor,
   );
   let mySettledMinor = $derived(mySplit?.settled_minor ?? 0);
-  let myRemainingMinor = $derived(Math.max(0, mySettleMinor - mySettledMinor));
+  let myRemainingMinor = $derived.by(() => {
+    if (
+      shared?.viewer_payable_minor !== undefined &&
+      shared?.viewer_payable_minor !== null
+    ) {
+      return Math.max(0, shared.viewer_payable_minor);
+    }
+    return Math.max(0, mySettleMinor - mySettledMinor);
+  });
   let formattedRemaining = $derived(formatMinor(myRemainingMinor, settleCurrency));
   let isViewerPayer = $derived(
     Boolean(viewerMemberId && shared?.expense.paid_by_member_id === viewerMemberId),
   );
-  let isViewerFullyPaid = $derived(
-    !isViewerPayer && mySettleMinor > 0 && mySettledMinor >= mySettleMinor,
+  let isViewerNetSettled = $derived(
+    !isViewerPayer &&
+      (Boolean(shared?.viewer_net_settled) ||
+        (mySettleMinor > 0 && myRemainingMinor === 0)),
   );
 
   // Payment helper derivations for payer
@@ -393,38 +446,73 @@
     }
   }
 
+  async function enqueueClaimMutation(
+    action: (expenseId: string) => Promise<ItemizedExpenseDetail>,
+  ): Promise<void> {
+    if (!shared) return;
+    const targetExpenseId = shared.expense.id;
+    const activeToken = token;
+    const seq = ++mutationSeq;
+
+    const task = mutationQueue.then(async () => {
+      const updated = await action(targetExpenseId);
+      if (
+        seq === mutationSeq &&
+        token === activeToken &&
+        shared &&
+        shared.expense.id === targetExpenseId
+      ) {
+        shared = {
+          ...shared,
+          ...updated,
+        };
+      }
+    });
+    mutationQueue = task.catch(() => {});
+
+    try {
+      await task;
+    } catch (err) {
+      if (seq === mutationSeq && token === activeToken) {
+        void loadShared(activeToken, true);
+      }
+      throw err;
+    }
+  }
+
   async function handleToggleClaim(
     itemId: string,
     memberId: string,
     on: boolean,
     unitIndex?: number | null,
   ): Promise<void> {
-    if (!shared) return;
-    const updated = await api.itemized.setClaims(shared.expense.id, itemId, {
-      member_id: memberId,
-      on,
-      ...(unitIndex != null ? { unit_index: unitIndex } : {}),
-    });
-    shared = {
-      ...shared,
-      ...updated,
-    };
+    await enqueueClaimMutation((expenseId) =>
+      api.itemized.setClaims(expenseId, itemId, {
+        member_id: memberId,
+        on,
+        ...(unitIndex != null ? { unit_index: unitIndex } : {}),
+      }),
+    );
   }
 
   async function handleSetClaims(
     itemId: string,
     memberIds: string[],
     unitIndex?: number | null,
+    opts?: { all?: boolean },
   ): Promise<void> {
-    if (!shared) return;
-    const updated = await api.itemized.setClaims(shared.expense.id, itemId, {
-      member_ids: memberIds,
-      ...(unitIndex != null ? { unit_index: unitIndex } : {}),
-    });
-    shared = {
-      ...shared,
-      ...updated,
-    };
+    await enqueueClaimMutation((expenseId) =>
+      api.itemized.setClaims(
+        expenseId,
+        itemId,
+        opts?.all
+          ? { all: true, ...(unitIndex != null ? { unit_index: unitIndex } : {}) }
+          : {
+              member_ids: memberIds,
+              ...(unitIndex != null ? { unit_index: unitIndex } : {}),
+            },
+      ),
+    );
   }
 
   async function copyText(text: string, field: string): Promise<void> {
@@ -556,7 +644,7 @@
               <span class="se-meta-dot" aria-hidden="true">·</span>
               <span class="se-meta-group">{shared.group_name}</span>
             {/if}
-            {#if shared.has_receipt && shared.receipt_id}
+            {#if canViewReceipt}
               <span class="se-meta-dot" aria-hidden="true">·</span>
               <button
                 type="button"
@@ -762,7 +850,7 @@
   {#if shared && isIdentified}
     <div class="se-sticky-foot">
       <div class="se-sticky-inner">
-        {#if payDrawerOpen && payer && hasPayerPaymentInfo && myRemainingMinor > 0}
+        {#if payDrawerOpen && payer && hasPayerPaymentInfo && !isViewerNetSettled && myRemainingMinor > 0}
           <div class="se-pay-drawer">
             <div class="se-pay-head">
               <span class="se-pay-title">
@@ -844,7 +932,7 @@
           <div class="se-sfoot-left">
             <div class="se-f-lbl">
               Your share
-              {#if !isViewerPayer && !isViewerFullyPaid && myRemainingMinor > 0 && payer && !hasPayerPaymentInfo}
+              {#if !isViewerPayer && !isViewerNetSettled && myRemainingMinor > 0 && payer && !hasPayerPaymentInfo}
                 <span class="se-f-owe">· Owe {firstName(payer.display_name)}</span>
               {/if}
             </div>
@@ -869,10 +957,10 @@
           <div class="se-sfoot-right">
             {#if isViewerPayer}
               <span class="se-foot-tag">You paid this bill</span>
-            {:else if isViewerFullyPaid}
+            {:else if isViewerNetSettled}
               <span class="se-paid-badge">
                 <Icon name="check" size={13} strokeWidth={2.4} />
-                <span>Paid {payer ? firstName(payer.display_name) : ''}</span>
+                <span>Settled</span>
               </span>
             {:else if myRemainingMinor > 0 && payer && hasPayerPaymentInfo}
               <button

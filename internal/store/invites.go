@@ -139,48 +139,36 @@ func (s *Store) JoinGroupClaimSeat(ctx context.Context, token, userID, memberID 
 				return nil, nil, ErrSeatAlreadyClaimed
 			}
 
-			// Safely merge expense_only seat into target placeholder if no conflicting splits exist;
-			// otherwise upgrade existing expense_only seat directly to avoid FK/split conflicts.
+			// Safely merge expense_only seat into target placeholder if no conflicting splits/claims exist;
+			// otherwise return an explicit conflict error instead of silently leaving the placeholder unclaimed.
 			merged, err := tryMergeExpenseOnlySeatTx(ctx, tx, existingID, memberID)
 			if err != nil {
 				return nil, nil, err
 			}
-			if merged {
-				res, err := tx.ExecContext(
-					ctx,
-					`UPDATE group_members
-					 SET user_id = ?, claimed_at = ?, access_scope = 'group'
-					 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
-					userID,
-					nowStr,
-					memberID,
-					group.ID,
-				)
-				if err != nil {
-					return nil, nil, fmt.Errorf("claim placeholder seat after merge: %w", err)
-				}
-				affected, err := res.RowsAffected()
-				if err != nil {
-					return nil, nil, fmt.Errorf("check claimed seat rows: %w", err)
-				}
-				if affected == 0 {
-					return nil, nil, ErrSeatAlreadyClaimed
-				}
-				targetMemberID = memberID
-			} else {
-				if _, err := tx.ExecContext(
-					ctx,
-					`UPDATE group_members
-					 SET access_scope = 'group', claimed_at = COALESCE(claimed_at, ?)
-					 WHERE id = ? AND group_id = ?`,
-					nowStr,
-					existingID,
-					group.ID,
-				); err != nil {
-					return nil, nil, fmt.Errorf("upgrade expense_only member scope: %w", err)
-				}
-				targetMemberID = existingID
+			if !merged {
+				return nil, nil, ErrSeatMergeConflict
 			}
+			res, err := tx.ExecContext(
+				ctx,
+				`UPDATE group_members
+				 SET user_id = ?, claimed_at = ?, access_scope = 'group'
+				 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+				userID,
+				nowStr,
+				memberID,
+				group.ID,
+			)
+			if err != nil {
+				return nil, nil, fmt.Errorf("claim placeholder seat after merge: %w", err)
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return nil, nil, fmt.Errorf("check claimed seat rows: %w", err)
+			}
+			if affected == 0 {
+				return nil, nil, ErrSeatAlreadyClaimed
+			}
+			targetMemberID = memberID
 		}
 	} else {
 		res, err := tx.ExecContext(
@@ -349,7 +337,8 @@ func lookupExistingMembershipTx(ctx context.Context, tx *sql.Tx, groupID, userID
 }
 
 func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, toMemberID string) (bool, error) {
-	// Refuse merge if fromMemberID has overlapping expense_splits with toMemberID or any settlement_splits.
+	// Refuse merge if fromMemberID has overlapping expense_splits or expense_item_claims
+	// on the same expense with toMemberID, any settlement_splits, or settlements between the two seats.
 	var conflictCount int
 	if err := tx.QueryRowContext(
 		ctx,
@@ -358,10 +347,26 @@ func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, to
 			INNER JOIN expense_splits b ON b.expense_id = a.expense_id AND b.member_id = ?
 			WHERE a.member_id = ?
 		) + (
+			SELECT COUNT(1) FROM expense_item_claims a
+			INNER JOIN expense_items ia ON ia.id = a.item_id
+			INNER JOIN expense_item_claims b ON b.member_id = ?
+			INNER JOIN expense_items ib ON ib.id = b.item_id AND ib.expense_id = ia.expense_id
+			WHERE a.member_id = ?
+		) + (
 			SELECT COUNT(1) FROM settlement_splits WHERE member_id = ?
+		) + (
+			SELECT COUNT(1) FROM settlements
+			WHERE (from_member_id = ? AND to_member_id = ?)
+			   OR (from_member_id = ? AND to_member_id = ?)
 		)`,
 		toMemberID,
 		fromMemberID,
+		toMemberID,
+		fromMemberID,
+		fromMemberID,
+		fromMemberID,
+		toMemberID,
+		toMemberID,
 		fromMemberID,
 	).Scan(&conflictCount); err != nil {
 		return false, fmt.Errorf("check seat merge conflicts: %w", err)

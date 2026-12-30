@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"path"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -63,6 +64,9 @@ func NewRouterWithReceiptService(st *store.Store, cfg config.Config, distFS fs.F
 
 // NewRouterWithServices constructs the unified HTTP handler with explicit FX and receipt services.
 func NewRouterWithServices(st *store.Store, cfg config.Config, distFS fs.FS, fxSvc *fx.Service, receiptSvc *receipt.Service) http.Handler {
+	if st != nil {
+		st.SetMaxReceiptBytes(cfg.ReceiptMaxUploadBytes)
+	}
 	if receiptSvc == nil {
 		receiptSvc = receipt.NewService(nil, cfg.ReceiptMaxUploadBytes)
 	}
@@ -332,23 +336,40 @@ func clientIP(r *http.Request) string {
 	return "unknown"
 }
 
-// redactLogPath replaces any secret token segment following /join/, /api/v1/join/,
-// /claim/, /api/v1/claim/, /shared/, /api/v1/shared/, or /e/ with [redacted] so
-// invite and share-link tokens are never written to access or panic logs.
-func redactLogPath(path string) string {
-	for _, prefix := range []string{"/api/v1/join/", "/join/", "/api/v1/claim/", "/claim/", "/api/v1/shared/", "/e/"} {
-		if strings.HasPrefix(path, prefix) {
-			rest := strings.TrimLeft(path[len(prefix):], "/")
+// redactLogPath normalizes the path and replaces any secret token segment following
+// /join/, /api/v1/join/, /claim/, /api/v1/claim/, /shared/, /api/v1/shared/, or /e/
+// (matched case-insensitively) with [redacted] so invite and share-link tokens are
+// never written to access or panic logs.
+func redactLogPath(rawPath string) string {
+	if rawPath == "" {
+		return ""
+	}
+	trailingSlash := strings.HasSuffix(rawPath, "/")
+	clean := path.Clean(rawPath)
+	if !strings.HasPrefix(clean, "/") {
+		clean = "/" + clean
+	}
+	lower := strings.ToLower(clean)
+
+	for _, prefix := range []string{"/api/v1/join/", "/join/", "/api/v1/claim/", "/claim/", "/api/v1/shared/", "/shared/", "/e/"} {
+		if strings.HasPrefix(lower, prefix) {
+			rest := strings.TrimLeft(clean[len(prefix):], "/")
 			if rest == "" {
-				return path
+				return rawPath
 			}
+			var redacted string
 			if idx := strings.IndexByte(rest, '/'); idx >= 0 {
-				return prefix + "[redacted]" + rest[idx:]
+				redacted = prefix + "[redacted]" + rest[idx:]
+			} else {
+				redacted = prefix + "[redacted]"
 			}
-			return prefix + "[redacted]"
+			if trailingSlash && !strings.HasSuffix(redacted, "/") {
+				redacted += "/"
+			}
+			return redacted
 		}
 	}
-	return path
+	return rawPath
 }
 
 // RecoverMiddleware catches panics from downstream handlers and returns a clean

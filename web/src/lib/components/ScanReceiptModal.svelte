@@ -11,6 +11,7 @@
     parseToMinor,
   } from '../currency';
   import { compressReceiptImage } from '../imageCompress';
+  import { MAX_ITEM_QUANTITY, MAX_ITEMS_PER_EXPENSE } from '../itemized';
   import { extractErrorMessage, getGroupColor } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
@@ -53,6 +54,23 @@
   }
 
   const NEW_GROUP_VALUE = '__new__';
+  const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
+
+  function generateIdempotencyKey(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `srm-${crypto.randomUUID()}`;
+    }
+    return `srm-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  function portal(node: HTMLElement): () => void {
+    document.body.appendChild(node);
+    return () => {
+      if (node.parentNode) {
+        node.parentNode.removeChild(node);
+      }
+    };
+  }
 
   let {
     open,
@@ -95,6 +113,8 @@
   let title = $state('');
   let expenseDate = $state('');
   let currency = $state('USD');
+  let detectedCurrency = $state<string | null>(null);
+  let mismatchAcknowledged = $state(false);
   let paidByMemberId = $state('');
   let taxInput = $state('');
   let tipInput = $state('');
@@ -118,6 +138,23 @@
 
   let nextItemKey = 1;
   let memberFetchSeq = 0;
+  let scanSeq = 0;
+  let scanAbortController: AbortController | null = null;
+  let draftIdempotencyKey = '';
+  let lastDestinationGroupId = '';
+
+  function abortPendingScan(): void {
+    scanSeq += 1;
+    if (scanAbortController) {
+      scanAbortController.abort();
+      scanAbortController = null;
+    }
+  }
+
+  function handleRequestClose(): void {
+    if (submitting) return;
+    onClose();
+  }
 
   function makeItem(description = '', qty = '1', amount = ''): DraftLineItem {
     return {
@@ -133,7 +170,7 @@
     if (!trimmed) return 1;
     if (!/^\d+$/.test(trimmed)) return null;
     const n = Number.parseInt(trimmed, 10);
-    if (!Number.isSafeInteger(n) || n < 1 || n > 999) return null;
+    if (!Number.isSafeInteger(n) || n < 1 || n > MAX_ITEM_QUANTITY) return null;
     return n;
   }
 
@@ -303,19 +340,22 @@
 
   function resolveInitialPaidByMemberId(): string {
     if (!activeGroup) return '';
+    const fullMembers = activeMembers.filter((m) => m.access_scope !== 'expense_only');
     if (
       initialPaidByMemberId &&
-      activeMembers.some((m) => m.id === initialPaidByMemberId)
+      fullMembers.some((m) => m.id === initialPaidByMemberId)
     ) {
       return initialPaidByMemberId;
     }
-    const me = activeMembers.find((m) => m.user_id === currentUserId);
-    return me?.id ?? activeMembers[0]?.id ?? '';
+    const me = fullMembers.find((m) => m.user_id === currentUserId);
+    return me?.id ?? fullMembers[0]?.id ?? '';
   }
 
   function resetModalState(): void {
+    abortPendingScan();
     stopCamera();
     revokePreview();
+    draftIdempotencyKey = generateIdempotencyKey();
     tab = initialTab;
     scanComplete = false;
     scanning = false;
@@ -332,6 +372,7 @@
     extractedSubtotalMinor = null;
 
     destinationGroupId = activeGroup ? activeGroup.id : NEW_GROUP_VALUE;
+    lastDestinationGroupId = destinationGroupId;
     const today = todayISO();
     expenseDate = today;
     title = initialTitle?.trim() ?? '';
@@ -339,6 +380,8 @@
     newGroupNameTouched = false;
     friendNamesInput = '';
     currency = resolveInitialCurrency();
+    detectedCurrency = null;
+    mismatchAcknowledged = false;
     paidByMemberId = resolveInitialPaidByMemberId();
     taxInput = '';
     tipInput = '';
@@ -356,6 +399,7 @@
       resetModalState();
     } else if (!open && wasOpen) {
       wasOpen = false;
+      abortPendingScan();
       stopCamera();
       revokePreview();
     }
@@ -371,10 +415,28 @@
     }
   });
 
-  // Guarantee camera tracks stop cleanly if modal unmounts
+  // Guarantee camera tracks stop and pending scans abort cleanly if modal unmounts
   $effect(() => {
     return () => {
+      abortPendingScan();
       stopCamera();
+      revokePreview();
+    };
+  });
+
+  // Capture-phase Escape handler for zoom lightbox so Escape closes lightbox without dismissing ScanReceiptModal
+  $effect(() => {
+    if (!lightboxOpen) return;
+    const handleLightboxKeydown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      lightboxOpen = false;
+    };
+    window.addEventListener('keydown', handleLightboxKeydown, true);
+    return () => {
+      window.removeEventListener('keydown', handleLightboxKeydown, true);
     };
   });
 
@@ -394,10 +456,11 @@
     }
 
     if (activeGroup && destinationGroupId === activeGroup.id) {
-      targetMembers = activeMembers;
-      const me = activeMembers.find((m) => m.user_id === currentUserId);
-      if (!paidByMemberId || !activeMembers.some((m) => m.id === paidByMemberId)) {
-        paidByMemberId = me?.id ?? activeMembers[0]?.id ?? '';
+      const fullMembers = activeMembers.filter((m) => m.access_scope !== 'expense_only');
+      targetMembers = fullMembers;
+      const me = fullMembers.find((m) => m.user_id === currentUserId);
+      if (!paidByMemberId || !fullMembers.some((m) => m.id === paidByMemberId)) {
+        paidByMemberId = me?.id ?? fullMembers[0]?.id ?? '';
       }
       return;
     }
@@ -409,9 +472,10 @@
       .list(gid)
       .then((res) => {
         if (seq !== memberFetchSeq || destinationGroupId !== gid) return;
-        targetMembers = res.members;
-        const me = res.members.find((m) => m.user_id === currentUserId);
-        paidByMemberId = me?.id ?? res.members[0]?.id ?? '';
+        const fullMembers = res.members.filter((m) => m.access_scope !== 'expense_only');
+        targetMembers = fullMembers;
+        const me = fullMembers.find((m) => m.user_id === currentUserId);
+        paidByMemberId = me?.id ?? fullMembers[0]?.id ?? '';
       })
       .catch(() => {
         if (seq === memberFetchSeq) {
@@ -424,17 +488,37 @@
       });
   });
 
-  // Constrain currency when switching to an existing group
+  // Re-check currency compatibility whenever destination group changes
   $effect(() => {
     if (!open) return;
-    if (selectedGroup) {
-      const allowed =
-        selectedGroup.available_currencies && selectedGroup.available_currencies.length > 0
-          ? selectedGroup.available_currencies
-          : [selectedGroup.default_currency];
-      if (!allowed.includes(currency)) {
-        currency = selectedGroup.default_currency || allowed[0] || 'USD';
+    const destId = destinationGroupId;
+    const groupChanged = destId !== lastDestinationGroupId;
+    if (groupChanged) {
+      lastDestinationGroupId = destId;
+      mismatchAcknowledged = false;
+    }
+
+    if (!selectedGroup) {
+      if (groupChanged && detectedCurrency) {
+        currency = detectedCurrency;
       }
+      return;
+    }
+
+    const allowed =
+      selectedGroup.available_currencies && selectedGroup.available_currencies.length > 0
+        ? selectedGroup.available_currencies
+        : [selectedGroup.default_currency];
+
+    if (detectedCurrency && allowed.includes(detectedCurrency)) {
+      if (groupChanged || !allowed.includes(currency)) {
+        currency = detectedCurrency;
+      }
+      return;
+    }
+
+    if (!allowed.includes(currency)) {
+      currency = selectedGroup.default_currency || allowed[0] || 'USD';
     }
   });
 
@@ -491,8 +575,38 @@
     })),
   );
 
-  let currencySymbol = $derived(getCurrencyInfo(currency).symbol.trim());
-  let currencyDecimals = $derived(getCurrencyInfo(currency).decimals);
+  let currencyMismatch = $derived(
+    Boolean(
+      detectedCurrency &&
+        selectedGroup &&
+        !allowedCurrencyCodes.includes(detectedCurrency),
+    ),
+  );
+
+  let currencyMismatchBlocking = $derived(
+    currencyMismatch && !mismatchAcknowledged,
+  );
+
+  let compatibleGroupsForDetected = $derived.by(() => {
+    if (!detectedCurrency) return [];
+    const target = detectedCurrency;
+    return groups.filter((g) => {
+      const allowed =
+        g.available_currencies && g.available_currencies.length > 0
+          ? g.available_currencies
+          : [g.default_currency];
+      return allowed.map((c) => c.trim().toUpperCase()).includes(target);
+    });
+  });
+
+  // When a foreign-currency mismatch is unresolved, display and parse amounts
+  // in detectedCurrency so scanned values (e.g. JPY 1500) are never misinterpreted as USD 15.00.
+  let formCurrency = $derived(
+    currencyMismatchBlocking && detectedCurrency ? detectedCurrency : currency,
+  );
+
+  let currencySymbol = $derived(getCurrencyInfo(formCurrency).symbol.trim());
+  let currencyDecimals = $derived(getCurrencyInfo(formCurrency).decimals);
 
   // Live exact-integer totals
   let parsedItems = $derived.by(() => {
@@ -506,8 +620,15 @@
       if (!hasAny) continue;
 
       const qty = parseDiscreteQuantity(row.qty);
-      const amtMinor = parseToMinor(row.amount, currency);
-      if (!desc || qty === null || amtMinor === null || amtMinor <= 0) {
+      const amtMinor =
+        row.amount.trim() === '' ? null : parseToMinor(row.amount, formCurrency);
+      if (
+        !desc ||
+        qty === null ||
+        amtMinor === null ||
+        amtMinor < 0 ||
+        amtMinor > MAX_AMOUNT_MINOR
+      ) {
         invalidRowCount++;
         continue;
       }
@@ -523,23 +644,27 @@
   });
 
   let parsedTaxMinor = $derived(
-    taxInput.trim() === '' ? 0 : (parseToMinor(taxInput, currency) ?? -1),
+    taxInput.trim() === '' ? 0 : (parseToMinor(taxInput, formCurrency) ?? -1),
   );
   let parsedTipMinor = $derived(
-    tipInput.trim() === '' ? 0 : (parseToMinor(tipInput, currency) ?? -1),
+    tipInput.trim() === '' ? 0 : (parseToMinor(tipInput, formCurrency) ?? -1),
   );
   let parsedFeeMinor = $derived(
-    feeInput.trim() === '' ? 0 : (parseToMinor(feeInput, currency) ?? -1),
+    feeInput.trim() === '' ? 0 : (parseToMinor(feeInput, formCurrency) ?? -1),
   );
   let parsedDiscountMinor = $derived(
-    discountInput.trim() === '' ? 0 : (parseToMinor(discountInput, currency) ?? -1),
+    discountInput.trim() === '' ? 0 : (parseToMinor(discountInput, formCurrency) ?? -1),
   );
 
   let extrasValid = $derived(
     parsedTaxMinor >= 0 &&
+      parsedTaxMinor <= MAX_AMOUNT_MINOR &&
       parsedTipMinor >= 0 &&
+      parsedTipMinor <= MAX_AMOUNT_MINOR &&
       parsedFeeMinor >= 0 &&
-      parsedDiscountMinor >= 0,
+      parsedFeeMinor <= MAX_AMOUNT_MINOR &&
+      parsedDiscountMinor >= 0 &&
+      parsedDiscountMinor <= MAX_AMOUNT_MINOR,
   );
 
   let computedTotalMinor = $derived(
@@ -554,38 +679,93 @@
 
   let showReviewForm = $derived(tab === 'manual' || scanComplete);
 
+  let tooManyItems = $derived(parsedItems.valid.length > MAX_ITEMS_PER_EXPENSE);
+
+  let saveDisabledReason = $derived.by<string | null>(() => {
+    if (!showReviewForm || scanning || submitting) return null;
+    if (currencyMismatchBlocking && detectedCurrency) {
+      return `Resolve the ${detectedCurrency} currency mismatch above before saving.`;
+    }
+    if (destinationGroupId === NEW_GROUP_VALUE && newGroupName.trim().length === 0) {
+      return 'Enter a name for the new group.';
+    }
+    if (destinationGroupId !== NEW_GROUP_VALUE && !paidByMemberId) {
+      return 'Select who paid for this expense.';
+    }
+    if (title.trim().length === 0) {
+      return 'Enter an expense title.';
+    }
+    if (tooManyItems) {
+      return `Maximum ${MAX_ITEMS_PER_EXPENSE} line items per expense.`;
+    }
+    if (parsedItems.invalidRowCount > 0) {
+      return `Each line item needs a description, quantity (1–${MAX_ITEM_QUANTITY}), and valid amount.`;
+    }
+    if (parsedItems.valid.length === 0) {
+      return 'Add at least one line item.';
+    }
+    if (!extrasValid) {
+      return 'Enter valid non-negative amounts for tax, tip, fees, and discount.';
+    }
+    if (computedTotalMinor <= 0) {
+      return `Total must be greater than ${formatMinor(0, formCurrency)}.`;
+    }
+    if (computedTotalMinor > MAX_AMOUNT_MINOR) {
+      return 'Total amount exceeds the maximum supported value.';
+    }
+    return null;
+  });
+
   let canSubmit = $derived(
     showReviewForm &&
       !scanning &&
       !submitting &&
-      title.trim().length > 0 &&
-      parsedItems.valid.length > 0 &&
-      parsedItems.invalidRowCount === 0 &&
-      extrasValid &&
-      computedTotalMinor > 0 &&
-      (destinationGroupId === NEW_GROUP_VALUE
-        ? newGroupName.trim().length > 0
-        : Boolean(paidByMemberId)),
+      saveDisabledReason === null,
   );
 
   async function processImageFile(rawFile: File): Promise<void> {
     if (!rawFile) return;
     stopCamera();
+    abortPendingScan();
+    const seq = ++scanSeq;
+    const controller = new AbortController();
+    scanAbortController = controller;
+
     cameraError = null;
     scanError = null;
     scanUnavailable = false;
     submitError = null;
     scanning = true;
 
-    revokePreview();
-    previewUrl = URL.createObjectURL(rawFile);
+    const isRescan = scanComplete && Boolean(previewUrl);
+    const nextPreviewUrl = URL.createObjectURL(rawFile);
+    if (!isRescan) {
+      revokePreview();
+      previewUrl = nextPreviewUrl;
+    }
 
     try {
       const compressed = await compressReceiptImage(rawFile);
+      if (seq !== scanSeq || !open) {
+        if (isRescan) URL.revokeObjectURL(nextPreviewUrl);
+        return;
+      }
+
       const scanRes = await api.receipts.scan(compressed, {
         group_id: selectedGroup?.id,
         currency,
+        signal: controller.signal,
       });
+
+      if (seq !== scanSeq || !open) {
+        if (isRescan) URL.revokeObjectURL(nextPreviewUrl);
+        return;
+      }
+
+      if (isRescan) {
+        revokePreview();
+        previewUrl = nextPreviewUrl;
+      }
 
       receiptId = scanRes.receipt_id;
       scanProvider = scanRes.provider || null;
@@ -594,21 +774,36 @@
       const ext = scanRes.extraction;
       if (ext) {
         const extCurrency = (ext.currency || '').trim().toUpperCase();
-        if (extCurrency) {
-          if (selectedGroup) {
-            const allowed = selectedGroup.available_currencies ?? [
-              selectedGroup.default_currency,
-            ];
-            if (allowed.includes(extCurrency)) {
-              currency = extCurrency;
+        const validDetected =
+          extCurrency && CURRENCY_LIST.some((c) => c.code === extCurrency)
+            ? extCurrency
+            : null;
+        detectedCurrency = validDetected;
+        mismatchAcknowledged = false;
+
+        if (validDetected) {
+          if (!selectedGroup) {
+            currency = validDetected;
+          } else {
+            const allowed =
+              selectedGroup.available_currencies && selectedGroup.available_currencies.length > 0
+                ? selectedGroup.available_currencies
+                : [selectedGroup.default_currency];
+            if (allowed.includes(validDetected)) {
+              currency = validDetected;
             }
-          } else if (CURRENCY_LIST.some((c) => c.code === extCurrency)) {
-            currency = extCurrency;
           }
         }
 
-        if (!title.trim()) {
-          title = (ext.merchant || ext.description || '').trim() || 'Receipt';
+        // Always format scanned minor units in detectedCurrency when valid,
+        // never silently formatting e.g. JPY 1500 minor units as USD 15.00.
+        const scanFormatCurrency = validDetected ?? currency;
+
+        if (!title.trim() || isRescan) {
+          const nextTitle = (ext.merchant || ext.description || '').trim();
+          if (nextTitle || !title.trim()) {
+            title = nextTitle || 'Receipt';
+          }
         }
         if (ext.expense_date && /^\d{4}-\d{2}-\d{2}$/.test(ext.expense_date)) {
           expenseDate = ext.expense_date;
@@ -617,11 +812,16 @@
         extractedSubtotalMinor = ext.extracted_subtotal_minor ?? null;
         extractedTotalMinor = ext.extracted_total_minor ?? null;
 
-        taxInput = ext.tax_minor > 0 ? minorToInputString(ext.tax_minor, currency) : '';
-        tipInput = ext.tip_minor > 0 ? minorToInputString(ext.tip_minor, currency) : '';
-        feeInput = ext.fee_minor > 0 ? minorToInputString(ext.fee_minor, currency) : '';
+        taxInput =
+          ext.tax_minor > 0 ? minorToInputString(ext.tax_minor, scanFormatCurrency) : '';
+        tipInput =
+          ext.tip_minor > 0 ? minorToInputString(ext.tip_minor, scanFormatCurrency) : '';
+        feeInput =
+          ext.fee_minor > 0 ? minorToInputString(ext.fee_minor, scanFormatCurrency) : '';
         discountInput =
-          ext.discount_minor > 0 ? minorToInputString(ext.discount_minor, currency) : '';
+          ext.discount_minor > 0
+            ? minorToInputString(ext.discount_minor, scanFormatCurrency)
+            : '';
 
         if (ext.items && ext.items.length > 0) {
           items = ext.items.map((it) => {
@@ -629,12 +829,15 @@
               typeof it.quantity === 'number' &&
               Number.isFinite(it.quantity) &&
               it.quantity >= 1
-                ? Math.max(1, Math.round(it.quantity))
-                : Math.max(1, Math.round((it.quantity_milli ?? 1000) / 1000));
+                ? Math.min(MAX_ITEM_QUANTITY, Math.max(1, Math.round(it.quantity)))
+                : Math.min(
+                    MAX_ITEM_QUANTITY,
+                    Math.max(1, Math.round((it.quantity_milli ?? 1000) / 1000)),
+                  );
             return makeItem(
               it.description,
               String(discreteQty),
-              minorToInputString(it.amount_minor, currency),
+              minorToInputString(it.amount_minor, scanFormatCurrency),
             );
           });
         } else {
@@ -644,6 +847,16 @@
 
       scanComplete = true;
     } catch (err) {
+      if (isRescan) {
+        URL.revokeObjectURL(nextPreviewUrl);
+      }
+      if (
+        seq !== scanSeq ||
+        !open ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
       if (err instanceof APIError && err.code === 'RECEIPT_SCAN_UNAVAILABLE') {
         scanUnavailable = true;
         scanError =
@@ -655,7 +868,10 @@
         );
       }
     } finally {
-      scanning = false;
+      if (seq === scanSeq) {
+        scanning = false;
+        scanAbortController = null;
+      }
     }
   }
 
@@ -707,6 +923,7 @@
     if (!canSubmit) return;
     submitting = true;
     submitError = null;
+    const idemKey = draftIdempotencyKey || (draftIdempotencyKey = generateIdempotencyKey());
 
     try {
       let result: CreateReceiptFirstResponse;
@@ -728,7 +945,7 @@
         if (friends.length > 0) {
           payload.initial_members = friends;
         }
-        result = await api.receipts.createExpense(payload);
+        result = await api.receipts.createExpense(payload, idemKey);
       } else {
         const targetGroup = selectedGroup;
         if (!targetGroup) {
@@ -747,7 +964,7 @@
           items: parsedItems.valid,
           receipt_id: receiptId,
         };
-        const detail = await api.itemized.create(targetGroup.id, payload);
+        const detail = await api.itemized.create(targetGroup.id, payload, idemKey);
         result = {
           group: targetGroup,
           created_group: false,
@@ -768,12 +985,15 @@
 
 <Modal
   {open}
-  {onClose}
+  onClose={handleRequestClose}
+  closeOnBackdrop={!submitting}
+  closeOnEscape={!submitting && !lightboxOpen}
+  hideCloseButton={submitting}
   size="lg"
   title="Scan receipt or itemize"
   subtitle="Extract line items with AI or enter them manually, then claim items live."
 >
-  <div class="srm-root">
+  <div class="srm-root" data-modal-busy={submitting ? 'true' : undefined}>
     <!-- Top Mode Switcher -->
     <div class="srm-tabs" role="tablist" aria-label="Entry mode">
       <button
@@ -955,6 +1175,93 @@
 
     <!-- STEP 2: Review & Edit Form -->
     {#if showReviewForm}
+      <!-- Rescan Failure Banner (visible in review/edit view too) -->
+      {#if scanError}
+        <div class="srm-alert {scanUnavailable ? 'warn' : 'error'}" role="alert">
+          <div class="srm-alert-head">
+            <Icon name="alert-triangle" size={14} />
+            <span>{scanUnavailable ? 'Scanner not configured' : 'Rescan failed'}</span>
+          </div>
+          <p class="srm-alert-msg">{scanError}</p>
+          <div class="srm-alert-actions">
+            {#if !scanUnavailable}
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={scanning}
+                onclick={() => fileInputEl?.click()}
+              >
+                Try another photo
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              onclick={() => (scanError = null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      <!-- Foreign-Currency Mismatch Banner -->
+      {#if currencyMismatch && detectedCurrency && selectedGroup}
+        {#if !mismatchAcknowledged}
+          <div class="srm-alert warn" role="alert">
+            <div class="srm-alert-head">
+              <Icon name="alert-triangle" size={14} />
+              <span>Receipt is in {detectedCurrency}, not accepted by {selectedGroup.name}</span>
+            </div>
+            <p class="srm-alert-msg">
+              "{selectedGroup.name}" only accepts {allowedCurrencyCodes.join(', ')}. Scanned amounts below are formatted in {detectedCurrency} so values aren't misread. Choose a compatible group, start a new {detectedCurrency} group, or acknowledge to edit amounts in {currency}.
+            </p>
+            <div class="srm-alert-actions">
+              {#if compatibleGroupsForDetected.length > 0}
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  onclick={() => {
+                    const target = compatibleGroupsForDetected[0];
+                    destinationGroupId = target.id;
+                  }}
+                >
+                  Use "{compatibleGroupsForDetected[0].name}"
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="btn btn-sm {compatibleGroupsForDetected.length === 0 ? 'btn-primary' : ''}"
+                onclick={() => {
+                  destinationGroupId = NEW_GROUP_VALUE;
+                }}
+              >
+                Create new {detectedCurrency} group
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => {
+                  mismatchAcknowledged = true;
+                }}
+              >
+                Edit amounts in {currency} instead
+              </button>
+            </div>
+          </div>
+        {:else}
+          <div class="srm-alert warn" role="status">
+            <div class="srm-alert-head">
+              <Icon name="info" size={14} />
+              <span>Converting from {detectedCurrency} to {currency}</span>
+            </div>
+            <p class="srm-alert-msg">
+              Review and convert each line item, tax, and tip into {currency} before saving.
+            </p>
+          </div>
+        {/if}
+      {/if}
+
       <!-- Discrepancy Banner (never hide or silently adjust numbers) -->
       {#if discrepancies.length > 0}
         <div class="srm-alert warn" role="alert">
@@ -974,10 +1281,10 @@
           {#if extractedSubtotalMinor !== null || extractedTotalMinor !== null}
             <div class="srm-disc-meta mono-num">
               {#if extractedSubtotalMinor !== null}
-                <span>Receipt subtotal: {formatMinor(extractedSubtotalMinor, currency)}</span>
+                <span>Receipt subtotal: {formatMinor(extractedSubtotalMinor, detectedCurrency ?? formCurrency)}</span>
               {/if}
               {#if extractedTotalMinor !== null}
-                <span>Receipt total: {formatMinor(extractedTotalMinor, currency)}</span>
+                <span>Receipt total: {formatMinor(extractedTotalMinor, detectedCurrency ?? formCurrency)}</span>
               {/if}
             </div>
           {/if}
@@ -1012,10 +1319,10 @@
               <button
                 type="button"
                 class="btn btn-sm btn-ghost"
-                disabled={scanning}
+                disabled={scanning || submitting}
                 onclick={() => fileInputEl?.click()}
               >
-                Rescan
+                {scanning ? 'Rescanning…' : 'Rescan'}
               </button>
             </div>
           </div>
@@ -1055,6 +1362,10 @@
             <PopoverSelect
               options={currencyOptions}
               value={currency}
+              disabled={currencyMismatchBlocking}
+              title={currencyMismatchBlocking
+                ? 'Resolve the receipt currency mismatch above first'
+                : undefined}
               onSelect={(val) => {
                 currency = val;
               }}
@@ -1260,17 +1571,24 @@
       <div class="srm-summary-bar">
         <div class="srm-total-row">
           <span class="srm-total-formula mono-num">
-            Subtotal {formatMinor(parsedItems.subtotal, currency)}
-            {#if parsedTaxMinor > 0} + Tax {formatMinor(parsedTaxMinor, currency)}{/if}
-            {#if parsedTipMinor > 0} + Tip {formatMinor(parsedTipMinor, currency)}{/if}
-            {#if parsedFeeMinor > 0} + Fee {formatMinor(parsedFeeMinor, currency)}{/if}
-            {#if parsedDiscountMinor > 0} - Disc {formatMinor(parsedDiscountMinor, currency)}{/if}
+            Subtotal {formatMinor(parsedItems.subtotal, formCurrency)}
+            {#if parsedTaxMinor > 0} + Tax {formatMinor(parsedTaxMinor, formCurrency)}{/if}
+            {#if parsedTipMinor > 0} + Tip {formatMinor(parsedTipMinor, formCurrency)}{/if}
+            {#if parsedFeeMinor > 0} + Fee {formatMinor(parsedFeeMinor, formCurrency)}{/if}
+            {#if parsedDiscountMinor > 0} - Disc {formatMinor(parsedDiscountMinor, formCurrency)}{/if}
           </span>
           <span class="srm-total-amount mono-num">
-            {formatMinor(Math.max(0, computedTotalMinor), currency)}
+            {formatMinor(Math.max(0, computedTotalMinor), formCurrency)}
           </span>
         </div>
       </div>
+
+      {#if saveDisabledReason}
+        <p class="srm-disabled-reason" role="status">
+          <Icon name="info" size={12} />
+          <span>{saveDisabledReason}</span>
+        </p>
+      {/if}
 
       {#if submitError}
         <p class="srm-inline-error" role="alert">{submitError}</p>
@@ -1283,7 +1601,7 @@
       type="button"
       class="btn"
       disabled={submitting}
-      onclick={onClose}
+      onclick={handleRequestClose}
     >
       Cancel
     </button>
@@ -1302,17 +1620,33 @@
 </Modal>
 
 <!-- Receipt Zoom Lightbox -->
-{#if previewUrl}
-  <Modal
-    open={lightboxOpen}
-    onClose={() => (lightboxOpen = false)}
-    size="lg"
-    title="Receipt photo"
+{#if previewUrl && lightboxOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    {@attach portal}
+    class="sr-lightbox-backdrop"
+    data-lightbox-open="true"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Receipt photo"
+    tabindex="-1"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) lightboxOpen = false;
+    }}
   >
-    <div class="srm-lightbox-body">
+    <div class="sr-lightbox-frame">
+      <button
+        type="button"
+        class="sr-lightbox-close"
+        aria-label="Close receipt preview"
+        onclick={() => (lightboxOpen = false)}
+      >
+        <Icon name="x" size={16} />
+      </button>
       <img src={previewUrl} alt="Full size receipt" class="srm-lightbox-img" />
     </div>
-  </Modal>
+  </div>
 {/if}
 
 <style>
@@ -1818,6 +2152,15 @@
     flex-shrink: 0;
   }
 
+  .srm-disabled-reason {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+    line-height: 1.35;
+  }
+
   .srm-inline-error {
     font-size: 12px;
     color: var(--neg-ink);
@@ -1827,17 +2170,53 @@
     padding: 7px 10px;
   }
 
-  .srm-lightbox-body {
+  :global(.sr-lightbox-backdrop) {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-popover) + 10);
     display: flex;
+    align-items: center;
     justify-content: center;
-    background: var(--bg-sidebar);
-    border-radius: var(--radius-md);
-    padding: 8px;
+    padding: 20px;
+    background: rgba(17, 24, 39, 0.72);
+    backdrop-filter: blur(2px);
   }
 
-  .srm-lightbox-img {
+  :global(.sr-lightbox-frame) {
+    position: relative;
+    max-width: min(92vw, 760px);
+    max-height: 88vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-canvas);
+    border-radius: var(--radius-lg);
+    padding: 10px;
+    box-shadow: var(--shadow-modal);
+  }
+
+  :global(.sr-lightbox-close) {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-full);
+    background: rgba(17, 24, 39, 0.72);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 2;
+  }
+
+  :global(.sr-lightbox-close:hover) {
+    background: rgba(17, 24, 39, 0.9);
+  }
+
+  :global(.srm-lightbox-img) {
     max-width: 100%;
-    max-height: 70vh;
+    max-height: 82vh;
     object-fit: contain;
     border-radius: var(--radius-sm);
   }

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,7 +33,7 @@ func Open(dbPath string) (*Store, error) {
 	}
 
 	if !isMemoryDB(dbPath) {
-		dir := filepath.Dir(dbPath)
+		dir := filepath.Dir(sqliteFilePath(dbPath))
 		if dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, fmt.Errorf("create database directory %q: %w", dir, err)
@@ -40,26 +41,23 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := buildSQLiteDSN(dbPath)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", dbPath, err)
 	}
 
 	// SQLite allows a single writer at a time; restricting MaxOpenConns(1)
-	// serializes writes safely and guarantees connection-scoped pragmas persist.
+	// serializes writes safely. Connection-scoped pragmas are configured via DSN
+	// _pragma parameters so they persist even when database/sql opens a fresh
+	// connection after a cancelled query.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
-		"PRAGMA synchronous=NORMAL;",
-	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
+	if !isMemoryDB(dbPath) {
+		if _, err := db.Exec("PRAGMA journal_mode=WAL;"); err != nil {
 			_ = db.Close()
-			return nil, fmt.Errorf("execute %q: %w", p, err)
+			return nil, fmt.Errorf("execute %q: %w", "PRAGMA journal_mode=WAL;", err)
 		}
 	}
 
@@ -213,5 +211,67 @@ func NewID(prefix string) string {
 }
 
 func isMemoryDB(dbPath string) bool {
-	return dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:")
+	if dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:") {
+		return true
+	}
+	if _, q, ok := strings.Cut(dbPath, "?"); ok {
+		if vals, err := url.ParseQuery(q); err == nil && vals.Get("mode") == "memory" {
+			return true
+		}
+	}
+	return false
+}
+
+func sqliteFilePath(dbPath string) string {
+	pathOnly, _, _ := strings.Cut(dbPath, "?")
+	return strings.TrimPrefix(pathOnly, "file:")
+}
+
+// buildSQLiteDSN appends connection-scoped SQLite pragmas to the modernc.org/sqlite
+// DSN while preserving any existing query parameters on dbPath.
+func buildSQLiteDSN(dbPath string) string {
+	dsnBase := dbPath
+	if dsnBase == ":memory:" {
+		dsnBase = "file::memory:"
+	}
+
+	base, rawQuery, hasQuery := strings.Cut(dsnBase, "?")
+	existingPragmas := make(map[string]struct{})
+	if hasQuery {
+		if vals, err := url.ParseQuery(rawQuery); err == nil {
+			for _, p := range vals["_pragma"] {
+				name := strings.ToLower(strings.TrimSpace(p))
+				if idx := strings.IndexAny(name, "(="); idx >= 0 {
+					name = strings.TrimSpace(name[:idx])
+				}
+				if name != "" {
+					existingPragmas[name] = struct{}{}
+				}
+			}
+		}
+	}
+
+	required := []struct {
+		name  string
+		param string
+	}{
+		{name: "foreign_keys", param: "_pragma=foreign_keys(1)"},
+		{name: "busy_timeout", param: "_pragma=busy_timeout(5000)"},
+		{name: "synchronous", param: "_pragma=synchronous(1)"},
+	}
+
+	var extra []string
+	for _, req := range required {
+		if _, ok := existingPragmas[req.name]; !ok {
+			extra = append(extra, req.param)
+		}
+	}
+	if len(extra) == 0 {
+		return dsnBase
+	}
+
+	if !hasQuery || rawQuery == "" {
+		return base + "?" + strings.Join(extra, "&")
+	}
+	return base + "?" + rawQuery + "&" + strings.Join(extra, "&")
 }

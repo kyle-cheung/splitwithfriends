@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -546,6 +545,14 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 						code:    "VALIDATION_ERROR",
 						message: "Cannot directly patch splits on an itemized expense; use /api/v1/expenses/{id}/itemized endpoints",
 						details: map[string]any{"field": "splits"},
+					}
+				}
+				if req.PaidAmountMinor != nil {
+					return nil, &apiPatchValidationError{
+						status:  http.StatusBadRequest,
+						code:    "VALIDATION_ERROR",
+						message: "paid_amount_minor on an itemized expense is derived from line items and extra charges",
+						details: map[string]any{"field": "paid_amount_minor"},
 					}
 				}
 				if req.SettleAmountMinor != nil {
@@ -1267,10 +1274,9 @@ func convertAmountByMicros(paidMinor int64, paidCurrency, settleCurrency string,
 	if !ok1 || !ok2 || paidMinor <= 0 || fxRateMicros <= 0 {
 		return 0, false
 	}
-	scaleDiff := math.Pow10(settleInfo.Decimals - paidInfo.Decimals)
-	result := math.Round(float64(paidMinor) * (float64(fxRateMicros) / 1_000_000.0) * scaleDiff)
-	if math.IsNaN(result) || math.IsInf(result, 0) || result <= 0 || result > float64(domain.MaxAmountMinor) {
+	converted, err := split.ConvertMinorWithRateMicros(paidMinor, fxRateMicros, paidInfo.Decimals, settleInfo.Decimals)
+	if err != nil || converted <= 0 || converted > domain.MaxAmountMinor {
 		return 0, false
 	}
-	return int64(result), true
+	return converted, true
 }

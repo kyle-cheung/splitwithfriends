@@ -36,10 +36,10 @@ Wired in [`internal/api/router.go`](../internal/api/router.go) (`NewRouter`). Re
 Incoming HTTP Request
   1. securityHeadersMiddleware   # X-Content-Type-Options: nosniff, X-Frame-Options: DENY,
                                  # Referrer-Policy: no-referrer, strict CSP (img-src 'self' data: blob:)
-  2. accessLogMiddleware         # JSON slog access log (method, redacted path, status, bytes, duration_ms);
+  2. accessLogMiddleware         # JSON slog access log (method, canonicalized & redacted path, status, bytes, duration_ms);
                                  # skips healthy GET /healthz (<400);
-                                 # redacts /join/<tok>, /api/v1/join/<tok>, /claim/<tok>, /api/v1/claim/<tok>,
-                                 # /e/<tok>, /api/v1/shared/<tok>
+                                 # canonicalizes path before redacting /join/<tok>, /api/v1/join/<tok>,
+                                 # /claim/<tok>, /api/v1/claim/<tok>, /e/<tok>, /api/v1/shared/<tok>
   3. RecoverMiddleware           # Catches panics -> logs stack with redacted path -> 500 JSON on /api/* & /healthz
   4. routeRateLimitMiddleware    # Per-IP token bucket (X-Forwarded-For / RemoteAddr):
                                  #   /api/v1/auth/{login,signup,register}:             20/min, burst 30
@@ -64,12 +64,7 @@ Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout:
 ## SQLite Storage & Migrations
 
 Managed in [`internal/store/db.go`](../internal/store/db.go):
-- **Single-writer serialization:** `db.SetMaxOpenConns(1)` and `db.SetMaxIdleConns(1)` serialize SQLite writes cleanly inside one process and guarantee connection-scoped pragmas never drift across pooled connections.
-- **Pragmas applied on open:**
-  - `PRAGMA journal_mode=WAL;`
-  - `PRAGMA foreign_keys=ON;`
-  - `PRAGMA busy_timeout=5000;`
-  - `PRAGMA synchronous=NORMAL;`
+- **Single-writer serialization & DSN-level pragmas:** `db.SetMaxOpenConns(1)` and `db.SetMaxIdleConns(1)` serialize SQLite writes cleanly inside one process. Pragmas are embedded directly as SQLite DSN query parameters (`_pragma=journal_mode(WAL)`, `_pragma=foreign_keys(1)`, `_pragma=busy_timeout(5000)`, `_pragma=synchronous(NORMAL)`) as well as executed on open so every connection re-established after a cancelled query or driver reset preserves `foreign_keys`, `WAL`, and `busy_timeout` automatically.
 - **Embedded migrations:** `//go:embed migrations/*.sql` runs pending files alphabetically inside per-file transactions, tracked in `schema_migrations(version, applied_at)`. Before applying pending migrations, the runner executes `PRAGMA foreign_keys=OFF;` outside transactions so SQLite table rebuilds (e.g., rebuilding `expenses` in `003_itemized_expenses.sql`) succeed cleanly, then immediately re-enables `PRAGMA foreign_keys=ON;` and validates `PRAGMA foreign_key_check;` (aborting startup if any violation exists).
 - **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`, `itm_`, `rcp_`).
 
@@ -104,7 +99,7 @@ users (1) ──< sessions
 | `expense_splits` | Per-member allocations (`share_minor`, optional `input_value_minor` for exact/bps, `settled_minor` constrained `0 <= settled_minor <= share_minor`, `settled_at`). Always live for all split types including `itemized` (compiled immediately on creation and reconciled in place on edits). |
 | `expense_items` | Itemized receipt line items (`id` `itm_`, `expense_id`, `position`, `description`, discrete integer `quantity >= 1`, optional `unit_price_minor`, `amount_minor`). |
 | `expense_item_claims` | Discrete unit-level member claims on a line item (`PK: item_id, unit_index, member_id`, with `unit_index >= 1` within `1..quantity`). |
-| `expense_receipts` | Uploaded receipt images & AI extraction snapshots (`id` `rcp_`, nullable `expense_id` & `group_id`, `uploaded_by`, `content_type`, `size_bytes`, `image_data` BLOB, `extraction_json`). |
+| `expense_receipts` | Uploaded receipt images & AI extraction snapshots (`id` `rcp_`, nullable `expense_id` & `group_id`, `uploaded_by`, `content_type`, `size_bytes`, `image_data` BLOB, `extraction_json`). Served with `Cache-Control: private, no-store`; unattached/orphaned uploads are periodically cleaned up so abandoned scans do not accumulate unbounded BLOB storage. |
 | `expense_share_grants` | Per-expense access grants for identified share-link participants (`PK: expense_id, member_id`, `granted_at`), binding `expense_only` members strictly to the granted expense. |
 | `settlements` | Recorded repayments (`from_member_id`, `to_member_id`, `currency`, `amount_minor`, `mode`, `payment_method`, `note`, `voided_at`). |
 | `settlement_splits` | Join table attributing a settlement's `amount_minor` across specific `(expense_id, member_id)` rows so voiding rolls back exact `settled_minor` values. |
@@ -123,7 +118,7 @@ users (1) ──< sessions
   - Healthcheck: `GET /healthz` (`healthcheckTimeout = 30`, `restartPolicyType = "ON_FAILURE"`).
 - **Environment variables ([`internal/config/config.go`](../internal/config/config.go)):**
   - **Core:** `PORT` (default `8080`), `DB_PATH` (default `./data/split.db`), `APP_ENV` (`development` | `production`), `BASE_URL` (used for `/join/...` invite & `/e/...` shared expense URLs; defaults to `http://localhost:<PORT>` when unset), `SECURE_COOKIES` (defaults `true` in `production`), `FX_DISABLED` (defaults `false`; disables live outbound FX fetches and uses SQLite cache only; automatically disabled when `APP_ENV=test`).
-  - **Receipt AI Extraction:** `RECEIPT_AI_PROVIDER` (`auto` | `gemini` | `openai` | `mock`, default `auto` — selects Gemini if `GEMINI_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else returns `503 RECEIPT_SCAN_UNAVAILABLE`), `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-4o-mini`), `RECEIPT_SCAN_TIMEOUT_SECONDS` (default `30`, clamped `5–120`), `RECEIPT_MAX_UPLOAD_BYTES` (default `5242880` / 5 MiB, clamped `256 KiB–20 MiB`), plus optional `GEMINI_BASE_URL` / `OPENAI_BASE_URL` overrides.
+  - **Receipt AI Extraction:** `RECEIPT_AI_PROVIDER` (`auto` | `gemini` | `openai` | `mock`, default `auto` — selects Gemini if `GEMINI_API_KEY` is set, else OpenAI if `OPENAI_API_KEY` is set, else returns `503 RECEIPT_SCAN_UNAVAILABLE`), `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-4o-mini`), `RECEIPT_SCAN_TIMEOUT_SECONDS` (default `30`, clamped `5–55` to stay cleanly inside the HTTP server's `WriteTimeout: 60s`), `RECEIPT_MAX_UPLOAD_BYTES` (default `5242880` / 5 MiB, clamped `256 KiB–5 MiB`, aligned with `http.MaxBytesReader`), plus optional `GEMINI_BASE_URL` / `OPENAI_BASE_URL` overrides.
 - **When to stay on SQLite vs. move to Postgres:**
   - SQLite WAL on a single Railway service + volume easily handles personal, friend-group, and small public deployments (thousands of groups, sub-millisecond reads, zero external DB ops).
   - Migrate `internal/store` to Postgres **only** if you need multi-replica horizontal scaling behind a load balancer, zero-downtime rolling deploys with concurrent writers across instances, or heavy concurrent write throughput (>~500 write tx/sec).

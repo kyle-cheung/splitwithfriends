@@ -9,11 +9,17 @@ const (
 	// QuantityScale is the fixed-point multiplier for item quantities (1.000 = 1000).
 	QuantityScale int64 = 1000
 
-	// MaxQuantityMilli caps line item quantities at 1,000,000 units to prevent overflow.
-	MaxQuantityMilli int64 = 1_000_000 * QuantityScale
+	// MaxQuantityMilli caps line item quantities at 999 units (matching split.MaxItemQuantity).
+	MaxQuantityMilli int64 = 999 * QuantityScale
 
 	// DefaultMaxUploadBytes is the default 5 MiB limit for uploaded receipt images.
 	DefaultMaxUploadBytes int64 = 5 * 1024 * 1024
+
+	// MaxImageDimensionPx caps single-side receipt image width/height to prevent decode bombs.
+	MaxImageDimensionPx = 12000
+
+	// MaxImagePixels caps total receipt image pixel area (width * height).
+	MaxImagePixels int64 = 50_000_000
 )
 
 // Discrepancy codes emitted by ValidateAndReconcile.

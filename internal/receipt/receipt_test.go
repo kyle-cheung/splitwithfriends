@@ -1,10 +1,17 @@
 package receipt
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,10 +22,88 @@ import (
 )
 
 var (
-	sampleJPEG = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
-	samplePNG  = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
-	sampleWebP = []byte{'R', 'I', 'F', 'F', 0x24, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}
+	sampleJPEG = mustEncodeTestJPEG(4, 4)
+	samplePNG  = mustEncodeTestPNG(4, 4)
+	sampleWebP = makeTestWebPVP8(4, 4)
 )
+
+func mustEncodeTestJPEG(w, h int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+func mustEncodeTestPNG(w, h int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+// makeTestPNGHeader builds a minimal valid PNG header with an IHDR chunk of arbitrary
+// dimensions and valid CRC so dimension limits can be tested without allocating pixels.
+func makeTestPNGHeader(w, h uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write(pngMagic)
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], w)
+	binary.BigEndian.PutUint32(ihdr[4:8], h)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 2 // RGB color type
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(ihdr)))
+	buf.WriteString("IHDR")
+	buf.Write(ihdr)
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte("IHDR"))
+	_, _ = crc.Write(ihdr)
+	_ = binary.Write(&buf, binary.BigEndian, crc.Sum32())
+	return buf.Bytes()
+}
+
+func makeTestWebPContainer(chunkType string, payload []byte) []byte {
+	riffSize := uint32(4 + 8 + len(payload))
+	buf := make([]byte, 0, 8+riffSize)
+	buf = append(buf, "RIFF"...)
+	buf = binary.LittleEndian.AppendUint32(buf, riffSize)
+	buf = append(buf, "WEBP"...)
+	buf = append(buf, chunkType...)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(payload)))
+	buf = append(buf, payload...)
+	return buf
+}
+
+func makeTestWebPVP8(w, h uint16) []byte {
+	payload := make([]byte, 10)
+	payload[0] = 0x00 // keyframe (bit 0 = 0)
+	payload[3], payload[4], payload[5] = 0x9D, 0x01, 0x2A
+	binary.LittleEndian.PutUint16(payload[6:8], w&0x3FFF)
+	binary.LittleEndian.PutUint16(payload[8:10], h&0x3FFF)
+	return makeTestWebPContainer("VP8 ", payload)
+}
+
+func makeTestWebPVP8L(w, h uint32) []byte {
+	payload := make([]byte, 5)
+	payload[0] = 0x2F
+	packed := ((w - 1) & 0x3FFF) | (((h - 1) & 0x3FFF) << 14)
+	binary.LittleEndian.PutUint32(payload[1:5], packed)
+	return makeTestWebPContainer("VP8L", payload)
+}
+
+func makeTestWebPVP8X(w, h uint32) []byte {
+	payload := make([]byte, 10)
+	wm1 := w - 1
+	hm1 := h - 1
+	payload[4], payload[5], payload[6] = byte(wm1), byte(wm1>>8), byte(wm1>>16)
+	payload[7], payload[8], payload[9] = byte(hm1), byte(hm1>>8), byte(hm1>>16)
+	return makeTestWebPContainer("VP8X", payload)
+}
 
 func hasDiscrepancy(list []Discrepancy, code string) (*Discrepancy, bool) {
 	for i := range list {
@@ -30,7 +115,7 @@ func hasDiscrepancy(list []Discrepancy, code string) (*Discrepancy, bool) {
 }
 
 func TestValidateImage(t *testing.T) {
-	t.Run("accepts jpeg png webp", func(t *testing.T) {
+	t.Run("accepts valid jpeg png webp variants and boundary dimensions", func(t *testing.T) {
 		cases := []struct {
 			name string
 			data []byte
@@ -38,10 +123,14 @@ func TestValidateImage(t *testing.T) {
 		}{
 			{"jpeg", sampleJPEG, "image/jpeg"},
 			{"png", samplePNG, "image/png"},
-			{"webp", sampleWebP, "image/webp"},
+			{"webp_vp8", sampleWebP, "image/webp"},
+			{"webp_vp8l", makeTestWebPVP8L(640, 480), "image/webp"},
+			{"webp_vp8x", makeTestWebPVP8X(1920, 1080), "image/webp"},
+			{"png_max_side_within_pixel_cap", makeTestPNGHeader(MaxImageDimensionPx, 100), "image/png"},
+			{"webp_exact_pixel_cap", makeTestWebPVP8X(10000, 5000), "image/webp"},
 		}
 		for _, tc := range cases {
-			ct, err := ValidateImage(tc.data, 1024)
+			ct, err := ValidateImage(tc.data, 10*1024)
 			if err != nil {
 				t.Fatalf("%s: unexpected error: %v", tc.name, err)
 			}
@@ -51,7 +140,12 @@ func TestValidateImage(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects unsafe or unsupported payloads", func(t *testing.T) {
+	t.Run("rejects unsafe unsupported truncated or corrupt payloads", func(t *testing.T) {
+		badVP8Sig := makeTestWebPVP8(10, 10)
+		badVP8Sig[23] = 0x00
+		badVP8LVer := makeTestWebPVP8L(10, 10)
+		badVP8LVer[24] |= 0x20 // non-zero version bits
+
 		cases := []struct {
 			name string
 			data []byte
@@ -64,9 +158,20 @@ func TestValidateImage(t *testing.T) {
 			{"gif", []byte(`GIF89a......`)},
 			{"shell_script", []byte("#!/bin/sh\nrm -rf /\n")},
 			{"riff_non_webp", []byte{'R', 'I', 'F', 'F', 0x10, 0, 0, 0, 'W', 'A', 'V', 'E'}},
+			{"truncated_jpeg_magic_only", []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}},
+			{"truncated_png_magic_only", []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}},
+			{"truncated_webp_magic_only", []byte{'R', 'I', 'F', 'F', 0x24, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}},
+			{"webp_bad_vp8_signature", badVP8Sig},
+			{"webp_bad_vp8l_version", badVP8LVer},
+			{"webp_unknown_chunk", makeTestWebPContainer("JUNK", []byte{1, 2, 3, 4})},
+			{"png_width_exceeds_max_dimension", makeTestPNGHeader(MaxImageDimensionPx+1, 10)},
+			{"png_height_exceeds_max_dimension", makeTestPNGHeader(10, MaxImageDimensionPx+1)},
+			{"png_total_pixels_exceeds_cap", makeTestPNGHeader(8000, 7000)},
+			{"webp_vp8l_exceeds_max_dimension", makeTestWebPVP8L(MaxImageDimensionPx+1, 10)},
+			{"webp_vp8x_total_pixels_exceeds_cap", makeTestWebPVP8X(10000, 6000)},
 		}
 		for _, tc := range cases {
-			_, err := ValidateImage(tc.data, 1024)
+			_, err := ValidateImage(tc.data, 10*1024)
 			if !errors.Is(err, ErrInvalidImage) {
 				t.Errorf("%s: expected ErrInvalidImage, got %v", tc.name, err)
 			}
@@ -74,7 +179,7 @@ func TestValidateImage(t *testing.T) {
 	})
 
 	t.Run("rejects oversized image", func(t *testing.T) {
-		big := make([]byte, 128)
+		big := make([]byte, len(sampleJPEG)+64)
 		copy(big, sampleJPEG)
 		_, err := ValidateImage(big, 64)
 		if !errors.Is(err, ErrImageTooLarge) {
@@ -98,6 +203,7 @@ func TestParseQuantityToMilli(t *testing.T) {
 		{"0.25", 250},
 		{"2.125", 2125},
 		{"10.000", 10000},
+		{"999", 999000},
 	}
 	for _, tc := range valid {
 		got, err := ParseQuantityToMilli(tc.in)
@@ -121,6 +227,8 @@ func TestParseQuantityToMilli(t *testing.T) {
 		"1..2",
 		"abc",
 		"1e2",
+		"999.001",
+		"1000",
 		"1000001",
 		"99999999999999999999",
 	}

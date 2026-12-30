@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
@@ -333,5 +334,134 @@ func TestNewID(t *testing.T) {
 	}
 	if len(bare) != 16 {
 		t.Fatalf("expected length 16 for bare id, got %d", len(bare))
+	}
+}
+
+func TestDBBuildSQLiteDSNAndOpenVariants(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   ":memory:",
+			want: "file::memory:?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(1)",
+		},
+		{
+			in:   "file::memory:?cache=shared",
+			want: "file::memory:?cache=shared&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(1)",
+		},
+		{
+			in:   "/tmp/split.db",
+			want: "/tmp/split.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(1)",
+		},
+		{
+			in:   "file:/tmp/split.db?mode=rwc",
+			want: "file:/tmp/split.db?mode=rwc&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(1)",
+		},
+		{
+			in:   "/tmp/split.db?_pragma=busy_timeout(9000)&cache=shared",
+			want: "/tmp/split.db?_pragma=busy_timeout(9000)&cache=shared&_pragma=foreign_keys(1)&_pragma=synchronous(1)",
+		},
+	}
+	for _, tc := range cases {
+		if got := buildSQLiteDSN(tc.in); got != tc.want {
+			t.Errorf("buildSQLiteDSN(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Verify file: URI with query params opens cleanly and enforces pragmas.
+	uriPath := "file:" + filepath.Join(t.TempDir(), "uri_sub", "split.db") + "?mode=rwc"
+	s, err := Open(uriPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", uriPath, err)
+	}
+	defer s.Close()
+
+	var fk, busyTimeout, syncMode int
+	if err := s.DB().QueryRow(`PRAGMA foreign_keys;`).Scan(&fk); err != nil {
+		t.Fatalf("read foreign_keys: %v", err)
+	}
+	if err := s.DB().QueryRow(`PRAGMA busy_timeout;`).Scan(&busyTimeout); err != nil {
+		t.Fatalf("read busy_timeout: %v", err)
+	}
+	if err := s.DB().QueryRow(`PRAGMA synchronous;`).Scan(&syncMode); err != nil {
+		t.Fatalf("read synchronous: %v", err)
+	}
+	if fk != 1 || busyTimeout != 5000 || syncMode != 1 {
+		t.Fatalf("unexpected pragmas on URI open: fk=%d busy_timeout=%d synchronous=%d", fk, busyTimeout, syncMode)
+	}
+}
+
+func TestDBPragmasSurviveCancelledQueries(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cancel_pragmas.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer s.Close()
+
+	db := s.DB()
+
+	// Create a connection-scoped temp table on the initial connection so we can prove
+	// that cancelling a mid-flight query actually discards the connection and opens a new one.
+	if _, err := db.Exec(`CREATE TEMP TABLE _conn_marker (id INTEGER);`); err != nil {
+		t.Fatalf("create temp marker table: %v", err)
+	}
+
+	for attempt := 0; attempt < 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		var count int64
+		err := db.QueryRowContext(ctx, `
+			WITH RECURSIVE cnt(x) AS (
+				SELECT 1
+				UNION ALL
+				SELECT x + 1 FROM cnt WHERE x < 100000000
+			)
+			SELECT COUNT(*) FROM cnt;
+		`).Scan(&count)
+		cancel()
+		if err == nil {
+			t.Fatalf("attempt %d: expected cancelled query error, got nil (count=%d)", attempt, count)
+		}
+
+		// Verify connection was replaced (temp marker table should no longer exist after first cancel).
+		if attempt == 0 {
+			var markerCount int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_temp_master WHERE type = 'table' AND name = '_conn_marker';`).Scan(&markerCount); err != nil {
+				t.Fatalf("check temp marker table: %v", err)
+			}
+			if markerCount != 0 {
+				t.Fatalf("expected cancelled query to replace pooled connection (temp table still existed)")
+			}
+		}
+
+		var fk, busyTimeout, syncMode int
+		if err := db.QueryRow(`PRAGMA foreign_keys;`).Scan(&fk); err != nil {
+			t.Fatalf("attempt %d: read foreign_keys: %v", attempt, err)
+		}
+		if err := db.QueryRow(`PRAGMA busy_timeout;`).Scan(&busyTimeout); err != nil {
+			t.Fatalf("attempt %d: read busy_timeout: %v", attempt, err)
+		}
+		if err := db.QueryRow(`PRAGMA synchronous;`).Scan(&syncMode); err != nil {
+			t.Fatalf("attempt %d: read synchronous: %v", attempt, err)
+		}
+
+		if fk != 1 {
+			t.Fatalf("attempt %d: foreign_keys lost after cancelled query: got %d, want 1", attempt, fk)
+		}
+		if busyTimeout != 5000 {
+			t.Fatalf("attempt %d: busy_timeout lost after cancelled query: got %d, want 5000", attempt, busyTimeout)
+		}
+		if syncMode != 1 {
+			t.Fatalf("attempt %d: synchronous lost after cancelled query: got %d, want 1", attempt, syncMode)
+		}
+	}
+
+	// Confirm foreign key enforcement still actively rejects orphaned child rows.
+	if _, err := db.Exec(
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role) VALUES (?, ?, NULL, ?, ?)`,
+		NewID("mem"), "grp_nonexistent", "Orphan", "member",
+	); err == nil {
+		t.Fatalf("expected foreign key violation on orphan group_member insert after cancelled queries")
 	}
 }

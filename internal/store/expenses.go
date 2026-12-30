@@ -504,6 +504,9 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 	if err := validateExpenseCurrencies(group, exp.PaidCurrency, exp.SettleCurrency, exp.FXSource); err != nil {
 		return nil, err
 	}
+	if err := validateExpenseParticipantsTx(ctx, tx, exp.GroupID, "", exp.PaidByMemberID, exp.Splits, nil, ""); err != nil {
+		return nil, err
+	}
 
 	var fxRate any
 	if exp.FXRateMicros != nil {
@@ -713,21 +716,27 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		}
 	}
 
-	newByMember := make(map[string]domain.ExpenseSplit, len(exp.Splits))
-	for i := range exp.Splits {
-		exp.Splits[i].ExpenseID = exp.ID
-		newByMember[exp.Splits[i].MemberID] = exp.Splits[i]
+	if err := validateExpenseParticipantsTx(ctx, tx, existing.GroupID, exp.ID, exp.PaidByMemberID, exp.Splits, existingByMember, existing.PaidByMemberID); err != nil {
+		return err
 	}
 
-	// Refuse to remove any participant with settled amounts or reduce any share below settled_minor.
-	for memberID, oldSp := range existingByMember {
-		newSp, keep := newByMember[memberID]
-		if !keep {
-			if oldSp.SettledMinor > 0 {
+	newByMember := make(map[string]domain.ExpenseSplit, len(exp.Splits))
+	if exp.SplitType != domain.SplitTypeItemized {
+		for i := range exp.Splits {
+			exp.Splits[i].ExpenseID = exp.ID
+			newByMember[exp.Splits[i].MemberID] = exp.Splits[i]
+		}
+
+		// Refuse to remove any participant with settled amounts or reduce any share below settled_minor.
+		for memberID, oldSp := range existingByMember {
+			newSp, keep := newByMember[memberID]
+			if !keep {
+				if oldSp.SettledMinor > 0 {
+					return ErrExpenseHasSettlements
+				}
+			} else if newSp.ShareMinor < oldSp.SettledMinor {
 				return ErrExpenseHasSettlements
 			}
-		} else if newSp.ShareMinor < oldSp.SettledMinor {
-			return ErrExpenseHasSettlements
 		}
 	}
 
@@ -785,6 +794,14 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		exp.ID,
 	); err != nil {
 		return fmt.Errorf("update expense row: %w", err)
+	}
+
+	if exp.SplitType == domain.SplitTypeItemized {
+		fresh, err := getExpenseWithExec(ctx, tx, exp.ID, false)
+		if err != nil {
+			return err
+		}
+		return recompileItemizedSplitsTx(ctx, tx, fresh, now)
 	}
 
 	for memberID := range existingByMember {
@@ -932,12 +949,20 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 	if err != nil {
 		return nil, err
 	}
+	fullGroupSet := make(map[string]struct{}, len(members))
 	groupMemberIDs := make([]string, 0, len(members))
 	for _, m := range members {
-		groupMemberIDs = append(groupMemberIDs, m.ID)
+		if m.AccessScope == "" || m.AccessScope == domain.MemberAccessScopeGroup {
+			fullGroupSet[m.ID] = struct{}{}
+			groupMemberIDs = append(groupMemberIDs, m.ID)
+		}
 	}
 	if len(groupMemberIDs) == 0 {
-		groupMemberIDs = patch.GroupMemberIDs
+		for _, id := range patch.GroupMemberIDs {
+			if _, ok := fullGroupSet[id]; ok {
+				groupMemberIDs = append(groupMemberIDs, id)
+			}
+		}
 	}
 
 	loaded := make([]*domain.Expense, 0, len(patch.ExpenseIDs))
@@ -1143,6 +1168,82 @@ func expenseHasSettledSplits(ctx context.Context, exec queryExecutor, expenseID 
 		}
 	}
 	return expenseHasActiveSettlements(ctx, exec, expenseID)
+}
+
+// validateExpenseParticipantsTx ensures paidByMemberID and all split participants belong
+// to groupID and rejects any expense_only member who does not hold an active
+// expense_share_grants row for expenseID (unless already present unchanged on an existing expense).
+func validateExpenseParticipantsTx(
+	ctx context.Context,
+	exec queryExecutor,
+	groupID, expenseID, paidByMemberID string,
+	splits []domain.ExpenseSplit,
+	existingByMember map[string]domain.ExpenseSplit,
+	existingPaidByMemberID string,
+) error {
+	rows, err := exec.QueryContext(ctx, `SELECT id, access_scope FROM group_members WHERE group_id = ?`, groupID)
+	if err != nil {
+		return fmt.Errorf("load group member scopes: %w", err)
+	}
+	memberScope := make(map[string]domain.MemberAccessScope)
+	for rows.Next() {
+		var id, scopeRaw string
+		if err := rows.Scan(&id, &scopeRaw); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan group member scope: %w", err)
+		}
+		memberScope[id] = domain.MemberAccessScope(scopeRaw)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate group member scopes: %w", err)
+	}
+	_ = rows.Close()
+
+	granted := make(map[string]struct{})
+	if expenseID != "" {
+		gRows, err := exec.QueryContext(ctx, `SELECT member_id FROM expense_share_grants WHERE expense_id = ?`, expenseID)
+		if err != nil {
+			return fmt.Errorf("load expense share grants: %w", err)
+		}
+		for gRows.Next() {
+			var mid string
+			if err := gRows.Scan(&mid); err != nil {
+				_ = gRows.Close()
+				return fmt.Errorf("scan expense share grant: %w", err)
+			}
+			granted[mid] = struct{}{}
+		}
+		if err := gRows.Err(); err != nil {
+			_ = gRows.Close()
+			return fmt.Errorf("iterate expense share grants: %w", err)
+		}
+		_ = gRows.Close()
+	}
+
+	checkMember := func(memberID string, alreadyPresent bool) error {
+		scope, ok := memberScope[memberID]
+		if !ok {
+			return ErrInvalidMember
+		}
+		if scope == domain.MemberAccessScopeExpenseOnly {
+			if _, hasGrant := granted[memberID]; !hasGrant && !alreadyPresent {
+				return ErrInvalidMember
+			}
+		}
+		return nil
+	}
+
+	if err := checkMember(paidByMemberID, existingPaidByMemberID != "" && paidByMemberID == existingPaidByMemberID); err != nil {
+		return err
+	}
+	for _, sp := range splits {
+		_, existed := existingByMember[sp.MemberID]
+		if err := checkMember(sp.MemberID, existed); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateExpenseCurrencies(group *domain.Group, paidCurrency, settleCurrency string, fxSource *domain.FXSource) error {

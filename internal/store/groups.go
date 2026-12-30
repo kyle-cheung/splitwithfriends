@@ -16,16 +16,19 @@ import (
 
 // Sentinel errors returned by group, member, and invite store operations.
 var (
-	ErrNotFound              = errors.New("not found")
-	ErrInvalidName           = errors.New("name must not be empty")
-	ErrInvalidCurrency       = errors.New("unsupported currency")
-	ErrInvalidSplitType      = errors.New("invalid split type")
-	ErrInvalidRole           = errors.New("invalid member role")
-	ErrMemberHasActivity     = errors.New("member has existing expenses or settlements")
-	ErrAlreadyMember         = errors.New("user is already a member of this group")
-	ErrSeatAlreadyClaimed    = errors.New("member seat is already claimed or does not exist")
-	ErrInvalidInviteToken    = errors.New("invalid invite token")
-	ErrCannotRemoveLastOwner = errors.New("cannot remove the last owner of a group")
+	ErrNotFound                 = errors.New("not found")
+	ErrConflict                 = errors.New("conflict")
+	ErrInvalidName              = errors.New("name must not be empty")
+	ErrInvalidCurrency          = errors.New("unsupported currency")
+	ErrInvalidSplitType         = errors.New("invalid split type")
+	ErrInvalidRole              = errors.New("invalid member role")
+	ErrCannotPromoteExpenseOnly = fmt.Errorf("%w: cannot promote an expense_only member to group owner", ErrInvalidRole)
+	ErrMemberHasActivity        = errors.New("member has existing expenses or settlements")
+	ErrAlreadyMember            = errors.New("user is already a member of this group")
+	ErrSeatAlreadyClaimed       = errors.New("member seat is already claimed or does not exist")
+	ErrSeatMergeConflict        = fmt.Errorf("%w: cannot merge expense_only seat into placeholder due to overlapping expenses or settlements", ErrConflict)
+	ErrInvalidInviteToken       = errors.New("invalid invite token")
+	ErrCannotRemoveLastOwner    = errors.New("cannot remove the last owner of a group")
 )
 
 // GroupPatch specifies optional fields to update on an existing group.
@@ -395,6 +398,19 @@ func (s *Store) DeleteGroup(ctx context.Context, groupID string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Delete receipt blobs linked to the group or its expenses before deleting expenses/group
+	// (expense_receipts FKs use ON DELETE SET NULL, which would otherwise orphan blobs).
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM expense_receipts
+		 WHERE group_id = ?
+		    OR expense_id IN (SELECT id FROM expenses WHERE group_id = ?)`,
+		groupID,
+		groupID,
+	); err != nil {
+		return fmt.Errorf("delete group receipts: %w", err)
+	}
+
 	// Delete settlements and expenses before group_members so foreign key references
 	// to group_members(id) never block deletion.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM settlements WHERE group_id = ?`, groupID); err != nil {
@@ -643,24 +659,28 @@ func (s *Store) UpdateMemberRole(ctx context.Context, groupID, memberID string, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var currentRole string
+	var currentRole, accessScope string
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT role FROM group_members WHERE id = ? AND group_id = ?`,
+		`SELECT role, access_scope FROM group_members WHERE id = ? AND group_id = ?`,
 		memberID,
 		groupID,
-	).Scan(&currentRole); err != nil {
+	).Scan(&currentRole, &accessScope); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("load member role: %w", err)
 	}
 
-	if currentRole == string(domain.MemberRoleOwner) && role != domain.MemberRoleOwner {
+	if role == domain.MemberRoleOwner && accessScope == string(domain.MemberAccessScopeExpenseOnly) {
+		return nil, ErrCannotPromoteExpenseOnly
+	}
+
+	if currentRole == string(domain.MemberRoleOwner) && role != domain.MemberRoleOwner && accessScope == string(domain.MemberAccessScopeGroup) {
 		var ownerCount int
 		if err := tx.QueryRowContext(
 			ctx,
-			`SELECT COUNT(1) FROM group_members WHERE group_id = ? AND role = 'owner'`,
+			`SELECT COUNT(1) FROM group_members WHERE group_id = ? AND role = 'owner' AND access_scope = 'group'`,
 			groupID,
 		).Scan(&ownerCount); err != nil {
 			return nil, fmt.Errorf("count group owners: %w", err)
@@ -702,13 +722,13 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, memberID string) erro
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var role string
+	var role, accessScope string
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT role FROM group_members WHERE id = ? AND group_id = ?`,
+		`SELECT role, access_scope FROM group_members WHERE id = ? AND group_id = ?`,
 		memberID,
 		groupID,
-	).Scan(&role); err != nil {
+	).Scan(&role, &accessScope); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -780,11 +800,11 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, memberID string) erro
 		return ErrMemberHasActivity
 	}
 
-	if role == string(domain.MemberRoleOwner) {
+	if role == string(domain.MemberRoleOwner) && accessScope == string(domain.MemberAccessScopeGroup) {
 		var ownerCount int
 		if err := tx.QueryRowContext(
 			ctx,
-			`SELECT COUNT(1) FROM group_members WHERE group_id = ? AND role = 'owner'`,
+			`SELECT COUNT(1) FROM group_members WHERE group_id = ? AND role = 'owner' AND access_scope = 'group'`,
 			groupID,
 		).Scan(&ownerCount); err != nil {
 			return fmt.Errorf("count group owners: %w", err)
@@ -816,6 +836,94 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, memberID string) erro
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit remove member tx: %w", err)
+	}
+	return nil
+}
+
+// ReleaseSeat unclaims a member seat back to an unclaimed placeholder (user_id = NULL,
+// claimed_at = NULL), revokes its expense_share_grants, and restores access_scope = 'group'
+// if the seat has group activity. Refuses releasing the last full group owner.
+func (s *Store) ReleaseSeat(ctx context.Context, groupID, targetMemberID string) error {
+	groupID = strings.TrimSpace(groupID)
+	targetMemberID = strings.TrimSpace(targetMemberID)
+	if groupID == "" || targetMemberID == "" {
+		return ErrNotFound
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin release seat tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var role, accessScope string
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT role, access_scope FROM group_members WHERE id = ? AND group_id = ?`,
+		targetMemberID,
+		groupID,
+	).Scan(&role, &accessScope); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("load member for release seat: %w", err)
+	}
+
+	if role == string(domain.MemberRoleOwner) && accessScope == string(domain.MemberAccessScopeGroup) {
+		var ownerCount int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(1) FROM group_members WHERE group_id = ? AND role = 'owner' AND access_scope = 'group' AND user_id IS NOT NULL`,
+			groupID,
+		).Scan(&ownerCount); err != nil {
+			return fmt.Errorf("count claimed group owners: %w", err)
+		}
+		if ownerCount <= 1 {
+			return ErrCannotRemoveLastOwner
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_share_grants WHERE member_id = ?`, targetMemberID); err != nil {
+		return fmt.Errorf("delete member share grants on release seat: %w", err)
+	}
+
+	nextScope := accessScope
+	if nextScope != string(domain.MemberAccessScopeGroup) {
+		var hasActivity int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT CASE WHEN
+				EXISTS (SELECT 1 FROM expenses WHERE group_id = ? AND deleted_at IS NULL AND paid_by_member_id = ?)
+				OR EXISTS (SELECT 1 FROM expense_splits es JOIN expenses e ON e.id = es.expense_id WHERE e.group_id = ? AND e.deleted_at IS NULL AND es.member_id = ?)
+				OR EXISTS (SELECT 1 FROM expense_item_claims eic JOIN expense_items ei ON ei.id = eic.item_id JOIN expenses e ON e.id = ei.expense_id WHERE e.group_id = ? AND e.deleted_at IS NULL AND eic.member_id = ?)
+				OR EXISTS (SELECT 1 FROM settlements WHERE group_id = ? AND voided_at IS NULL AND (from_member_id = ? OR to_member_id = ?))
+			THEN 1 ELSE 0 END`,
+			groupID, targetMemberID,
+			groupID, targetMemberID,
+			groupID, targetMemberID,
+			groupID, targetMemberID, targetMemberID,
+		).Scan(&hasActivity); err != nil {
+			return fmt.Errorf("check member group activity on release seat: %w", err)
+		}
+		if hasActivity != 0 {
+			nextScope = string(domain.MemberAccessScopeGroup)
+		}
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE group_members
+		 SET user_id = NULL, claimed_at = NULL, role = 'member', access_scope = ?
+		 WHERE id = ? AND group_id = ?`,
+		nextScope,
+		targetMemberID,
+		groupID,
+	); err != nil {
+		return fmt.Errorf("release member seat: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit release seat tx: %w", err)
 	}
 	return nil
 }

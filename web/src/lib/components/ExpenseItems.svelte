@@ -15,6 +15,7 @@
     getSingleExcludedMember,
     getUnitAmounts,
     getUnitClaimants,
+    MAX_ITEM_QUANTITY,
   } from '../itemized';
   import {
     buildMemberBadgeMap,
@@ -32,7 +33,6 @@
   } from '../types';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
-  const MAX_ITEM_QTY = 99;
   const ARC_RADIUS = 14;
   const ARC_CIRCUMFERENCE = 2 * Math.PI * ARC_RADIUS;
 
@@ -167,6 +167,7 @@
       itemId: string,
       memberIds: string[],
       unitIndex?: number | null,
+      opts?: { all?: boolean },
     ) => Promise<void>;
     onAddItem?: (input: ExpenseItemInput) => Promise<void>;
     onUpdateItem?: (itemId: string, input: UpdateExpenseItemInput) => Promise<void>;
@@ -177,8 +178,8 @@
       fee_minor: number;
       discount_minor: number;
     }) => Promise<void>;
-    onCopyLink?: () => Promise<void>;
-    onResetLink?: () => Promise<void>;
+    onCopyLink?: () => Promise<boolean>;
+    onResetLink?: () => Promise<boolean | void>;
     onAddPerson?: (displayName: string) => Promise<void>;
     onDeleteExpense?: () => Promise<void>;
     onSettleMember?: (memberId: string, amountMinor: number) => void;
@@ -557,11 +558,11 @@
 
   async function handleCopyLinkClick(): Promise<void> {
     if (!onCopyLink) return;
-    const ok = await runMutation(async () => {
-      await onCopyLink();
-      return true;
-    }, 'Could not copy share link.');
-    if (ok) {
+    const ok = await runMutation(
+      () => onCopyLink(),
+      'Could not copy share link.',
+    );
+    if (ok === true) {
       copiedLink = true;
       if (copyTimer) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
@@ -970,9 +971,15 @@
     unitIndex: number | null,
   ): Promise<void> {
     const scope = getScopeCounts(item, unitIndex);
-    const nextIds = scope.allOn ? [] : allMemberIds;
+    if (scope.allOn) {
+      await runMutation(
+        () => onSetClaims(item.id, [], unitIndex),
+        'Could not update item claims.',
+      );
+      return;
+    }
     await runMutation(
-      () => onSetClaims(item.id, nextIds, unitIndex),
+      () => onSetClaims(item.id, [], unitIndex, { all: true }),
       'Could not update item claims.',
     );
   }
@@ -981,9 +988,10 @@
     item: ExpenseItem,
     memberIds: string[],
     unitIndex: number | null,
+    opts?: { all?: boolean },
   ): Promise<void> {
     await runMutation(
-      () => onSetClaims(item.id, memberIds, unitIndex),
+      () => onSetClaims(item.id, memberIds, unitIndex, opts),
       'Could not update item claims.',
     );
   }
@@ -1083,7 +1091,7 @@
   let addItemHint = $derived.by(() => {
     const q = Number.parseInt(addQty, 10);
     const parsed = parseToMinor(addAmount, paidCurrency);
-    if (q > 1 && q <= MAX_ITEM_QTY && parsed !== null && parsed > 0) {
+    if (q > 1 && q <= MAX_ITEM_QUANTITY && parsed !== null && parsed > 0) {
       const each = Math.floor(parsed / q);
       return `${q} units · ${formatMinor(each, paidCurrency)} each · Enter to add`;
     }
@@ -1103,14 +1111,18 @@
       addDescEl?.focus();
       return;
     }
-    if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QTY) {
+    if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
       errorNotice = {
-        message: `Quantity must be a whole number between 1 and ${MAX_ITEM_QTY}.`,
+        message: `Quantity must be a whole number between 1 and ${MAX_ITEM_QUANTITY}.`,
       };
       return;
     }
-    if (amountMinor === null || amountMinor <= 0 || amountMinor > MAX_AMOUNT_MINOR) {
+    if (amountMinor === null || amountMinor < 0 || amountMinor > MAX_AMOUNT_MINOR) {
       errorNotice = { message: `Enter a valid ${paidCurrencyInfo.code} line total.` };
+      return;
+    }
+    if (detail.summary.total_minor + amountMinor <= 0) {
+      errorNotice = { message: 'Expense total must remain greater than zero.' };
       return;
     }
 
@@ -1166,14 +1178,18 @@
       editDescEl?.focus();
       return;
     }
-    if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QTY) {
+    if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
       errorNotice = {
-        message: `Quantity must be a whole number between 1 and ${MAX_ITEM_QTY}.`,
+        message: `Quantity must be a whole number between 1 and ${MAX_ITEM_QUANTITY}.`,
       };
       return;
     }
-    if (amountMinor === null || amountMinor <= 0 || amountMinor > MAX_AMOUNT_MINOR) {
+    if (amountMinor === null || amountMinor < 0 || amountMinor > MAX_AMOUNT_MINOR) {
       errorNotice = { message: `Enter a valid ${paidCurrencyInfo.code} line total.` };
+      return;
+    }
+    if (detail.summary.total_minor - item.amount_minor + amountMinor <= 0) {
+      errorNotice = { message: 'Expense total must remain greater than zero.' };
       return;
     }
 
@@ -1523,6 +1539,7 @@
           aria-pressed={row.selfState === 'on'}
           onclick={() => handleItemRowClick(row.item)}
           onkeydown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               handleItemRowClick(row.item);
@@ -1585,6 +1602,7 @@
                     handleUnitRowClick(row.item, unit.unitIndex);
                   }}
                   onkeydown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       e.stopPropagation();
@@ -1630,6 +1648,7 @@
             if (isInteractiveItemRow) handleItemRowClick(row.item);
           }}
           onkeydown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (isInteractiveItemRow && (e.key === 'Enter' || e.key === ' ')) {
               e.preventDefault();
               handleItemRowClick(row.item);
@@ -1730,6 +1749,7 @@
                     }
                   }}
                   onkeydown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (isInteractiveItemRow && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault();
                       e.stopPropagation();
@@ -2013,6 +2033,7 @@
             : `Tap, then tap items to assign ${firstName(row.member.display_name)}`}
           onclick={() => toggleBrushMember(row.member.id)}
           onkeydown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               toggleBrushMember(row.member.id);
@@ -2464,7 +2485,7 @@
         class="ei-pk-link"
         onclick={() =>
           pickerTarget &&
-          setScopeClaims(pickerTarget.item, allMemberIds, pickerTarget.unitIndex)}
+          setScopeClaims(pickerTarget.item, [], pickerTarget.unitIndex, { all: true })}
       >
         All
       </button>
@@ -2520,6 +2541,7 @@
   <div
     {@attach portal}
     class="ei-lightbox-backdrop"
+    data-lightbox-open="true"
     role="dialog"
     aria-modal="true"
     aria-label="Receipt photo"

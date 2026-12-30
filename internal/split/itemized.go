@@ -2,12 +2,17 @@ package split
 
 import (
 	"fmt"
-	"math"
 	"math/bits"
 	"sort"
 	"strings"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
+)
+
+// Itemized expense compilation bounds.
+const (
+	MaxItemQuantity    = 999
+	MaxItemsPerExpense = 200
 )
 
 // Machine-readable validation error codes specific to itemized expense compilation.
@@ -83,11 +88,13 @@ func BuildUnitClaimants(claims []domain.ExpenseItemClaim) map[int][]string {
 // breakdowns and conserved expense_splits using exact 128-bit integer arithmetic.
 //
 // Invariants:
-//   - Zero floating-point arithmetic; overflow-safe up to domain.MaxAmountMinor.
+//   - Zero floating-point arithmetic; overflow-safe up to domain.MaxAmountMinor on every component.
 //   - Unclaimed units default financially to PaidByMemberID.
-//   - Non-payer shares use single-pass floor(total * memberItems / itemsSubtotal), and
-//     PaidByMemberID absorbs all rounding remainder cents so another member claiming an
-//     unclaimed item never perturbs an already-settled member's share.
+//   - Every non-payer claimant receives floored unit shares and single-pass
+//     floor(total * memberItems / itemsSubtotal), and PaidByMemberID absorbs all
+//     rounding remainder cents (whether or not the payer co-claimed the unit) so
+//     another member claiming, editing, or changing IDs never perturbs an already-settled
+//     member's share.
 //   - sum(Members[i].TotalMinor) == TotalMinor and sum(Splits[i].ShareMinor) == SettleTotalMinor.
 func CompileItemized(input ItemizedCompileInput) (ItemizedCompileResult, error) {
 	payerID := strings.TrimSpace(input.PaidByMemberID)
@@ -105,23 +112,27 @@ func CompileItemized(input ItemizedCompileInput) (ItemizedCompileResult, error) 
 			nil,
 		)
 	}
-	if input.TaxMinor < 0 {
-		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "tax_minor must not be negative", map[string]any{"field": "tax_minor", "value": input.TaxMinor})
+	if len(input.Items) > MaxItemsPerExpense {
+		return ItemizedCompileResult{}, newValidationError(
+			ErrCodeInvalidItem,
+			fmt.Sprintf("too many line items (%d): maximum is %d", len(input.Items), MaxItemsPerExpense),
+			map[string]any{"count": len(input.Items), "max_items": MaxItemsPerExpense},
+		)
 	}
-	if input.TipMinor < 0 {
-		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "tip_minor must not be negative", map[string]any{"field": "tip_minor", "value": input.TipMinor})
+	if err := validateComponentAmount("tax_minor", input.TaxMinor); err != nil {
+		return ItemizedCompileResult{}, err
 	}
-	if input.FeeMinor < 0 {
-		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "fee_minor must not be negative", map[string]any{"field": "fee_minor", "value": input.FeeMinor})
+	if err := validateComponentAmount("tip_minor", input.TipMinor); err != nil {
+		return ItemizedCompileResult{}, err
 	}
-	if input.DiscountMinor < 0 {
-		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "discount_minor must not be negative", map[string]any{"field": "discount_minor", "value": input.DiscountMinor})
+	if err := validateComponentAmount("fee_minor", input.FeeMinor); err != nil {
+		return ItemizedCompileResult{}, err
 	}
-	if input.SettleAmountMinor < 0 {
-		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "settle_amount_minor must not be negative", map[string]any{"field": "settle_amount_minor", "value": input.SettleAmountMinor})
+	if err := validateComponentAmount("discount_minor", input.DiscountMinor); err != nil {
+		return ItemizedCompileResult{}, err
 	}
-	if input.SettleAmountMinor > domain.MaxAmountMinor {
-		return ItemizedCompileResult{}, newValidationError(ErrCodeInvalidAmount, "settle_amount_minor exceeds maximum supported amount", map[string]any{"field": "settle_amount_minor", "value": input.SettleAmountMinor})
+	if err := validateComponentAmount("settle_amount_minor", input.SettleAmountMinor); err != nil {
+		return ItemizedCompileResult{}, err
 	}
 
 	var (
@@ -149,11 +160,11 @@ func CompileItemized(input ItemizedCompileInput) (ItemizedCompileResult, error) 
 			seenItemIDs[itemKey] = struct{}{}
 		}
 
-		if item.Quantity < 1 {
+		if item.Quantity < 1 || item.Quantity > MaxItemQuantity {
 			return ItemizedCompileResult{}, newValidationError(
 				ErrCodeInvalidQuantity,
-				fmt.Sprintf("item %q quantity must be at least 1", itemKey),
-				map[string]any{"item_id": itemKey, "quantity": item.Quantity},
+				fmt.Sprintf("item %q quantity must be between 1 and %d", itemKey, MaxItemQuantity),
+				map[string]any{"item_id": itemKey, "quantity": item.Quantity, "max_quantity": MaxItemQuantity},
 			)
 		}
 		if item.AmountMinor < 0 {
@@ -163,17 +174,29 @@ func CompileItemized(input ItemizedCompileInput) (ItemizedCompileResult, error) 
 				map[string]any{"item_id": itemKey, "amount_minor": item.AmountMinor},
 			)
 		}
-		if item.AmountMinor > domain.MaxAmountMinor || item.AmountMinor > math.MaxInt64-itemsSubtotal {
+		if item.AmountMinor > domain.MaxAmountMinor {
 			return ItemizedCompileResult{}, newValidationError(
 				ErrCodeInvalidAmount,
-				"sum of item amounts exceeds supported range",
+				fmt.Sprintf("item %q amount_minor exceeds maximum supported amount", itemKey),
+				map[string]any{"item_id": itemKey, "amount_minor": item.AmountMinor},
+			)
+		}
+		if item.AmountMinor > domain.MaxAmountMinor-itemsSubtotal {
+			return ItemizedCompileResult{}, newValidationError(
+				ErrCodeInvalidAmount,
+				"sum of item amounts exceeds maximum supported amount",
 				nil,
 			)
 		}
 		itemsSubtotal += item.AmountMinor
 
-		// Validate all unit keys in UnitClaimants before iterating units.
+		// Validate all unit keys in UnitClaimants deterministically before processing claims.
+		unitIndices := make([]int, 0, len(item.UnitClaimants))
 		for unitIdx := range item.UnitClaimants {
+			unitIndices = append(unitIndices, unitIdx)
+		}
+		sort.Ints(unitIndices)
+		for _, unitIdx := range unitIndices {
 			if unitIdx < 1 || unitIdx > item.Quantity {
 				return ItemizedCompileResult{}, newValidationError(
 					ErrCodeInvalidUnitIndex,
@@ -187,62 +210,56 @@ func CompileItemized(input ItemizedCompileInput) (ItemizedCompileResult, error) 
 		base := item.AmountMinor / qty
 		rem := item.AmountMinor % qty
 
-		for u := 1; u <= item.Quantity; u++ {
-			unitMinor := base
-			if int64(u) <= rem {
-				unitMinor++
-			}
+		// Process only claimed units sparsely and derive unclaimed amount in O(1)
+		// from (item.AmountMinor - claimedItemMinor) when unclaimedUnits > 0.
+		claimedUnits := 0
+		var claimedItemMinor int64
 
+		for _, u := range unitIndices {
 			claimants, err := dedupeAndSortClaimants(item.UnitClaimants[u])
 			if err != nil {
 				return ItemizedCompileResult{}, err
 			}
 			if len(claimants) == 0 {
-				unclaimedItemsMinor += unitMinor
 				continue
 			}
 
-			payerClaimed := false
-			for _, m := range claimants {
-				activeMembers[m] = struct{}{}
-				if m == payerID {
-					payerClaimed = true
-				}
+			unitMinor := base
+			if int64(u) <= rem {
+				unitMinor++
 			}
+			claimedUnits++
+			claimedItemMinor += unitMinor
 
 			n := int64(len(claimants))
 			uBase := unitMinor / n
 			uRem := unitMinor % n
 
-			if payerClaimed {
-				// Non-payers get floor(unitMinor / n); payer absorbs remainder cents.
-				for _, m := range claimants {
-					if m == payerID {
-						memberItems[m] += unitMinor - (n-1)*uBase
-					} else {
-						memberItems[m] += uBase
-					}
-				}
-			} else {
-				// Deterministic largest-remainder split across sorted claimants.
-				for i, m := range claimants {
-					share := uBase
-					if int64(i) < uRem {
-						share++
-					}
-					memberItems[m] += share
-				}
+			// Settlement-stable rounding: every non-payer claimant always receives
+			// floor(unitMinor / n); the payer absorbs any 0..(n-1) rounding residue
+			// whether or not the payer co-claimed this unit.
+			for _, m := range claimants {
+				activeMembers[m] = struct{}{}
+				memberItems[m] += uBase
 			}
+			if uRem > 0 {
+				memberItems[payerID] += uRem
+			}
+		}
+
+		if unclaimedUnits := item.Quantity - claimedUnits; unclaimedUnits > 0 {
+			unclaimedItemsMinor += item.AmountMinor - claimedItemMinor
 		}
 	}
 
-	// Compute gross and net totals with overflow checks.
+	// Compute gross and net totals with domain.MaxAmountMinor cap so offsetting
+	// huge extras and huge discount cannot bypass bounds.
 	grossTotal := itemsSubtotal
 	for _, add := range []int64{input.TaxMinor, input.TipMinor, input.FeeMinor} {
-		if add > math.MaxInt64-grossTotal {
+		if add > domain.MaxAmountMinor-grossTotal {
 			return ItemizedCompileResult{}, newValidationError(
 				ErrCodeInvalidAmount,
-				"total expense amount exceeds supported range",
+				"gross expense total exceeds maximum supported amount",
 				nil,
 			)
 		}
@@ -369,6 +386,24 @@ func CompileItemized(input ItemizedCompileInput) (ItemizedCompileResult, error) 
 		Members:                  breakdowns,
 		Splits:                   splits,
 	}, nil
+}
+
+func validateComponentAmount(field string, val int64) error {
+	if val < 0 {
+		return newValidationError(
+			ErrCodeInvalidAmount,
+			fmt.Sprintf("%s must not be negative", field),
+			map[string]any{"field": field, "value": val},
+		)
+	}
+	if val > domain.MaxAmountMinor {
+		return newValidationError(
+			ErrCodeInvalidAmount,
+			fmt.Sprintf("%s exceeds maximum supported amount", field),
+			map[string]any{"field": field, "value": val},
+		)
+	}
+	return nil
 }
 
 // floorMulDiv64 computes floor((a * b) / denom) using exact 128-bit unsigned arithmetic.

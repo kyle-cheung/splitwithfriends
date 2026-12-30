@@ -328,6 +328,15 @@ func (s *Store) CreateExpenseSplitSettlement(ctx context.Context, in CreateExpen
 		return nil, 0, fmt.Errorf("update expense split settled_minor: %w", err)
 	}
 
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE expenses SET updated_at = ? WHERE id = ?`,
+		formatStoreTime(now),
+		exp.ID,
+	); err != nil {
+		return nil, 0, fmt.Errorf("touch expense updated_at on split settlement: %w", err)
+	}
+
 	st, err := getSettlementWithExec(ctx, tx, settlementID)
 	if err != nil {
 		return nil, 0, err
@@ -436,6 +445,7 @@ func (s *Store) CreateBalanceSettlement(ctx context.Context, in CreateBalanceSet
 		in.AmountMinor,
 	)
 
+	touchedExpenses := make(map[string]struct{}, len(allocations))
 	for _, alloc := range allocations {
 		if _, err := tx.ExecContext(
 			ctx,
@@ -479,6 +489,18 @@ func (s *Store) CreateBalanceSettlement(ctx context.Context, in CreateBalanceSet
 		); err != nil {
 			return nil, fmt.Errorf("increment expense split settled_minor: %w", err)
 		}
+		touchedExpenses[alloc.ExpenseID] = struct{}{}
+	}
+
+	for expenseID := range touchedExpenses {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE expenses SET updated_at = ? WHERE id = ?`,
+			formatStoreTime(now),
+			expenseID,
+		); err != nil {
+			return nil, fmt.Errorf("touch expense updated_at on balance settlement: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -515,6 +537,7 @@ func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domai
 		return nil, fmt.Errorf("mark settlement voided: %w", err)
 	}
 
+	touchedExpenses := make(map[string]struct{}, len(st.Splits))
 	for _, alloc := range st.Splits {
 		var (
 			shareMinor   int64
@@ -560,6 +583,18 @@ func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domai
 		); err != nil {
 			return nil, fmt.Errorf("rollback expense split settled_minor: %w", err)
 		}
+		touchedExpenses[alloc.ExpenseID] = struct{}{}
+	}
+
+	for expenseID := range touchedExpenses {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE expenses SET updated_at = ? WHERE id = ?`,
+			formatStoreTime(now),
+			expenseID,
+		); err != nil {
+			return nil, fmt.Errorf("touch expense updated_at on void settlement: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -567,6 +602,90 @@ func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domai
 	}
 
 	return s.GetSettlement(ctx, settlementID)
+}
+
+// ComputeViewerExpensePayable returns the net-aware payable minor amount for viewerMemberID
+// on expenseID, capping at min(expenseRemainingMinor, max(0, -viewerNetMinor)) and marking
+// viewerNetSettled=true when the viewer's net group balance in the expense's settle currency
+// is already >= 0 despite an unsettled individual split.
+func (s *Store) ComputeViewerExpensePayable(ctx context.Context, groupID, expenseID, viewerMemberID string) (*int64, bool, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("begin compute viewer payable tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
+	if err != nil {
+		return nil, false, err
+	}
+	if exp.GroupID != groupID {
+		return nil, false, ErrExpenseNotFound
+	}
+	return computeViewerExpensePayableWithExec(ctx, tx, groupID, exp, viewerMemberID)
+}
+
+func computeViewerExpensePayableWithExec(
+	ctx context.Context,
+	exec queryExecutor,
+	groupID string,
+	exp *domain.Expense,
+	viewerMemberID string,
+) (*int64, bool, error) {
+	viewerMemberID = strings.TrimSpace(viewerMemberID)
+	if exp == nil || viewerMemberID == "" {
+		return nil, false, nil
+	}
+	if viewerMemberID == exp.PaidByMemberID {
+		zero := int64(0)
+		return &zero, false, nil
+	}
+
+	var remaining int64
+	for _, sp := range exp.Splits {
+		if sp.MemberID == viewerMemberID {
+			if sp.ShareMinor > sp.SettledMinor {
+				remaining = sp.ShareMinor - sp.SettledMinor
+			}
+			break
+		}
+	}
+	if remaining <= 0 {
+		zero := int64(0)
+		return &zero, false, nil
+	}
+
+	group, err := loadGroupSummaryWithExec(ctx, exec, groupID)
+	if err != nil {
+		return nil, false, err
+	}
+	members, err := loadGroupMembersWithPayoutWithExec(ctx, exec, groupID)
+	if err != nil {
+		return nil, false, err
+	}
+	groupExpenses, err := listExpensesWithExec(ctx, exec, groupID, ExpenseFilter{})
+	if err != nil {
+		return nil, false, err
+	}
+	groupSettlements, err := listSettlementsWithExec(ctx, exec, groupID, false)
+	if err != nil {
+		return nil, false, err
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
+	balancesByCur := split.ComputeGroupBalances(members, groupExpenses, groupSettlements, group.SimplifyDebts)
+	viewerNetMinor := balancesByCur[currency].NetByMember[viewerMemberID]
+	if viewerNetMinor >= 0 {
+		zero := int64(0)
+		return &zero, true, nil
+	}
+
+	netOwed := -viewerNetMinor
+	payable := remaining
+	if netOwed < payable {
+		payable = netOwed
+	}
+	return &payable, false, nil
 }
 
 func scanSettlementRow(scanner expenseScanner) (domain.Settlement, error) {

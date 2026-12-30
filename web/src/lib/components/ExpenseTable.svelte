@@ -534,7 +534,7 @@
       const memberUnit = count === 1 ? 'member' : 'members';
       const unclaimedSuffix =
         expense.unclaimed_minor && expense.unclaimed_minor > 0
-          ? ` · ${formatMinor(expense.unclaimed_minor, expense.settle_currency)} unclaimed`
+          ? ` · ${formatMinor(expense.unclaimed_minor, expense.paid_currency)} unclaimed`
           : '';
       return `Itemized (${itemsText}) across ${count} ${memberUnit}${names ? ` (${names})` : ''}${unclaimedSuffix}`;
     }
@@ -1512,8 +1512,8 @@
                 <span
                   class="et-unclaimed-dot"
                   role="img"
-                  aria-label="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.settle_currency)} unclaimed"
-                  title="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.settle_currency)} unclaimed"
+                  aria-label="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.paid_currency)} unclaimed"
+                  title="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.paid_currency)} unclaimed"
                 ></span>
               {/if}
               {#if row.progress.totalDebtors > 0}

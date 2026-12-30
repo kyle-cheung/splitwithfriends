@@ -482,6 +482,56 @@ func TestCompileItemized_ValidationErrors(t *testing.T) {
 			},
 			wantCode: ErrCodeInvalidAmount,
 		},
+		{
+			name: "quantity exceeds MaxItemQuantity",
+			in: ItemizedCompileInput{
+				PaidByMemberID: "alice",
+				Items:          []ItemizedItemInput{{ID: "i1", Quantity: MaxItemQuantity + 1, AmountMinor: 1000}},
+			},
+			wantCode: ErrCodeInvalidQuantity,
+		},
+		{
+			name: "item count exceeds MaxItemsPerExpense",
+			in: func() ItemizedCompileInput {
+				items := make([]ItemizedItemInput, MaxItemsPerExpense+1)
+				for i := range items {
+					items[i] = ItemizedItemInput{ID: fmt.Sprintf("i%d", i), Quantity: 1, AmountMinor: 100}
+				}
+				return ItemizedCompileInput{PaidByMemberID: "alice", Items: items}
+			}(),
+			wantCode: ErrCodeInvalidItem,
+		},
+		{
+			name: "huge tax offset by huge discount cannot bypass MaxAmountMinor gross cap",
+			in: ItemizedCompileInput{
+				PaidByMemberID: "alice",
+				Items:          []ItemizedItemInput{{ID: "i1", Quantity: 1, AmountMinor: domain.MaxAmountMinor - 100}},
+				TaxMinor:       500,
+				DiscountMinor:  500,
+			},
+			wantCode: ErrCodeInvalidAmount,
+		},
+		{
+			name: "tax exceeds MaxAmountMinor individually",
+			in: ItemizedCompileInput{
+				PaidByMemberID: "alice",
+				Items:          []ItemizedItemInput{{ID: "i1", Quantity: 1, AmountMinor: 100}},
+				TaxMinor:       domain.MaxAmountMinor + 1,
+				DiscountMinor:  domain.MaxAmountMinor,
+			},
+			wantCode: ErrCodeInvalidAmount,
+		},
+		{
+			name: "subtotal exceeds MaxAmountMinor across multiple items",
+			in: ItemizedCompileInput{
+				PaidByMemberID: "alice",
+				Items: []ItemizedItemInput{
+					{ID: "i1", Quantity: 1, AmountMinor: domain.MaxAmountMinor / 2},
+					{ID: "i2", Quantity: 1, AmountMinor: domain.MaxAmountMinor/2 + 1},
+				},
+			},
+			wantCode: ErrCodeInvalidAmount,
+		},
 	}
 
 	for _, tc := range tests {
@@ -499,4 +549,116 @@ func TestCompileItemized_ValidationErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompileItemized_NonPayerRoundingPayerAbsorbsForSettlementStability(t *testing.T) {
+	// F21 settlement stability: when payer ("alice") is NOT among a unit's claimants,
+	// every non-payer claimant still gets floor(unitMinor / k) and payer absorbs the
+	// 0..(k-1) rounding residue. That way a non-payer's settled share cannot shift by 1¢
+	// if another claimant's member ID sorts differently after a merge/edit.
+	res1, err := CompileItemized(ItemizedCompileInput{
+		PaidByMemberID: "alice",
+		Items: []ItemizedItemInput{
+			{
+				ID:            "pitcher",
+				Quantity:      1,
+				AmountMinor:   1000,
+				UnitClaimants: map[int][]string{1: {"bob", "charlie", "dave"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompileItemized failed: %v", err)
+	}
+	assertItemizedConservation(t, res1)
+
+	byM1 := memberBreakdownMap(res1)
+	if byM1["bob"].TotalMinor != 333 || byM1["charlie"].TotalMinor != 333 || byM1["dave"].TotalMinor != 333 {
+		t.Fatalf("expected all non-payer claimants to receive floor 333, got %+v", byM1)
+	}
+	if byM1["alice"].TotalMinor != 1 || byM1["alice"].ItemSubtotalMinor != 1 {
+		t.Fatalf("expected payer alice to absorb 1 remainder cent, got %+v", byM1["alice"])
+	}
+
+	// Verify SUM(net) == 0 ledger conservation.
+	var sumNet int64
+	for _, m := range res1.Members {
+		paid := int64(0)
+		if m.MemberID == "alice" {
+			paid = res1.SettleTotalMinor
+		}
+		sumNet += paid - m.SettleMinor
+	}
+	if sumNet != 0 {
+		t.Fatalf("expected ledger SUM(net) == 0, got %d", sumNet)
+	}
+
+	// Replacing "bob" with "zack" changes alphabetical ordering ("charlie" is now first),
+	// yet charlie and dave MUST keep the exact same 333 share.
+	res2, err := CompileItemized(ItemizedCompileInput{
+		PaidByMemberID: "alice",
+		Items: []ItemizedItemInput{
+			{
+				ID:            "pitcher",
+				Quantity:      1,
+				AmountMinor:   1000,
+				UnitClaimants: map[int][]string{1: {"zack", "charlie", "dave"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompileItemized (reordered IDs) failed: %v", err)
+	}
+	assertItemizedConservation(t, res2)
+
+	byM2 := memberBreakdownMap(res2)
+	if byM2["charlie"].TotalMinor != 333 || byM2["dave"].TotalMinor != 333 || byM2["zack"].TotalMinor != 333 || byM2["alice"].TotalMinor != 1 {
+		t.Fatalf("expected identical non-payer shares regardless of member ID sort order, got %+v", byM2)
+	}
+}
+
+func TestCompileItemized_SparseMaxQuantityAndMaxItems(t *testing.T) {
+	// MaxItemQuantity (999) with sparse claims: unit 1 gets base+1 (2), unit 500 gets base (1),
+	// empty slice on unit 2 stays unclaimed, remaining 997 units stay unclaimed.
+	res, err := CompileItemized(ItemizedCompileInput{
+		PaidByMemberID: "alice",
+		Items: []ItemizedItemInput{
+			{
+				ID:          "bulk",
+				Quantity:    MaxItemQuantity,
+				AmountMinor: 1000, // base=1, rem=1 -> unit 1 = 2, units 2..999 = 1
+				UnitClaimants: map[int][]string{
+					1:   {"bob"},
+					2:   {},
+					500: {"charlie"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sparse MaxItemQuantity failed: %v", err)
+	}
+	assertItemizedConservation(t, res)
+
+	byM := memberBreakdownMap(res)
+	if byM["bob"].ItemSubtotalMinor != 2 || byM["charlie"].ItemSubtotalMinor != 1 {
+		t.Fatalf("unexpected sparse unit claims: %+v", byM)
+	}
+	if res.UnclaimedMinor != 997 {
+		t.Fatalf("UnclaimedMinor = %d, want 997", res.UnclaimedMinor)
+	}
+
+	// Exact MaxItemsPerExpense (200) must succeed.
+	items := make([]ItemizedItemInput, MaxItemsPerExpense)
+	for i := range items {
+		items[i] = ItemizedItemInput{ID: fmt.Sprintf("i%d", i), Quantity: 1, AmountMinor: 100}
+	}
+	resMax, err := CompileItemized(ItemizedCompileInput{
+		PaidByMemberID: "alice",
+		Items:          items,
+	})
+	if err != nil {
+		t.Fatalf("MaxItemsPerExpense (%d) should succeed, got %v", MaxItemsPerExpense, err)
+	}
+	assertItemizedConservation(t, resMax)
 }

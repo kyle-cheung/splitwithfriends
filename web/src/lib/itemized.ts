@@ -7,6 +7,9 @@ import type {
   ItemizedSummary,
 } from './types';
 
+export const MAX_ITEM_QUANTITY = 999;
+export const MAX_ITEMS_PER_EXPENSE = 200;
+
 export interface CompileItemInput {
   id?: string;
   quantity: number;
@@ -249,10 +252,13 @@ export function formatReceiptQuantity(quantity: number): string {
  *
  * Invariants:
  * - Zero floating-point arithmetic; overflow-safe up to `domain.MaxAmountMinor`.
- * - Unclaimed units default financially to `paid_by_member_id`.
- * - Non-payer shares use single-pass `floor(total * memberItems / itemsSubtotal)`, and
- *   `paid_by_member_id` absorbs all rounding remainder cents so another member claiming
- *   an unclaimed item never perturbs an already-settled member's share.
+ * - Unclaimed units default financially to `paid_by_member_id` (derived sparsely
+ *   without iterating unclaimed unit indices).
+ * - Settlement-stable rounding: every non-payer claimant always receives
+ *   `floor(unitMinor / n)` on units and single-pass
+ *   `floor(total * memberItems / itemsSubtotal)`, and `paid_by_member_id` absorbs
+ *   all `0..(n-1)` rounding remainder cents regardless of whether the payer
+ *   co-claimed that unit.
  * - `sum(members[i].total_minor) === total_minor` and
  *   `sum(splits[i].share_minor) === settle_total_minor` (when `paid_by_member_id` is non-empty).
  */
@@ -279,57 +285,67 @@ export function compileItemized(input: CompileItemizedInput): ItemizedSummary {
     const amtBig = toNonNegBigInt(item.amount_minor);
     itemsSubtotal += amtBig;
 
-    const claimantsFromClaims =
-      item.unit_claimants === undefined ? getUnitClaimants(item) : null;
+    const unitMap = new Map<number, readonly string[]>();
+    if (item.unit_claimants !== undefined) {
+      if (item.unit_claimants instanceof Map) {
+        for (const [rawUnit, rawClaimants] of item.unit_claimants.entries()) {
+          const u = Math.trunc(rawUnit);
+          if (Number.isFinite(rawUnit) && u >= 1 && u <= qty) {
+            unitMap.set(u, rawClaimants);
+          }
+        }
+      } else {
+        for (const key of Object.keys(item.unit_claimants)) {
+          const parsed = Number(key);
+          const u = Math.trunc(parsed);
+          if (Number.isFinite(parsed) && u === parsed && u >= 1 && u <= qty) {
+            unitMap.set(u, item.unit_claimants[u]);
+          }
+        }
+      }
+    } else {
+      for (const [u, claimants] of getUnitClaimants(item).entries()) {
+        unitMap.set(u, claimants);
+      }
+    }
 
     const base = amtBig / qtyBig;
     const rem = amtBig % qtyBig;
 
-    for (let u = 1; u <= qty; u++) {
-      const unitMinor = BigInt(u) <= rem ? base + 1n : base;
+    // Process only claimed units sparsely and derive unclaimed amount in O(1)
+    // from (amtBig - claimedItemMinor) when unclaimedUnits > 0.
+    const unitIndices = Array.from(unitMap.keys()).sort((a, b) => a - b);
+    let claimedUnits = 0;
+    let claimedItemMinor = 0n;
 
-      let rawClaimants: readonly string[] | undefined;
-      if (item.unit_claimants !== undefined) {
-        rawClaimants =
-          item.unit_claimants instanceof Map
-            ? item.unit_claimants.get(u)
-            : item.unit_claimants[u];
-      } else {
-        rawClaimants = claimantsFromClaims?.get(u);
-      }
-
-      const claimants = dedupeAndSortClaimants(rawClaimants);
+    for (const u of unitIndices) {
+      const claimants = dedupeAndSortClaimants(unitMap.get(u));
       if (claimants.length === 0) {
-        unclaimedItemsMinor += unitMinor;
         continue;
       }
 
-      let payerClaimed = false;
-      for (const m of claimants) {
-        activeMembers.add(m);
-        if (m === payerID) {
-          payerClaimed = true;
-        }
-      }
+      const unitMinor = BigInt(u) <= rem ? base + 1n : base;
+      claimedUnits += 1;
+      claimedItemMinor += unitMinor;
 
       const n = BigInt(claimants.length);
       const uBase = unitMinor / n;
       const uRem = unitMinor % n;
 
-      if (payerClaimed) {
-        // Non-payers get floor(unitMinor / n); payer absorbs remainder cents.
-        for (const m of claimants) {
-          const share = m === payerID ? unitMinor - (n - 1n) * uBase : uBase;
-          memberItems.set(m, (memberItems.get(m) ?? 0n) + share);
-        }
-      } else {
-        // Deterministic largest-remainder split across sorted claimants.
-        for (let i = 0; i < claimants.length; i++) {
-          const m = claimants[i];
-          const share = BigInt(i) < uRem ? uBase + 1n : uBase;
-          memberItems.set(m, (memberItems.get(m) ?? 0n) + share);
-        }
+      // Settlement-stable rounding: every non-payer claimant always receives
+      // floor(unitMinor / n); the payer absorbs all 0..(n-1) remainder cents
+      // regardless of whether the payer co-claimed this unit.
+      for (const m of claimants) {
+        activeMembers.add(m);
+        memberItems.set(m, (memberItems.get(m) ?? 0n) + uBase);
       }
+      if (uRem > 0n && payerID !== '') {
+        memberItems.set(payerID, (memberItems.get(payerID) ?? 0n) + uRem);
+      }
+    }
+
+    if (qty - claimedUnits > 0) {
+      unclaimedItemsMinor += amtBig - claimedItemMinor;
     }
   }
 

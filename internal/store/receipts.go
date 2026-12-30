@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
@@ -13,6 +14,33 @@ import (
 
 // MaxReceiptSizeBytes caps stored receipt image blobs at 5 MB.
 const MaxReceiptSizeBytes int64 = 5 * 1024 * 1024
+
+var storeMaxReceiptBytes sync.Map // map[*Store]int64
+
+// SetMaxReceiptBytes configures the maximum allowed receipt blob size for this store,
+// clamped to (0, MaxReceiptSizeBytes] (5 MiB). Non-positive values reset to MaxReceiptSizeBytes.
+func (s *Store) SetMaxReceiptBytes(n int64) {
+	if s == nil {
+		return
+	}
+	if n <= 0 || n > MaxReceiptSizeBytes {
+		n = MaxReceiptSizeBytes
+	}
+	storeMaxReceiptBytes.Store(s, n)
+}
+
+// MaxReceiptBytes returns the configured maximum allowed receipt blob size for this store.
+func (s *Store) MaxReceiptBytes() int64 {
+	if s == nil {
+		return MaxReceiptSizeBytes
+	}
+	if v, ok := storeMaxReceiptBytes.Load(s); ok {
+		if n, ok := v.(int64); ok && n > 0 && n <= MaxReceiptSizeBytes {
+			return n
+		}
+	}
+	return MaxReceiptSizeBytes
+}
 
 // Sentinel errors returned by receipt storage operations.
 var (
@@ -47,7 +75,7 @@ func (s *Store) SaveReceipt(ctx context.Context, receipt *domain.ExpenseReceipt)
 	}
 
 	sizeBytes := int64(len(receipt.ImageData))
-	if sizeBytes > MaxReceiptSizeBytes {
+	if sizeBytes > s.MaxReceiptBytes() {
 		return nil, ErrReceiptTooLarge
 	}
 
@@ -209,6 +237,15 @@ func attachReceiptToExpenseTx(ctx context.Context, tx *sql.Tx, receiptID, expens
 
 	if _, err := tx.ExecContext(
 		ctx,
+		`DELETE FROM expense_receipts WHERE expense_id = ? AND id != ?`,
+		expenseID,
+		rcp.ID,
+	); err != nil {
+		return fmt.Errorf("remove superseded receipts on expense %s: %w", expenseID, err)
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
 		`UPDATE expense_receipts SET expense_id = ?, group_id = ? WHERE id = ?`,
 		expenseID,
 		groupID,
@@ -217,6 +254,30 @@ func attachReceiptToExpenseTx(ctx context.Context, tx *sql.Tx, receiptID, expens
 		return fmt.Errorf("attach receipt %s to expense %s: %w", rcp.ID, expenseID, err)
 	}
 	return nil
+}
+
+// PurgeOrphanedReceipts deletes unattached (expense_id IS NULL) receipt blobs whose
+// created_at timestamp is older than olderThan, returning the number of deleted rows.
+func (s *Store) PurgeOrphanedReceipts(ctx context.Context, olderThan time.Duration) (int64, error) {
+	if olderThan < 0 {
+		olderThan = 0
+	}
+	cutoff := time.Now().UTC().Add(-olderThan)
+	res, err := s.db.ExecContext(
+		ctx,
+		`DELETE FROM expense_receipts
+		 WHERE expense_id IS NULL
+		   AND datetime(created_at) < datetime(?)`,
+		formatStoreTime(cutoff),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("purge orphaned receipts: %w", err)
+	}
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("check purged orphaned receipts: %w", err)
+	}
+	return deleted, nil
 }
 
 func scanReceiptMetadataRow(scanner expenseScanner) (*domain.ExpenseReceipt, error) {

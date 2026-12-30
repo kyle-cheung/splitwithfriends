@@ -52,8 +52,8 @@ func Load() Config {
 	openAIModel := getEnv("OPENAI_MODEL", "gpt-4o-mini")
 	openAIBaseURL := strings.TrimRight(getEnv("OPENAI_BASE_URL", "https://api.openai.com"), "/")
 
-	receiptScanTimeoutSec := getEnvIntClamped("RECEIPT_SCAN_TIMEOUT_SECONDS", 30, 5, 120)
-	receiptMaxUploadBytes := getEnvInt64Clamped("RECEIPT_MAX_UPLOAD_BYTES", 5*1024*1024, 262144, 20971520)
+	receiptScanTimeoutSec := getEnvIntClamped("RECEIPT_SCAN_TIMEOUT_SECONDS", 30, 5, 55)
+	receiptMaxUploadBytes := getEnvInt64Clamped("RECEIPT_MAX_UPLOAD_BYTES", 5*1024*1024, 262144, 5*1024*1024)
 
 	return Config{
 		Port:                  port,

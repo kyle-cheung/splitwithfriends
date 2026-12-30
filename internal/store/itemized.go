@@ -6,12 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 	"github.com/kyle-cheung/splitwithfriends/internal/split"
+)
+
+const (
+	maxItemQuantity    = 999
+	maxItemsPerExpense = 200
 )
 
 // Sentinel errors returned by itemized expense store operations.
@@ -130,9 +136,12 @@ type SetItemClaimsInput struct {
 	// Mode A: toggle a single member on/off. When On is nil, toggles based on current state.
 	MemberID string
 	On       *bool
-	// Mode B: replace the exact set of claimants (for 1-tap All, Clear, + picker).
-	// Used when MemberID == "" (MemberIDs may be empty slice to clear all claims on target unit(s)).
+	// Mode B: replace the exact set of claimants (for Clear, + picker, or explicit subset).
+	// Used when MemberID == "" and !All (MemberIDs may be empty slice to clear all claims on target unit(s)).
 	MemberIDs []string
+	// Mode C: when All is true, resolves all currently eligible active members for the expense
+	// inside the write transaction so concurrently-joined guests are never wiped.
+	All bool
 }
 
 // CreateItemizedExpense atomically creates a live itemized expense, inserts its items and
@@ -402,7 +411,7 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 		return nil, err
 	}
 
-	memberSet, err := loadGroupMemberIDSetTx(ctx, tx, group.ID)
+	memberSet, err := loadFullGroupMemberIDSetTx(ctx, tx, group.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -508,9 +517,16 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 }
 
 // GetItemizedExpenseDetail loads a live itemized expense with its items, claims,
-// eligible members, deterministic summary breakdown, and receipt metadata.
+// eligible members, deterministic summary breakdown, and receipt metadata inside a
+// consistent read-only transaction snapshot.
 func (s *Store) GetItemizedExpenseDetail(ctx context.Context, expenseID string) (*ItemizedExpenseDetail, error) {
-	return getItemizedExpenseDetailWithExec(ctx, s.db, expenseID)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin read itemized expense detail tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	return getItemizedExpenseDetailWithExec(ctx, tx, expenseID)
 }
 
 func getItemizedExpenseDetailWithExec(ctx context.Context, exec queryExecutor, expenseID string) (*ItemizedExpenseDetail, error) {
@@ -594,7 +610,7 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 			if hasSettled {
 				return nil, ErrExpenseHasSettlements
 			}
-			eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+			eligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -620,7 +636,7 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 	now := time.Now().UTC().Truncate(time.Second)
 
 	if in.Items != nil {
-		eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+		eligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -674,9 +690,21 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 		return nil, nil, ErrNotItemizedExpense
 	}
 
-	eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+	eligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	var itemCount int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM expense_items WHERE expense_id = ?`, exp.ID).Scan(&itemCount); err != nil {
+		return nil, nil, fmt.Errorf("count expense items: %w", err)
+	}
+	if itemCount >= maxItemsPerExpense {
+		return nil, nil, &split.ValidationError{
+			Code:    split.ErrCodeInvalidItem,
+			Message: fmt.Sprintf("an expense may have at most %d line items", maxItemsPerExpense),
+			Details: map[string]any{"count": itemCount + 1, "max_items": maxItemsPerExpense},
+		}
 	}
 
 	var maxPos sql.NullInt64
@@ -771,11 +799,11 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 		desc = trimmed
 	}
 	if in.Quantity != nil {
-		if *in.Quantity < 1 {
+		if *in.Quantity < 1 || *in.Quantity > maxItemQuantity {
 			return nil, nil, &split.ValidationError{
 				Code:    split.ErrCodeInvalidQuantity,
-				Message: "quantity must be at least 1",
-				Details: map[string]any{"quantity": *in.Quantity},
+				Message: fmt.Sprintf("quantity must be between 1 and %d", maxItemQuantity),
+				Details: map[string]any{"quantity": *in.Quantity, "max_quantity": maxItemQuantity},
 			}
 		}
 		qty = *in.Quantity
@@ -939,6 +967,13 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 		}
 		return nil, fmt.Errorf("load item quantity: %w", err)
 	}
+	if qty < 1 || qty > maxItemQuantity {
+		return nil, &split.ValidationError{
+			Code:    split.ErrCodeInvalidQuantity,
+			Message: fmt.Sprintf("quantity must be between 1 and %d", maxItemQuantity),
+			Details: map[string]any{"quantity": qty, "max_quantity": maxItemQuantity},
+		}
+	}
 
 	var targetUnits []int
 	if in.UnitIndex != nil {
@@ -958,18 +993,50 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 		}
 	}
 
-	eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+	activeEligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 	if err != nil {
 		return nil, err
 	}
 
 	memberID := strings.TrimSpace(in.MemberID)
-	if memberID != "" {
-		// Mode A: toggle a single member on/off.
-		if _, ok := eligibleSet[memberID]; !ok {
-			return nil, ErrInvalidMember
-		}
+	if in.All && memberID != "" {
+		return nil, ErrInvalidInput
+	}
 
+	if in.All {
+		// Mode C: resolve all currently eligible active members inside the write transaction.
+		eligibleMembers, err := loadActiveEligibleMembersForExpenseWithExec(ctx, tx, exp.GroupID, exp.ID)
+		if err != nil {
+			return nil, err
+		}
+		allMemberIDs := make([]string, 0, len(eligibleMembers))
+		for _, m := range eligibleMembers {
+			allMemberIDs = append(allMemberIDs, m.ID)
+		}
+		sort.Strings(allMemberIDs)
+		for _, u := range targetUnits {
+			if _, err := tx.ExecContext(
+				ctx,
+				`DELETE FROM expense_item_claims WHERE item_id = ? AND unit_index = ?`,
+				itemID,
+				u,
+			); err != nil {
+				return nil, fmt.Errorf("clear unit claims for all: %w", err)
+			}
+			for _, mID := range allMemberIDs {
+				if _, err := tx.ExecContext(
+					ctx,
+					`INSERT INTO expense_item_claims (item_id, unit_index, member_id) VALUES (?, ?, ?)`,
+					itemID,
+					u,
+					mID,
+				); err != nil {
+					return nil, fmt.Errorf("insert all unit claim: %w", err)
+				}
+			}
+		}
+	} else if memberID != "" {
+		// Mode A: toggle a single member on/off.
 		turnOn := true
 		if in.On != nil {
 			turnOn = *in.On
@@ -1001,6 +1068,9 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 		}
 
 		if turnOn {
+			if _, ok := activeEligibleSet[memberID]; !ok {
+				return nil, ErrInvalidMember
+			}
 			for _, u := range targetUnits {
 				if _, err := tx.ExecContext(
 					ctx,
@@ -1013,6 +1083,13 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 				}
 			}
 		} else {
+			eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := eligibleSet[memberID]; !ok {
+				return nil, ErrInvalidMember
+			}
 			for _, u := range targetUnits {
 				if _, err := tx.ExecContext(
 					ctx,
@@ -1027,7 +1104,7 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 		}
 	} else {
 		// Mode B: replace exact set of claimants on target unit(s).
-		uniqueMembers, err := validateClaimMemberIDs(in.MemberIDs, eligibleSet)
+		uniqueMembers, err := validateClaimMemberIDs(in.MemberIDs, activeEligibleSet)
 		if err != nil {
 			return nil, err
 		}
@@ -1080,9 +1157,24 @@ func recompileItemizedSplitsTx(ctx context.Context, tx *sql.Tx, exp *domain.Expe
 	}
 
 	var settleOverride int64
-	fx := isFXExpense(exp)
-	if fx {
+	if isFXExpense(exp) {
 		settleOverride = exp.SettleAmountMinor
+		if newPaidMinor, ok := computeItemsPaidTotalBig(items, exp.TaxMinor, exp.TipMinor, exp.FeeMinor, exp.DiscountMinor); ok && newPaidMinor != exp.PaidAmountMinor {
+			if exp.FXRateMicros != nil && *exp.FXRateMicros > 0 {
+				settleOverride, err = convertMinorByFXMicrosBig(newPaidMinor, exp.PaidCurrency, exp.SettleCurrency, *exp.FXRateMicros)
+				if err != nil {
+					return err
+				}
+			} else if exp.PaidAmountMinor > 0 && exp.SettleAmountMinor > 0 {
+				settleOverride, err = scaleMinorProportionallyBig(newPaidMinor, exp.SettleAmountMinor, exp.PaidAmountMinor)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if settleOverride > domain.MaxAmountMinor {
+			return domain.ErrAmountOverflow
+		}
 	}
 
 	summary, err := compileItemsForExpense(exp.PaidByMemberID, items, exp.TaxMinor, exp.TipMinor, exp.FeeMinor, exp.DiscountMinor, settleOverride)
@@ -1243,7 +1335,85 @@ func isFXExpense(exp *domain.Expense) bool {
 	if exp == nil {
 		return false
 	}
-	return exp.FXSource != nil || !strings.EqualFold(strings.TrimSpace(exp.PaidCurrency), strings.TrimSpace(exp.SettleCurrency))
+	return !strings.EqualFold(strings.TrimSpace(exp.PaidCurrency), strings.TrimSpace(exp.SettleCurrency))
+}
+
+func computeItemsPaidTotalBig(items []domain.ExpenseItem, taxMinor, tipMinor, feeMinor, discountMinor int64) (int64, bool) {
+	if len(items) == 0 || taxMinor < 0 || tipMinor < 0 || feeMinor < 0 || discountMinor < 0 {
+		return 0, false
+	}
+	total := big.NewInt(0)
+	for _, it := range items {
+		if it.AmountMinor < 0 {
+			return 0, false
+		}
+		total.Add(total, big.NewInt(it.AmountMinor))
+	}
+	total.Add(total, big.NewInt(taxMinor))
+	total.Add(total, big.NewInt(tipMinor))
+	total.Add(total, big.NewInt(feeMinor))
+	total.Sub(total, big.NewInt(discountMinor))
+	if !total.IsInt64() {
+		return 0, false
+	}
+	v := total.Int64()
+	if v <= 0 || v > domain.MaxAmountMinor {
+		return 0, false
+	}
+	return v, true
+}
+
+func convertMinorByFXMicrosBig(paidMinor int64, paidCurrency, settleCurrency string, fxRateMicros int64) (int64, error) {
+	if paidMinor <= 0 || fxRateMicros <= 0 {
+		return 0, domain.ErrAmountNotPositive
+	}
+	paidInfo, ok1 := domain.LookupCurrency(paidCurrency)
+	settleInfo, ok2 := domain.LookupCurrency(settleCurrency)
+	if !ok1 || !ok2 {
+		return 0, domain.ErrUnsupportedCurrency
+	}
+
+	num := new(big.Int).Mul(big.NewInt(paidMinor), big.NewInt(fxRateMicros))
+	den := big.NewInt(1_000_000)
+
+	scaleDiff := settleInfo.Decimals - paidInfo.Decimals
+	if scaleDiff > 0 {
+		num.Mul(num, pow10Big(scaleDiff))
+	} else if scaleDiff < 0 {
+		den.Mul(den, pow10Big(-scaleDiff))
+	}
+	return divRoundHalfUpMinOneBig(num, den)
+}
+
+func scaleMinorProportionallyBig(newPaidMinor, oldSettleMinor, oldPaidMinor int64) (int64, error) {
+	if newPaidMinor <= 0 || oldSettleMinor <= 0 || oldPaidMinor <= 0 {
+		return 0, domain.ErrAmountNotPositive
+	}
+	num := new(big.Int).Mul(big.NewInt(newPaidMinor), big.NewInt(oldSettleMinor))
+	den := big.NewInt(oldPaidMinor)
+	return divRoundHalfUpMinOneBig(num, den)
+}
+
+func divRoundHalfUpMinOneBig(num, den *big.Int) (int64, error) {
+	q, r := new(big.Int).QuoRem(num, den, new(big.Int))
+	if new(big.Int).Lsh(r, 1).Cmp(den) >= 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	if !q.IsInt64() {
+		return 0, domain.ErrAmountOverflow
+	}
+	res := q.Int64()
+	if res > domain.MaxAmountMinor {
+		return 0, domain.ErrAmountOverflow
+	}
+	if res < 1 {
+		res = 1
+	}
+	return res, nil
+}
+
+func pow10Big(exp int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exp)), nil)
 }
 
 func buildExpenseItemsFromInputs(
@@ -1258,6 +1428,13 @@ func buildExpenseItemsFromInputs(
 			Message: "at least one line item is required",
 		}
 	}
+	if len(inputs) > maxItemsPerExpense {
+		return nil, &split.ValidationError{
+			Code:    split.ErrCodeInvalidItem,
+			Message: fmt.Sprintf("an expense may have at most %d line items", maxItemsPerExpense),
+			Details: map[string]any{"count": len(inputs), "max_items": maxItemsPerExpense},
+		}
+	}
 
 	items := make([]domain.ExpenseItem, len(inputs))
 	for i, in := range inputs {
@@ -1269,11 +1446,11 @@ func buildExpenseItemsFromInputs(
 		if qty == 0 {
 			qty = 1
 		}
-		if qty < 1 {
+		if qty < 1 || qty > maxItemQuantity {
 			return nil, &split.ValidationError{
 				Code:    split.ErrCodeInvalidQuantity,
-				Message: "quantity must be at least 1",
-				Details: map[string]any{"quantity": qty},
+				Message: fmt.Sprintf("quantity must be between 1 and %d", maxItemQuantity),
+				Details: map[string]any{"quantity": qty, "max_quantity": maxItemQuantity},
 			}
 		}
 		if in.AmountMinor < 0 {
@@ -1492,10 +1669,10 @@ func loadExpenseItemsWithClaims(ctx context.Context, exec queryExecutor, expense
 	return items, nil
 }
 
-func loadGroupMemberIDSetTx(ctx context.Context, exec queryExecutor, groupID string) (map[string]struct{}, error) {
-	rows, err := exec.QueryContext(ctx, `SELECT id FROM group_members WHERE group_id = ?`, groupID)
+func loadFullGroupMemberIDSetTx(ctx context.Context, exec queryExecutor, groupID string) (map[string]struct{}, error) {
+	rows, err := exec.QueryContext(ctx, `SELECT id FROM group_members WHERE group_id = ? AND access_scope = 'group'`, groupID)
 	if err != nil {
-		return nil, fmt.Errorf("load group member IDs: %w", err)
+		return nil, fmt.Errorf("load full group member IDs: %w", err)
 	}
 	defer rows.Close()
 
@@ -1503,12 +1680,94 @@ func loadGroupMemberIDSetTx(ctx context.Context, exec queryExecutor, groupID str
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan group member ID: %w", err)
+			return nil, fmt.Errorf("scan full group member ID: %w", err)
 		}
 		set[id] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate group member IDs: %w", err)
+		return nil, fmt.Errorf("iterate full group member IDs: %w", err)
+	}
+	return set, nil
+}
+
+// loadActiveEligibleMembersForExpenseWithExec returns all full group members plus any
+// expense_only members holding an active expense_share_grants row for expenseID.
+func loadActiveEligibleMembersForExpenseWithExec(ctx context.Context, exec queryExecutor, groupID, expenseID string) ([]domain.GroupMember, error) {
+	rows, err := exec.QueryContext(
+		ctx,
+		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
+		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
+		        gm.joined_at, gm.claimed_at
+		 FROM group_members gm
+		 LEFT JOIN users u ON u.id = gm.user_id
+		 WHERE gm.group_id = ?
+		   AND (
+		       gm.access_scope = 'group'
+		       OR gm.id IN (SELECT member_id FROM expense_share_grants WHERE expense_id = ?)
+		   )
+		 ORDER BY gm.joined_at ASC, gm.id ASC`,
+		groupID,
+		expenseID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load active eligible expense members: %w", err)
+	}
+	defer rows.Close()
+
+	members := make([]domain.GroupMember, 0)
+	for rows.Next() {
+		var (
+			m           domain.GroupMember
+			userID      sql.NullString
+			roleRaw     string
+			scopeRaw    string
+			joinedAtRaw any
+			claimedRaw  any
+		)
+		if err := rows.Scan(
+			&m.ID,
+			&m.GroupID,
+			&userID,
+			&m.DisplayName,
+			&roleRaw,
+			&scopeRaw,
+			&m.PaymentMethod,
+			&m.PaymentHandle,
+			&joinedAtRaw,
+			&claimedRaw,
+		); err != nil {
+			return nil, fmt.Errorf("scan active eligible expense member: %w", err)
+		}
+		if userID.Valid {
+			v := userID.String
+			m.UserID = &v
+		}
+		m.Role = domain.MemberRole(roleRaw)
+		m.AccessScope = domain.MemberAccessScope(scopeRaw)
+		m.JoinedAt, err = parseStoreTime(joinedAtRaw)
+		if err != nil {
+			return nil, fmt.Errorf("parse active eligible member joined_at: %w", err)
+		}
+		m.ClaimedAt, err = parseNullableStoreTime(claimedRaw)
+		if err != nil {
+			return nil, fmt.Errorf("parse active eligible member claimed_at: %w", err)
+		}
+		members = append(members, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active eligible expense members: %w", err)
+	}
+	return members, nil
+}
+
+func loadActiveEligibleMemberIDSetForExpenseTx(ctx context.Context, exec queryExecutor, groupID, expenseID string) (map[string]struct{}, error) {
+	members, err := loadActiveEligibleMembersForExpenseWithExec(ctx, exec, groupID, expenseID)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]struct{}, len(members))
+	for _, m := range members {
+		set[m.ID] = struct{}{}
 	}
 	return set, nil
 }

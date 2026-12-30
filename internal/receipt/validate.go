@@ -2,7 +2,10 @@ package receipt
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"image/jpeg"
+	"image/png"
 	"math"
 	"math/bits"
 	"sort"
@@ -50,7 +53,9 @@ var currencyPrefixes = func() []string {
 
 var trailingCurrencySymbols = []string{"₫", "€", "£", "¥", "₩", "฿", "$"}
 
-// ValidateImage verifies image size and magic bytes, accepting only JPEG, PNG, and WebP.
+// ValidateImage verifies image size, magic bytes, decodable image headers, and
+// safe pixel dimensions (<= 12000 px per side, <= 50,000,000 total pixels),
+// accepting only valid JPEG, PNG, and WebP images.
 func ValidateImage(data []byte, maxBytes int64) (string, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxUploadBytes
@@ -64,13 +69,110 @@ func ValidateImage(data []byte, maxBytes int64) (string, error) {
 
 	switch {
 	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid JPEG image header: %v", ErrInvalidImage, err)
+		}
+		if err := validateImageDimensions(cfg.Width, cfg.Height); err != nil {
+			return "", err
+		}
 		return "image/jpeg", nil
 	case len(data) >= 8 && bytes.Equal(data[:8], pngMagic):
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid PNG image header: %v", ErrInvalidImage, err)
+		}
+		if err := validateImageDimensions(cfg.Width, cfg.Height); err != nil {
+			return "", err
+		}
 		return "image/png", nil
 	case len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		w, h, err := parseWebPDimensions(data)
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid WebP image header: %v", ErrInvalidImage, err)
+		}
+		if err := validateImageDimensions(w, h); err != nil {
+			return "", err
+		}
 		return "image/webp", nil
 	default:
 		return "", fmt.Errorf("%w: only JPEG, PNG, and WebP images are supported", ErrInvalidImage)
+	}
+}
+
+func validateImageDimensions(width, height int) error {
+	if width <= 0 || height <= 0 {
+		return fmt.Errorf("%w: invalid image dimensions %dx%d", ErrInvalidImage, width, height)
+	}
+	if width > MaxImageDimensionPx || height > MaxImageDimensionPx {
+		return fmt.Errorf("%w: image dimensions %dx%d exceed maximum of %d pixels per side", ErrInvalidImage, width, height, MaxImageDimensionPx)
+	}
+	if pixels := int64(width) * int64(height); pixels > MaxImagePixels {
+		return fmt.Errorf("%w: image pixel count %d (%dx%d) exceeds maximum of %d pixels", ErrInvalidImage, pixels, width, height, MaxImagePixels)
+	}
+	return nil
+}
+
+func parseWebPDimensions(data []byte) (int, int, error) {
+	// Minimum RIFF header (12 bytes) + first chunk header (8 bytes).
+	if len(data) < 20 {
+		return 0, 0, fmt.Errorf("truncated WebP header")
+	}
+	riffSize := binary.LittleEndian.Uint32(data[4:8])
+	if riffSize < 12 || uint64(riffSize)+8 > uint64(len(data)) {
+		return 0, 0, fmt.Errorf("truncated WebP RIFF container")
+	}
+
+	chunkType := string(data[12:16])
+	chunkSize := binary.LittleEndian.Uint32(data[16:20])
+	if uint64(20)+uint64(chunkSize) > uint64(len(data)) {
+		return 0, 0, fmt.Errorf("truncated WebP %s chunk", chunkType)
+	}
+	payload := data[20 : 20+chunkSize]
+
+	switch chunkType {
+	case "VP8 ":
+		// Lossy VP8 bitstream: 3-byte frame tag + 3-byte start code (9D 01 2A) + 2-byte width + 2-byte height.
+		if len(payload) < 10 {
+			return 0, 0, fmt.Errorf("truncated VP8 frame header")
+		}
+		if payload[0]&0x01 != 0 {
+			return 0, 0, fmt.Errorf("VP8 frame is not a keyframe")
+		}
+		if payload[3] != 0x9D || payload[4] != 0x01 || payload[5] != 0x2A {
+			return 0, 0, fmt.Errorf("invalid VP8 keyframe signature")
+		}
+		width := int(binary.LittleEndian.Uint16(payload[6:8]) & 0x3FFF)
+		height := int(binary.LittleEndian.Uint16(payload[8:10]) & 0x3FFF)
+		return width, height, nil
+
+	case "VP8L":
+		// Lossless VP8L bitstream: 0x2F signature + 32-bit packed (14-bit width-1, 14-bit height-1, 1-bit alpha, 3-bit version=0).
+		if len(payload) < 5 {
+			return 0, 0, fmt.Errorf("truncated VP8L header")
+		}
+		if payload[0] != 0x2F {
+			return 0, 0, fmt.Errorf("invalid VP8L signature")
+		}
+		headerBits := binary.LittleEndian.Uint32(payload[1:5])
+		if (headerBits>>29)&0x07 != 0 {
+			return 0, 0, fmt.Errorf("unsupported VP8L version")
+		}
+		width := int(headerBits&0x3FFF) + 1
+		height := int((headerBits>>14)&0x3FFF) + 1
+		return width, height, nil
+
+	case "VP8X":
+		// Extended WebP header: 10-byte payload (flags, 3 reserved bytes, 24-bit width-1, 24-bit height-1).
+		if len(payload) != 10 {
+			return 0, 0, fmt.Errorf("invalid VP8X header length %d", len(payload))
+		}
+		width := int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
+		height := int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
+		return width, height, nil
+
+	default:
+		return 0, 0, fmt.Errorf("unsupported WebP chunk %q", chunkType)
 	}
 }
 
