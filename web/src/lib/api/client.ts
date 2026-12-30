@@ -17,6 +17,7 @@ import type {
   CreateReceiptFirstResponse,
   CreateSettlementPayload,
   Expense,
+  ExpenseHistoryResponse,
   ExpenseItemInput,
   ExpenseShareLinkResponse,
   Group,
@@ -385,6 +386,20 @@ export const api = {
         {
           method: 'DELETE',
           body: payload,
+        },
+      );
+    },
+    history(
+      groupId: string,
+      expenseId: string,
+      params?: { limit?: number; offset?: number; before_seq?: number },
+      signal?: AbortSignal,
+    ): Promise<ExpenseHistoryResponse> {
+      return request<ExpenseHistoryResponse>(
+        `/groups/${encodeURIComponent(groupId)}/expenses/${encodeURIComponent(expenseId)}/history`,
+        {
+          query: params as Record<string, string | number | boolean | undefined>,
+          signal,
         },
       );
     },

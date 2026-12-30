@@ -513,7 +513,30 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 		return nil, err
 	}
 
-	return getItemizedExpenseDetailWithExec(ctx, tx, expID)
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, expID)
+	if err != nil {
+		return nil, err
+	}
+
+	memberNames, err := loadMemberNameMapTx(ctx, tx, group.ID)
+	if err != nil {
+		return nil, err
+	}
+	actor := auditActorForMutation(ctx, in.CreatedBy)
+	if err := insertAuditEventTx(
+		ctx,
+		tx,
+		group.ID,
+		expID,
+		actor,
+		domain.AuditActionCreated,
+		buildCreatedAuditChanges(detail.Expense, memberNames),
+		detail.Expense.CreatedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	return detail, nil
 }
 
 // GetItemizedExpenseDetail loads a live itemized expense with its items, claims,
@@ -585,6 +608,8 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 	if exp.SplitType != domain.SplitTypeItemized {
 		return nil, ErrNotItemizedExpense
 	}
+	origExp := *exp
+	origSplits := append([]domain.ExpenseSplit(nil), exp.Splits...)
 
 	if in.Title != nil {
 		trimmed := strings.TrimSpace(*in.Title)
@@ -665,6 +690,18 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
 	if err != nil {
 		return nil, err
+	}
+
+	memberNames, err := loadMemberNameMapTx(ctx, tx, exp.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	changes, changed := computeExpenseUpdateChanges(&origExp, origSplits, detail.Expense, detail.Expense.Splits, memberNames)
+	if changed {
+		actor := auditActorForMutation(ctx, in.ActorUserID)
+		if err := insertAuditEventTx(ctx, tx, exp.GroupID, exp.ID, actor, domain.AuditActionUpdated, changes, now); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

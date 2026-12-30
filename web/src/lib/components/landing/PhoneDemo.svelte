@@ -786,6 +786,7 @@
               hideBackfill={true}
               hideBackfillNotice={true}
               inertSettle={true}
+              hideHistory={true}
               backLabel="Expenses"
               onClose={() => (inspectedExpenseId = null)}
               onUpdateExpense={handleUpdateExpense}

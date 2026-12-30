@@ -3,6 +3,7 @@
   import { untrack } from 'svelte';
   import ExpenseItems from './ExpenseItems.svelte';
   import Icon from './Icon.svelte';
+  import ExpenseChangeHistory from './ExpenseChangeHistory.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
   import { api } from '../api/client';
@@ -20,6 +21,7 @@
     ExpenseItemInput,
     ExpenseSplitInput,
     Group,
+    GroupBalancesResponse,
     GroupMember,
     ItemizedExpenseDetail,
     Settlement,
@@ -76,13 +78,16 @@
     members: GroupMember[];
     currentMemberId: string | null;
     settlements: Settlement[];
+    balances?: GroupBalancesResponse | null;
     saving?: boolean;
+    syncVersion?: number;
     forceMobile?: boolean;
     backLabel?: string;
     hideBackfillNotice?: boolean;
     hideBackfill?: boolean;
     hideSettle?: boolean;
     inertSettle?: boolean;
+    hideHistory?: boolean;
     onClose: () => void;
     onUpdateExpense: (
       expenseId: string,
@@ -104,13 +109,16 @@
     members,
     currentMemberId,
     settlements,
+    balances = null,
     saving = false,
+    syncVersion = 0,
     forceMobile = false,
     backLabel = 'Balances',
     hideBackfillNotice = false,
     hideBackfill = false,
     hideSettle = false,
     inertSettle = false,
+    hideHistory = false,
     onClose,
     onUpdateExpense,
     onDeleteExpense,
@@ -888,7 +896,12 @@
           </button>
         </div>
       </section>
-    {:else}
+    {/if}
+
+    <div
+      class="ei-readonly-body {mobileEditing ? 'ei-hidden' : ''}"
+      hidden={mobileEditing}
+    >
       {#if !isItemized}
       <!-- Compact Read-Only Summary (regular equal/exact/percentage expenses; itemized renders its own header) -->
       <section class="ei-summary" aria-label="Expense summary">
@@ -1155,7 +1168,21 @@
           </div>
         </section>
       {/if}
-    {/if}
+
+      <!-- Change History Timeline -->
+      {#if !hideHistory}
+        <ExpenseChangeHistory
+          groupId={group.id}
+          {expense}
+          {members}
+          {currentMemberId}
+          simplifyDebts={group.simplify_debts}
+          {settlements}
+          {balances}
+          {syncVersion}
+        />
+      {/if}
+    </div>
   </div>
 
   <!-- Footer Danger Action (regular expenses, or fallback while itemized detail is unavailable) -->
@@ -1260,6 +1287,16 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+
+  .ei-readonly-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .ei-hidden {
+    display: none;
   }
 
   /* Mobile Edit Form */

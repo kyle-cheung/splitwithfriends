@@ -546,6 +546,29 @@ func buildOpenAPISpec() map[string]any {
 					},
 				},
 			},
+			"/api/v1/groups/{id}/expenses/{expenseId}/history": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Expenses"},
+					"summary":     "List chronological audit history for an expense (including soft-deleted expenses)",
+					"description": "Returns immutable audit events ordered newest-first by monotonic sequence number (`seq DESC`) inside a single snapshot read transaction. Supports stable cursor pagination via `before_seq`. Requires `read:groups`; Bearer tokens without `read:balances` receive redacted `split_settled` and `settlement_voided` payloads with `note`, `payment_method`, and `settlement_total_minor` omitted.",
+					"operationId": "getExpenseHistory",
+					"security":    scopedSecurity(auth.ScopeReadGroups),
+					"parameters": []map[string]any{
+						{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
+						{"name": "expenseId", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
+						{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
+						{"name": "offset", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 0, "default": 0}},
+						{"name": "before_seq", "in": "query", "description": "Cursor pagination: return events with monotonic seq strictly less than this value", "schema": map[string]any{"type": "integer", "format": "int64", "minimum": 1}},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Paginated expense audit events (newest first by seq DESC)", "content": jsonContent("ExpenseHistoryResponse")},
+						"400": errorResponse("Invalid pagination parameters"),
+						"401": errorResponse("Authentication required"),
+						"403": errorResponse("Not a group member or insufficient scope"),
+						"404": errorResponse("Group or expense not found"),
+					},
+				},
+			},
 			"/api/v1/expenses/{id}": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"Expenses"},
@@ -1263,6 +1286,80 @@ func buildOpenAPISpec() map[string]any {
 					"required": []string{"expense_ids"},
 					"properties": map[string]any{
 						"expense_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
+					},
+				},
+				"ExpenseAuditEvent": map[string]any{
+					"type": "object",
+					"required": []string{
+						"seq",
+						"id",
+						"group_id",
+						"expense_id",
+						"actor_user_id",
+						"actor_member_id",
+						"actor_name",
+						"auth_method",
+						"action",
+						"changes",
+						"created_at",
+					},
+					"properties": map[string]any{
+						"seq":             map[string]any{"type": "integer", "format": "int64", "description": "Monotonic sequence number used for deterministic ordering and cursor pagination"},
+						"id":              map[string]any{"type": "string"},
+						"group_id":        map[string]any{"type": "string"},
+						"expense_id":      map[string]any{"type": "string"},
+						"actor_user_id":   map[string]any{"type": []string{"string", "null"}},
+						"actor_member_id": map[string]any{"type": []string{"string", "null"}},
+						"actor_name":      map[string]any{"type": "string"},
+						"auth_method":     map[string]any{"type": "string", "enum": []string{"session", "bearer"}},
+						"action": map[string]any{
+							"type": "string",
+							"enum": []string{
+								"created",
+								"updated",
+								"bulk_updated",
+								"deleted",
+								"restored",
+								"backfilled",
+								"split_settled",
+								"settlement_voided",
+							},
+						},
+						"changes": map[string]any{
+							"type":                 "object",
+							"additionalProperties": true,
+							"description": "Action-specific structured payload: " +
+								"`created` (full initial snapshot including optional fx_source, fx_rate_micros, and per-split input_value); " +
+								"`updated`/`bulk_updated` (only changed fields: title, expense_date, paid_amount, settle_amount, fx_source, fx_rate_micros, paid_by, split_type, split_scope, splits with share/input diffs, settle_currency, split_type_current, is_fx); " +
+								"`deleted` (`bulk`, `title`, `settle_amount_minor`, `settle_currency`); " +
+								"`restored` (`title`, `settle_amount_minor`, `settle_currency`); " +
+								"`backfilled` (`added_member_id`, `added_member_name`, `source`, `settle_currency`, `splits`); " +
+								"`split_settled` / `settlement_voided` (settlement ID/mode/parties/amounts and before/after split settled totals; `note`, `payment_method`, and `settlement_total_minor` are redacted for Bearer tokens lacking `read:balances`).",
+						},
+						"created_at": map[string]any{"type": "string", "format": "date-time"},
+					},
+				},
+				"ExpenseHistoryResponse": map[string]any{
+					"type": "object",
+					"required": []string{
+						"expense_id",
+						"group_id",
+						"events",
+						"total",
+						"limit",
+						"offset",
+						"has_more",
+						"next_before_seq",
+					},
+					"properties": map[string]any{
+						"expense_id":      map[string]any{"type": "string"},
+						"group_id":        map[string]any{"type": "string"},
+						"events":          map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ExpenseAuditEvent"}},
+						"total":           map[string]any{"type": "integer"},
+						"limit":           map[string]any{"type": "integer"},
+						"offset":          map[string]any{"type": "integer"},
+						"has_more":        map[string]any{"type": "boolean"},
+						"next_before_seq": map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
 					},
 				},
 				"SettlementSplitAllocation": map[string]any{

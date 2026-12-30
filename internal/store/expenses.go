@@ -582,6 +582,24 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		return nil, err
 	}
 
+	memberNames, err := loadMemberNameMapTx(ctx, tx, exp.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	actor := auditActorForMutation(ctx, exp.CreatedBy)
+	if err := insertAuditEventTx(
+		ctx,
+		tx,
+		exp.GroupID,
+		exp.ID,
+		actor,
+		domain.AuditActionCreated,
+		buildCreatedAuditChanges(created, memberNames),
+		created.CreatedAt,
+	); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit create expense tx: %w", err)
 	}
@@ -633,7 +651,7 @@ func (s *Store) PatchExpense(
 
 	now := time.Now().UTC().Truncate(time.Second)
 	updated.UpdatedAt = now
-	if err := updateExpenseInTx(ctx, tx, existing, updated, now); err != nil {
+	if err := updateExpenseInTx(ctx, tx, existing, updated, now, domain.AuditActionUpdated); err != nil {
 		return nil, nil, err
 	}
 
@@ -674,7 +692,7 @@ func (s *Store) UpdateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		return nil, err
 	}
 
-	if err := updateExpenseInTx(ctx, tx, existing, exp, now); err != nil {
+	if err := updateExpenseInTx(ctx, tx, existing, exp, now, domain.AuditActionUpdated); err != nil {
 		return nil, err
 	}
 
@@ -690,7 +708,7 @@ func (s *Store) UpdateExpense(ctx context.Context, exp *domain.Expense) (*domain
 	return fresh, nil
 }
 
-func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense, exp *domain.Expense, now time.Time) error {
+func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense, exp *domain.Expense, now time.Time, auditAction string) error {
 	existingMap, err := loadSplitsForExpenses(ctx, tx, []string{exp.ID})
 	if err != nil {
 		return err
@@ -866,6 +884,21 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		}
 	}
 
+	memberNames, err := loadMemberNameMapTx(ctx, tx, existing.GroupID)
+	if err != nil {
+		return err
+	}
+	changes, changed := computeExpenseUpdateChanges(existing, existingMap[exp.ID], exp, exp.Splits, memberNames)
+	if changed {
+		actor, _ := AuditActorFromContext(ctx)
+		if auditAction == "" {
+			auditAction = domain.AuditActionUpdated
+		}
+		if err := insertAuditEventTx(ctx, tx, existing.GroupID, existing.ID, actor, auditAction, changes, now); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -877,7 +910,8 @@ func (s *Store) SoftDeleteExpense(ctx context.Context, expenseID string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := getExpenseWithExec(ctx, tx, expenseID, false); err != nil {
+	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
+	if err != nil {
 		return err
 	}
 
@@ -907,6 +941,26 @@ func (s *Store) SoftDeleteExpense(ctx context.Context, expenseID string) error {
 	if affected == 0 {
 		return ErrExpenseNotFound
 	}
+
+	actor, _ := AuditActorFromContext(ctx)
+	if err := insertAuditEventTx(
+		ctx,
+		tx,
+		exp.GroupID,
+		exp.ID,
+		actor,
+		domain.AuditActionDeleted,
+		auditExpenseDeletedChanges{
+			Bulk:              false,
+			Title:             exp.Title,
+			SettleAmountMinor: exp.SettleAmountMinor,
+			SettleCurrency:    exp.SettleCurrency,
+		},
+		now,
+	); err != nil {
+		return err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit soft delete expense tx: %w", err)
 	}
@@ -915,22 +969,60 @@ func (s *Store) SoftDeleteExpense(ctx context.Context, expenseID string) error {
 
 // RestoreExpense clears deleted_at on a soft-deleted expense and returns it.
 func (s *Store) RestoreExpense(ctx context.Context, expenseID string) (*domain.Expense, error) {
-	exp, err := s.GetExpense(ctx, expenseID, true)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin restore expense tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	exp, err := getExpenseWithExec(ctx, tx, expenseID, true)
 	if err != nil {
 		return nil, err
 	}
 	if exp.DeletedAt != nil {
 		now := time.Now().UTC().Truncate(time.Second)
-		if _, err := s.db.ExecContext(
+		res, err := tx.ExecContext(
 			ctx,
-			`UPDATE expenses SET deleted_at = NULL, updated_at = ? WHERE id = ?`,
+			`UPDATE expenses SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL`,
 			formatStoreTime(now),
 			expenseID,
-		); err != nil {
+		)
+		if err != nil {
 			return nil, fmt.Errorf("restore expense: %w", err)
 		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("check restored expense rows: %w", err)
+		}
+		if affected > 0 {
+			actor, _ := AuditActorFromContext(ctx)
+			if err := insertAuditEventTx(
+				ctx,
+				tx,
+				exp.GroupID,
+				exp.ID,
+				actor,
+				domain.AuditActionRestored,
+				auditExpenseRestoredChanges{
+					Title:             exp.Title,
+					SettleAmountMinor: exp.SettleAmountMinor,
+					SettleCurrency:    exp.SettleCurrency,
+				},
+				now,
+			); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return s.GetExpense(ctx, expenseID, false)
+
+	fresh, err := getExpenseWithExec(ctx, tx, expenseID, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit restore expense tx: %w", err)
+	}
+	return fresh, nil
 }
 
 // BulkUpdateExpenses atomically applies patch to all selected expenses in groupID.
@@ -1061,7 +1153,7 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 			exp.Splits = newSplits
 		}
 
-		if err := updateExpenseInTx(ctx, tx, &orig, exp, now); err != nil {
+		if err := updateExpenseInTx(ctx, tx, &orig, exp, now, domain.AuditActionBulkUpdated); err != nil {
 			return nil, err
 		}
 	}
@@ -1092,6 +1184,7 @@ func (s *Store) BulkSoftDeleteExpenses(ctx context.Context, groupID string, expe
 	defer func() { _ = tx.Rollback() }()
 
 	var missing []string
+	loaded := make([]*domain.Expense, 0, len(expenseIDs))
 	for _, id := range expenseIDs {
 		exp, err := getExpenseWithExec(ctx, tx, id, false)
 		if err != nil {
@@ -1112,28 +1205,50 @@ func (s *Store) BulkSoftDeleteExpenses(ctx context.Context, groupID string, expe
 		if hasActive {
 			return 0, ErrExpenseHasSettlements
 		}
+		loaded = append(loaded, exp)
 	}
 	if len(missing) > 0 {
 		return 0, &MissingExpensesError{MissingIDs: missing}
 	}
 
-	now := formatStoreTime(time.Now().UTC().Truncate(time.Second))
+	nowTime := time.Now().UTC().Truncate(time.Second)
+	now := formatStoreTime(nowTime)
+	actor, _ := AuditActorFromContext(ctx)
 	var deletedCount int64
-	for _, id := range expenseIDs {
+	for _, exp := range loaded {
 		res, err := tx.ExecContext(
 			ctx,
 			`UPDATE expenses SET deleted_at = ?, updated_at = ? WHERE id = ? AND group_id = ? AND deleted_at IS NULL`,
 			now,
 			now,
-			id,
+			exp.ID,
 			groupID,
 		)
 		if err != nil {
-			return 0, fmt.Errorf("bulk soft delete expense %s: %w", id, err)
+			return 0, fmt.Errorf("bulk soft delete expense %s: %w", exp.ID, err)
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
 			return 0, err
+		}
+		if n > 0 {
+			if err := insertAuditEventTx(
+				ctx,
+				tx,
+				exp.GroupID,
+				exp.ID,
+				actor,
+				domain.AuditActionDeleted,
+				auditExpenseDeletedChanges{
+					Bulk:              true,
+					Title:             exp.Title,
+					SettleAmountMinor: exp.SettleAmountMinor,
+					SettleCurrency:    exp.SettleCurrency,
+				},
+				nowTime,
+			); err != nil {
+				return 0, err
+			}
 		}
 		deletedCount += n
 	}

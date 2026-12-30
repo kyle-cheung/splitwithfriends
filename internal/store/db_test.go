@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
 func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
@@ -47,7 +51,7 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		t.Errorf("expected busy_timeout=5000, got %d", busyTimeout)
 	}
 
-	// Verify all required tables exist (exact 16 tables in v2 schema).
+	// Verify all required tables exist (exact 17 tables in schema after 004).
 	expectedTables := []string{
 		"schema_migrations",
 		"users",
@@ -65,6 +69,7 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"expense_item_claims",
 		"expense_receipts",
 		"expense_share_grants",
+		"expense_audit_events",
 	}
 	for _, tbl := range expectedTables {
 		var count int
@@ -118,6 +123,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"idx_expense_receipts_expense_id",
 		"idx_expense_receipts_group_id",
 		"idx_expense_share_grants_member_id",
+		"idx_expense_audit_events_expense_seq",
+		"idx_expense_audit_events_group_id",
 	}
 	for _, idx := range expectedIndexes {
 		var count int
@@ -148,8 +155,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migrationCount != 3 {
-		t.Errorf("expected 3 recorded migrations, got %d", migrationCount)
+	if migrationCount != 4 {
+		t.Errorf("expected 4 recorded migrations, got %d", migrationCount)
 	}
 }
 
@@ -463,5 +470,158 @@ func TestDBPragmasSurviveCancelledQueries(t *testing.T) {
 		NewID("mem"), "grp_nonexistent", "Orphan", "member",
 	); err == nil {
 		t.Fatalf("expected foreign key violation on orphan group_member insert after cancelled queries")
+	}
+}
+
+func TestMigration003To004OnPopulatedDB(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "upgrade.db")
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := rawDB.Exec(`PRAGMA foreign_keys=OFF;`); err != nil {
+		t.Fatalf("disable fk for migrations: %v", err)
+	}
+	if _, err := rawDB.Exec(`
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version TEXT PRIMARY KEY,
+			applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+	`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+
+	// Apply ONLY migrations 001, 002, and 003 to simulate a pre-004 production DB.
+	for _, mig := range []string{"001_init.sql", "002_fx_rates.sql", "003_itemized_expenses.sql"} {
+		sqlBytes, err := fs.ReadFile(migrationsFS, "migrations/"+mig)
+		if err != nil {
+			t.Fatalf("read %s: %v", mig, err)
+		}
+		if _, err := rawDB.Exec(string(sqlBytes)); err != nil {
+			t.Fatalf("exec %s: %v", mig, err)
+		}
+		if _, err := rawDB.Exec(`INSERT INTO schema_migrations (version) VALUES (?)`, mig); err != nil {
+			t.Fatalf("record %s: %v", mig, err)
+		}
+	}
+	if _, err := rawDB.Exec(`PRAGMA foreign_keys=ON;`); err != nil {
+		t.Fatalf("re-enable fk: %v", err)
+	}
+
+	// Seed existing user, group, members, expense, splits, and settlement before 004 exists.
+	userID := NewID("usr")
+	groupID := NewID("grp")
+	memAlice := NewID("mem")
+	memBob := NewID("mem")
+	expID := NewID("exp")
+	stlID := NewID("stl")
+
+	if _, err := rawDB.Exec(
+		`INSERT INTO users (id, name, email, password_hash) VALUES (?, 'Alice', 'alice@upgrade.test', 'hashed')`,
+		userID,
+	); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO groups (id, name, default_currency, available_currencies, invite_token, created_by)
+		 VALUES (?, 'Pre-004 Trip', 'USD', '["USD"]', 'inv_upgrade_123', ?)`,
+		groupID, userID,
+	); err != nil {
+		t.Fatalf("seed group: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role) VALUES (?, ?, ?, 'Alice', 'owner')`,
+		memAlice, groupID, userID,
+	); err != nil {
+		t.Fatalf("seed alice: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role) VALUES (?, ?, NULL, 'Bob', 'member')`,
+		memBob, groupID,
+	); err != nil {
+		t.Fatalf("seed bob: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO expenses (id, group_id, title, paid_currency, paid_amount_minor, settle_currency, settle_amount_minor, paid_by_member_id, split_type, split_scope, expense_date, created_by)
+		 VALUES (?, ?, 'Legacy Dinner', 'USD', 4000, 'USD', 4000, ?, 'equal', 'all_group', '2026-12-20', ?)`,
+		expID, groupID, memAlice, userID,
+	); err != nil {
+		t.Fatalf("seed expense: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO expense_splits (expense_id, member_id, share_minor, settled_minor) VALUES (?, ?, 2000, 0), (?, ?, 2000, 1000)`,
+		expID, memAlice, expID, memBob,
+	); err != nil {
+		t.Fatalf("seed splits: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, mode, payment_method, created_by)
+		 VALUES (?, ?, ?, ?, 'USD', 1000, 'expense_split', 'cash', ?)`,
+		stlID, groupID, memBob, memAlice, userID,
+	); err != nil {
+		t.Fatalf("seed settlement: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO settlement_splits (settlement_id, expense_id, member_id, amount_minor) VALUES (?, ?, ?, 1000)`,
+		stlID, expID, memBob,
+	); err != nil {
+		t.Fatalf("seed settlement_split: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw db: %v", err)
+	}
+
+	// Open with Store.Open -> must apply 004_expense_audit_events.sql cleanly.
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open upgraded DB: %v", err)
+	}
+	defer s.Close()
+
+	var migCount int
+	if err := s.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migCount); err != nil {
+		t.Fatalf("count migrations: %v", err)
+	}
+	if migCount != 4 {
+		t.Fatalf("expected 4 migrations after upgrade, got %d", migCount)
+	}
+
+	// Pre-existing expense initially has 0 audit events, and new mutations record a valid hash chain.
+	page, err := s.GetExpenseHistoryPage(ctx, groupID, expID, userID, 50, 0, nil)
+	if err != nil {
+		t.Fatalf("GetExpenseHistoryPage on legacy expense: %v", err)
+	}
+	if page.Total != 0 || len(page.Events) != 0 || page.HasMore || page.NextBeforeSeq != nil {
+		t.Fatalf("expected empty history on pre-004 expense, got %+v", page)
+	}
+
+	aliceCtx := WithAuditActor(ctx, domain.AuditActor{UserID: userID, MemberID: memAlice, Name: "Alice"})
+	if _, err := s.VoidSettlement(aliceCtx, stlID); err != nil {
+		t.Fatalf("VoidSettlement on upgraded DB: %v", err)
+	}
+	loadedExp, err := s.GetExpense(ctx, expID, false)
+	if err != nil {
+		t.Fatalf("GetExpense on upgraded DB: %v", err)
+	}
+	loadedExp.Title = "Post-004 Dinner"
+	if _, err := s.UpdateExpense(aliceCtx, loadedExp); err != nil {
+		t.Fatalf("UpdateExpense on upgraded DB: %v", err)
+	}
+
+	page, err = s.GetExpenseHistoryPage(ctx, groupID, expID, userID, 50, 0, nil)
+	if err != nil {
+		t.Fatalf("GetExpenseHistoryPage after post-004 mutations: %v", err)
+	}
+	if page.Total != 2 || len(page.Events) != 2 {
+		t.Fatalf("expected 2 audit events after post-004 mutations, got %+v", page)
+	}
+	if page.Events[0].Action != domain.AuditActionUpdated || page.Events[1].Action != domain.AuditActionSettlementVoided {
+		t.Fatalf("unexpected post-004 event order: %+v", page.Events)
+	}
+	valid, err := s.VerifyExpenseAuditChain(ctx, groupID, expID)
+	if err != nil || !valid {
+		t.Fatalf("expected valid hash chain on upgraded DB, got valid=%v err=%v", valid, err)
 	}
 }

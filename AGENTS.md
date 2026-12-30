@@ -26,10 +26,10 @@ Read only the doc(s) relevant to your task instead of loading the entire reposit
 
 | Task Area | Read First | Key Source Files |
 | :--- | :--- | :--- |
-| Server bootstrap, middleware, DB schema, migrations, Railway deploy | [`docs/architecture.md`](docs/architecture.md) | `cmd/server/main.go`, `internal/config/config.go`, `internal/api/router.go`, `internal/store/db.go`, `internal/store/migrations/001_init.sql`, `Dockerfile`, `railway.toml` |
+| Server bootstrap, middleware, DB schema, migrations, Railway deploy | [`docs/architecture.md`](docs/architecture.md) | `cmd/server/main.go`, `internal/config/config.go`, `internal/api/router.go`, `internal/store/db.go`, `internal/store/migrations/`, `internal/store/audit.go`, `Dockerfile`, `railway.toml` |
 | Currencies, split math, balances, Simplify Debts, settlements, seat claiming & backfill | [`docs/financial-model.md`](docs/financial-model.md) | `internal/domain/currency.go`, `internal/split/split.go`, `internal/split/ledger.go`, `internal/store/expenses.go`, `internal/store/settlements.go`, `internal/store/invites.go`, `web/src/lib/currency.ts` |
 | Auth (sessions/CSRF vs Bearer tokens), scopes, rate limits, security hardening, `/api/v1` routes & error codes | [`docs/api-and-security.md`](docs/api-and-security.md) | `internal/auth/auth.go`, `internal/api/middleware.go`, `internal/api/idempotency.go`, `internal/api/errors.go`, `internal/api/*_handlers.go`, `internal/api/openapi.go` |
-| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile drawers, Landing Page reuse | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/components/SettleModal.svelte` |
+| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile drawers, Landing Page reuse | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/components/SettleModal.svelte`, `web/src/lib/components/ExpenseChangeHistory.svelte`, `web/src/lib/time.ts` |
 
 ## Non-Negotiable Invariants
 
