@@ -1,5 +1,5 @@
 /**
- * Edge refraction for the landing page's Liquid Glass capsule.
+ * Edge refraction for Liquid Glass capsules (see `components/glass/GlassSurface.svelte`).
  *
  * Only Chromium renders SVG filters inside `backdrop-filter`. Safari accepts the syntax but drops the
  * whole effect, so `@supports` can't tell them apart and support is detected by engine instead.
