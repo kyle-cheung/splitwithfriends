@@ -22,11 +22,10 @@
   interface Props {
     onOpenInvite: () => void;
     onOpenMobileMenu: () => void;
-    onOpenMobileBalances: () => void;
     onToggleBalances?: () => void;
   }
 
-  let { onOpenInvite, onOpenMobileMenu, onOpenMobileBalances, onToggleBalances }: Props = $props();
+  let { onOpenInvite, onOpenMobileMenu, onToggleBalances }: Props = $props();
 
   const SPLIT_MODES: Array<{ value: DefaultSplitType; label: string; shortLabel: string }> = [
     { value: 'equal', label: 'Equal', shortLabel: 'Equal' },
@@ -579,9 +578,7 @@
   }
 
   function handleBalancesClick(): void {
-    if (window.innerWidth < 768) {
-      onOpenMobileBalances();
-    } else if (onToggleBalances) {
+    if (onToggleBalances) {
       onToggleBalances();
     } else if (appState.rightPanelMode === 'balances') {
       appState.setRightPanelMode('hidden');
@@ -779,7 +776,7 @@
         aria-pressed={balancesActive}
         onclick={handleBalancesClick}
       >
-        <Icon name="panel-right" size={13} />
+        <Icon name="scale" size={13} />
         <span class="gh-btn-label">Balances</span>
         <kbd class="gh-kbd">B</kbd>
       </button>
@@ -1786,8 +1783,12 @@
       padding: 0 4px;
     }
 
-    .gh-action-btn,
+    /* On phones the bottom action bar opens balances */
     .gh-balances-btn {
+      display: none;
+    }
+
+    .gh-action-btn {
       min-width: 42px;
       height: 42px;
       padding: 0 10px;
@@ -1848,8 +1849,7 @@
       gap: 4px;
     }
 
-    .gh-action-btn,
-    .gh-balances-btn {
+    .gh-action-btn {
       min-width: 40px;
       width: 40px;
       height: 40px;

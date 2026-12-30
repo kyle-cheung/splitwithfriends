@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { flushSync, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import type { ScanReceiptOpenOptions } from './ScanReceiptModal.svelte';
@@ -40,7 +40,6 @@
     submitting?: boolean;
     forceMobile?: boolean;
     containedSheet?: boolean;
-    hideTrigger?: boolean;
     hideBackfill?: boolean;
     initialCurrency?: string;
     defaultDate?: string;
@@ -56,7 +55,6 @@
     submitting = false,
     forceMobile = false,
     containedSheet = false,
-    hideTrigger = false,
     hideBackfill = false,
     initialCurrency,
     defaultDate,
@@ -280,9 +278,11 @@
 
   export async function focusTitle(): Promise<void> {
     if (forceMobile || (typeof window !== 'undefined' && window.innerWidth < 768)) {
-      mobileSheetOpen = true;
-      await tick();
-      mobileTitleEl?.focus();
+      // iOS opens the keyboard only if focus happens inside the tap's own call stack, so don't await first
+      flushSync(() => {
+        mobileSheetOpen = true;
+      });
+      mobileTitleEl?.focus({ preventScroll: true });
       return;
     }
     await tick();
@@ -308,6 +308,15 @@
   export async function openSheet(): Promise<void> {
     mobileSheetOpen = true;
     await tick();
+  }
+
+  /** Reactive when read from a template or `$derived`. */
+  export function isSheetOpen(): boolean {
+    return mobileSheetOpen;
+  }
+
+  export function openScan(): void {
+    openItemizedModal('scan');
   }
 
   export function closeSheet(): void {
@@ -812,40 +821,6 @@
     </div>
   </div>
 </form>
-
-<!-- Mobile Compact Trigger -->
-{#if !(hideTrigger && forceMobile)}
-  <div class="qa-mobile-trigger-wrap {forceMobile ? 'qa-force-mobile' : ''}">
-    <button
-      type="button"
-      data-demo="qa-trigger"
-      class="qa-mobile-trigger"
-      onclick={async () => {
-        mobileSheetOpen = true;
-        await tick();
-        mobileTitleEl?.focus();
-      }}
-    >
-      <span class="qa-plus-icon">
-        <Icon name="plus" size={15} strokeWidth={2.1} />
-      </span>
-      <span class="qa-mobile-placeholder">Add an expense...</span>
-      <span class="qa-mobile-cur mono-num">{paidCurrency}</span>
-    </button>
-
-    {#if onOpenScanReceipt}
-      <button
-        type="button"
-        class="qa-mobile-scan-btn"
-        aria-label="Scan receipt or itemize"
-        onclick={() => openItemizedModal('scan')}
-      >
-        <Icon name="camera" size={15} />
-        <span>Scan</span>
-      </button>
-    {/if}
-  </div>
-{/if}
 
 <!-- Mobile Bottom-Sheet Composer -->
 {#if mobileSheetOpen}
@@ -1524,92 +1499,14 @@
     color: var(--ink-primary);
   }
 
-  /* Mobile Trigger & Sheet */
-  .qa-mobile-trigger-wrap {
-    display: none;
-  }
-
-  .qa-mobile-trigger {
-    flex: 1;
-    min-width: 0;
-    height: 38px;
-    padding: 0 12px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-md);
-    background: var(--bg-sidebar);
-    color: var(--ink-secondary);
-    text-align: left;
-  }
-
-  .qa-mobile-scan-btn {
-    height: 44px;
-    padding: 0 12px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
-    font-size: 12.5px;
-    font-weight: 500;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .qa-mobile-scan-btn:active {
-    background: var(--bg-hover);
-  }
-
-  .qa-mobile-placeholder {
-    flex: 1;
-    font-size: 13px;
-    color: var(--ink-muted);
-  }
-
-  .qa-mobile-cur {
-    font-size: 11px;
-    font-weight: 500;
-    padding: 2px 6px;
-    border-radius: var(--radius-xs);
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
-  }
-
+  /* Mobile Sheet */
   .qa-bar.qa-force-mobile {
     display: none;
-  }
-
-  .qa-mobile-trigger-wrap.qa-force-mobile {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    flex-shrink: 0;
   }
 
   @media (max-width: 767px) {
     .qa-bar {
       display: none;
-    }
-
-    .qa-mobile-trigger-wrap {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--border-hairline);
-      background: var(--bg-canvas);
-      flex-shrink: 0;
-    }
-
-    .qa-mobile-trigger {
-      height: 44px;
     }
   }
 

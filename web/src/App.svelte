@@ -15,6 +15,7 @@
   import JoinView from './lib/components/JoinView.svelte';
   import LandingView from './lib/components/landing/LandingView.svelte';
   import LegalPage from './lib/components/LegalPage.svelte';
+  import MobileActionBar from './lib/components/MobileActionBar.svelte';
   import OnboardingPayoutModal from './lib/components/OnboardingPayoutModal.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
   import ScanReceiptModal, {
@@ -139,6 +140,8 @@
   let groupHeaderRef = $state<{ openGroupDefaults: () => Promise<void> } | null>(null);
   let quickAddRef = $state<{
     focusTitle: () => Promise<void>;
+    isSheetOpen: () => boolean;
+    openScan: () => void;
     clearDraft: () => void;
   } | null>(null);
   let sidebarRef = $state<{ focusGroup: (groupId?: string | null) => Promise<boolean> } | null>(null);
@@ -182,6 +185,13 @@
     appState.balances
       ? appState.balances.simplify_debts
       : (activeGroup?.simplify_debts ?? true),
+  );
+
+  let mobileBarHidden = $derived(
+    hasOpenModal() ||
+      hasOpenMobileDrawer() ||
+      popoverOpen ||
+      Boolean(quickAddRef?.isSheetOpen()),
   );
 
   let initStarted = false;
@@ -1700,7 +1710,6 @@
           bind:this={groupHeaderRef}
           onOpenInvite={() => (inviteOpen = true)}
           onOpenMobileMenu={() => (mobileSidebarOpen = true)}
-          onOpenMobileBalances={openMobileBalances}
           onToggleBalances={handleToggleBalances}
         />
 
@@ -1728,6 +1737,7 @@
             selectedIds={appState.selectedExpenseIds}
             inspectedExpenseId={appState.inspectedExpenseId}
             loading={appState.loadingGroup}
+            emptyHint={mobileViewport ? 'Tap Add an expense below to start tracking.' : undefined}
             onRowClick={handleExpenseRowClick}
             onToggleSelect={handleToggleSelectExpense}
             onToggleSelectAll={handleToggleSelectAll}
@@ -1752,6 +1762,13 @@
               onDelete={handleBulkDelete}
             />
           </div>
+
+          <MobileActionBar
+            hidden={mobileBarHidden}
+            onScan={() => quickAddRef?.openScan()}
+            onAdd={() => void focusQuickAdd()}
+            onBalances={openMobileBalances}
+          />
         </div>
       {/if}
     </main>
@@ -2227,7 +2244,7 @@
     }
 
     .bulk-float {
-      bottom: 10px;
+      bottom: var(--mobile-bar-clearance);
     }
 
     .rp-mobile-backdrop {
