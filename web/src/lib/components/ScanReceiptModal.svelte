@@ -106,7 +106,9 @@
   let destinationGroupId = $state<string>(NEW_GROUP_VALUE);
   let newGroupName = $state('');
   let newGroupNameTouched = $state(false);
-  let friendNamesInput = $state('');
+  let pendingFriends = $state<string[]>([]);
+  let friendDraftInput = $state('');
+  let friendInputEl = $state<HTMLInputElement | null>(null);
   let targetMembers = $state<GroupMember[]>([]);
   let loadingMembers = $state(false);
 
@@ -378,7 +380,8 @@
     title = initialTitle?.trim() ?? '';
     newGroupName = defaultGroupNameFor(title, today);
     newGroupNameTouched = false;
-    friendNamesInput = '';
+    pendingFriends = [];
+    friendDraftInput = '';
     currency = resolveInitialCurrency();
     detectedCurrency = null;
     mismatchAcknowledged = false;
@@ -905,18 +908,93 @@
     items = items.filter((r) => r.key !== key);
   }
 
-  function parseFriendNames(raw: string): string[] {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const part of raw.split(/[,\r\n]+/)) {
-      const trimmed = part.trim();
+  function mergeUniqueFriendNames(existing: string[], incoming: string[]): string[] {
+    const seen = new Set(existing.map((n) => n.toLowerCase()));
+    const next = [...existing];
+    for (const raw of incoming) {
+      const trimmed = raw.trim().slice(0, 60);
       if (!trimmed) continue;
       const lower = trimmed.toLowerCase();
       if (seen.has(lower)) continue;
       seen.add(lower);
-      out.push(trimmed);
+      next.push(trimmed);
     }
-    return out;
+    return next;
+  }
+
+  function commitFriendDraftAsChips(): void {
+    if (!friendDraftInput.trim()) {
+      friendDraftInput = '';
+      return;
+    }
+    pendingFriends = mergeUniqueFriendNames(
+      pendingFriends,
+      friendDraftInput.split(/[,\r\n]+/),
+    );
+    friendDraftInput = '';
+  }
+
+  function handleFriendInput(e: Event & { currentTarget: HTMLInputElement }): void {
+    const val = e.currentTarget.value;
+    if (submitting) return;
+    if (/[,\r\n]/.test(val)) {
+      const parts = val.split(/[,\r\n]/);
+      const trailing = parts.pop() ?? '';
+      pendingFriends = mergeUniqueFriendNames(pendingFriends, parts);
+      friendDraftInput = trailing.trimStart();
+    }
+  }
+
+  function handleFriendPaste(e: ClipboardEvent): void {
+    if (submitting) {
+      e.preventDefault();
+      return;
+    }
+    const pasted = e.clipboardData?.getData('text') ?? '';
+    if (!/[,\r\n]/.test(pasted)) return;
+
+    e.preventDefault();
+    const input = friendInputEl;
+    const start = input?.selectionStart ?? friendDraftInput.length;
+    const end = input?.selectionEnd ?? friendDraftInput.length;
+    const combined =
+      friendDraftInput.slice(0, start) + pasted + friendDraftInput.slice(end);
+    pendingFriends = mergeUniqueFriendNames(pendingFriends, combined.split(/[,\r\n]+/));
+    friendDraftInput = '';
+    friendInputEl?.focus();
+  }
+
+  function handleFriendKeydown(e: KeyboardEvent): void {
+    if (e.isComposing) return;
+    if (submitting) {
+      if (e.key === 'Enter') e.preventDefault();
+      return;
+    }
+
+    if (e.key === ',') {
+      e.preventDefault();
+      commitFriendDraftAsChips();
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      if (friendDraftInput.trim() !== '' || e.shiftKey) {
+        e.preventDefault();
+        commitFriendDraftAsChips();
+      }
+      return;
+    }
+
+    if (e.key === 'Backspace' && friendDraftInput === '' && pendingFriends.length > 0) {
+      e.preventDefault();
+      pendingFriends = pendingFriends.slice(0, -1);
+    }
+  }
+
+  function removePendingFriend(index: number): void {
+    if (submitting) return;
+    pendingFriends = pendingFriends.filter((_, i) => i !== index);
+    friendInputEl?.focus();
   }
 
   async function handleSubmit(): Promise<void> {
@@ -941,7 +1019,10 @@
           items: parsedItems.valid,
           receipt_id: receiptId,
         };
-        const friends = parseFriendNames(friendNamesInput);
+        const friends = mergeUniqueFriendNames(
+          pendingFriends,
+          friendDraftInput.split(/[,\r\n]+/),
+        );
         if (friends.length > 0) {
           payload.initial_members = friends;
         }
@@ -1392,17 +1473,58 @@
             </div>
 
             <div class="srm-field">
-              <label class="srm-label" for="srm-friends">
-                Friends (optional, comma-separated)
-              </label>
-              <input
-                id="srm-friends"
-                type="text"
-                class="input"
-                bind:value={friendNamesInput}
-                placeholder="Alex, Joe, Bob — or leave blank and send a claim link"
-                autocomplete="off"
-              />
+              <label class="srm-label" for="srm-friends">Friends (optional)</label>
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div
+                class="srm-chip-box {submitting ? 'busy' : ''}"
+                onclick={(e) => {
+                  if (!(e.target as HTMLElement | null)?.closest('button')) {
+                    friendInputEl?.focus();
+                  }
+                }}
+              >
+                <div class="srm-chip-flow">
+                  {#each pendingFriends as name, idx (name)}
+                    <span class="srm-name-chip">
+                      <span>{name}</span>
+                      <button
+                        type="button"
+                        class="srm-name-chip-remove"
+                        aria-label="Remove {name}"
+                        disabled={submitting}
+                        onmousedown={(e) => e.preventDefault()}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          removePendingFriend(idx);
+                        }}
+                      >
+                        <Icon name="x" size={11} />
+                      </button>
+                    </span>
+                  {/each}
+                  <input
+                    bind:this={friendInputEl}
+                    id="srm-friends"
+                    class="srm-chip-inline-input"
+                    type="text"
+                    bind:value={friendDraftInput}
+                    placeholder={pendingFriends.length === 0
+                      ? 'Names, e.g. Jay, Joe, Julian'
+                      : 'Add another...'}
+                    maxlength={120}
+                    autocomplete="off"
+                    readonly={submitting}
+                    oninput={handleFriendInput}
+                    onpaste={handleFriendPaste}
+                    onkeydown={handleFriendKeydown}
+                    onblur={commitFriendDraftAsChips}
+                  />
+                </div>
+              </div>
+              <p class="srm-chip-help">
+                Separate names with commas or paste a list — or leave blank and share a claim link.
+              </p>
             </div>
           </div>
         {:else}
@@ -1998,6 +2120,107 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .srm-chip-box {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 4px 8px;
+    border-radius: var(--radius-md);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    cursor: text;
+    transition:
+      border-color var(--dur-fast) ease,
+      box-shadow var(--dur-fast) ease;
+  }
+
+  .srm-chip-box:hover:not(.busy) {
+    border-color: var(--border-strong);
+  }
+
+  .srm-chip-box:focus-within {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  }
+
+  .srm-chip-box.busy {
+    background: var(--bg-subtle);
+  }
+
+  .srm-chip-flow {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .srm-name-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 24px;
+    max-width: 100%;
+    padding: 0 4px 0 9px;
+    border-radius: var(--radius-full);
+    background: var(--bg-subtle);
+    box-shadow:
+      var(--shadow-xs),
+      0 0 0 1px var(--border-hairline);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    line-height: 1;
+  }
+
+  .srm-name-chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .srm-name-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+    transition:
+      background var(--dur-fast) ease,
+      color var(--dur-fast) ease;
+  }
+
+  .srm-name-chip-remove:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .srm-chip-inline-input {
+    flex: 1 1 110px;
+    min-width: 80px;
+    height: 26px;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 13px;
+    color: var(--ink-primary);
+  }
+
+  .srm-chip-inline-input::placeholder {
+    color: var(--ink-muted);
+  }
+
+  .srm-chip-help {
+    margin: 0;
+    font-size: 11px;
+    color: var(--ink-muted);
+    line-height: 1.4;
   }
 
   .srm-field {
