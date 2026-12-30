@@ -12,22 +12,34 @@ import type {
   CreateAPITokenResponse,
   CreateExpensePayload,
   CreateGroupPayload,
+  CreateItemizedExpenseInput,
+  CreateReceiptFirstExpenseInput,
+  CreateReceiptFirstResponse,
   CreateSettlementPayload,
   Expense,
+  ExpenseItemInput,
+  ExpenseShareLinkResponse,
   Group,
   GroupBalancesResponse,
   GroupDigestResponse,
   GroupMember,
   InvitePreviewResponse,
   InviteResponse,
+  ItemizedExpenseDetail,
   JoinGroupPayload,
   JoinGroupResponse,
+  JoinSharedExpenseInput,
   ListExpensesParams,
   LoginPayload,
+  ReceiptScanResponse,
   RegisterPayload,
+  SetItemClaimsInput,
   Settlement,
+  SharedExpenseResponse,
+  UpdateExpenseItemInput,
   UpdateExpensePayload,
   UpdateGroupPayload,
+  UpdateItemizedExpenseInput,
   UpdateMemberPayload,
   UpdateProfilePayload,
 } from '../types';
@@ -103,7 +115,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     Accept: 'application/json',
   };
 
-  if (options.body !== undefined) {
+  const isFormData =
+    typeof FormData !== 'undefined' && options.body instanceof FormData;
+
+  if (options.body !== undefined && !isFormData) {
     headers['Content-Type'] = 'application/json';
   }
 
@@ -115,11 +130,18 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     headers['Idempotency-Key'] = options.idempotencyKey;
   }
 
+  const fetchBody: BodyInit | undefined =
+    options.body === undefined
+      ? undefined
+      : isFormData
+        ? (options.body as FormData)
+        : JSON.stringify(options.body);
+
   const response = await fetch(buildUrl(path, options.query), {
     method,
     credentials: 'same-origin',
     headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body: fetchBody,
     signal: options.signal,
   });
 
@@ -432,4 +454,244 @@ export const api = {
       });
     },
   },
+
+  receipts: {
+    scan(
+      file: File,
+      opts?: { group_id?: string; currency?: string; signal?: AbortSignal },
+    ): Promise<ReceiptScanResponse> {
+      const formData = new FormData();
+      formData.append('image', file);
+      if (opts?.group_id) {
+        formData.append('group_id', opts.group_id);
+      }
+      if (opts?.currency) {
+        formData.append('currency', opts.currency);
+      }
+      return request<ReceiptScanResponse>('/receipts/scan', {
+        method: 'POST',
+        body: formData,
+        signal: opts?.signal,
+      });
+    },
+    getImageUrl(receiptId: string): string {
+      return `${API_BASE}/receipts/${encodeURIComponent(receiptId)}/image`;
+    },
+    createExpense(
+      input: CreateReceiptFirstExpenseInput,
+      idempotencyKey?: string,
+    ): Promise<CreateReceiptFirstResponse> {
+      return request<CreateReceiptFirstResponse>('/receipts/create-expense', {
+        method: 'POST',
+        body: input,
+        idempotencyKey,
+      });
+    },
+  },
+
+  itemized: {
+    create(
+      groupId: string,
+      input: CreateItemizedExpenseInput,
+      idempotencyKey?: string,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/groups/${encodeURIComponent(groupId)}/expenses/itemized`,
+        {
+          method: 'POST',
+          body: input,
+          idempotencyKey,
+        },
+      );
+    },
+    get(expenseId: string): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/itemized`,
+      );
+    },
+    update(
+      expenseId: string,
+      input: UpdateItemizedExpenseInput,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/itemized`,
+        {
+          method: 'PATCH',
+          body: input,
+        },
+      );
+    },
+    addItem(
+      expenseId: string,
+      input: ExpenseItemInput,
+      idempotencyKey?: string,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/items`,
+        {
+          method: 'POST',
+          body: input,
+          idempotencyKey,
+        },
+      );
+    },
+    updateItem(
+      expenseId: string,
+      itemId: string,
+      input: UpdateExpenseItemInput,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/items/${encodeURIComponent(itemId)}`,
+        {
+          method: 'PATCH',
+          body: input,
+        },
+      );
+    },
+    deleteItem(expenseId: string, itemId: string): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/items/${encodeURIComponent(itemId)}`,
+        {
+          method: 'DELETE',
+        },
+      );
+    },
+    setClaims(
+      expenseId: string,
+      itemId: string,
+      input: SetItemClaimsInput,
+    ): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/items/${encodeURIComponent(itemId)}/claims`,
+        {
+          method: 'PUT',
+          body: input,
+        },
+      );
+    },
+    getOrCreateShareLink(
+      expenseId: string,
+      opts?: { reset?: boolean },
+    ): Promise<ExpenseShareLinkResponse> {
+      const reset = Boolean(opts?.reset);
+      return request<ExpenseShareLinkResponse>(
+        `/expenses/${encodeURIComponent(expenseId)}/share-link`,
+        {
+          method: 'POST',
+          query: reset ? { reset: '1' } : undefined,
+          body: reset ? { reset: true } : {},
+        },
+      );
+    },
+  },
+
+  shared: {
+    get(token: string): Promise<SharedExpenseResponse> {
+      return request<SharedExpenseResponse>(
+        `/shared/${encodeURIComponent(token)}`,
+      );
+    },
+    join(
+      token: string,
+      input: JoinSharedExpenseInput,
+    ): Promise<SharedExpenseResponse> {
+      return request<SharedExpenseResponse>(
+        `/shared/${encodeURIComponent(token)}/join`,
+        {
+          method: 'POST',
+          body: input,
+        },
+      );
+    },
+  },
 };
+
+/* Direct named exports for itemized, receipt, and shared-expense endpoints */
+
+export function scanReceipt(
+  file: File,
+  opts?: { group_id?: string; currency?: string; signal?: AbortSignal },
+): Promise<ReceiptScanResponse> {
+  return api.receipts.scan(file, opts);
+}
+
+export function getReceiptImageUrl(receiptId: string): string {
+  return api.receipts.getImageUrl(receiptId);
+}
+
+export function createReceiptFirstExpense(
+  input: CreateReceiptFirstExpenseInput,
+  idempotencyKey?: string,
+): Promise<CreateReceiptFirstResponse> {
+  return api.receipts.createExpense(input, idempotencyKey);
+}
+
+export function createItemizedExpense(
+  groupId: string,
+  input: CreateItemizedExpenseInput,
+  idempotencyKey?: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.create(groupId, input, idempotencyKey);
+}
+
+export function getItemizedExpense(
+  expenseId: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.get(expenseId);
+}
+
+export function updateItemizedExpense(
+  expenseId: string,
+  input: UpdateItemizedExpenseInput,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.update(expenseId, input);
+}
+
+export function addExpenseItem(
+  expenseId: string,
+  input: ExpenseItemInput,
+  idempotencyKey?: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.addItem(expenseId, input, idempotencyKey);
+}
+
+export function updateExpenseItem(
+  expenseId: string,
+  itemId: string,
+  input: UpdateExpenseItemInput,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.updateItem(expenseId, itemId, input);
+}
+
+export function deleteExpenseItem(
+  expenseId: string,
+  itemId: string,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.deleteItem(expenseId, itemId);
+}
+
+export function setItemClaims(
+  expenseId: string,
+  itemId: string,
+  input: SetItemClaimsInput,
+): Promise<ItemizedExpenseDetail> {
+  return api.itemized.setClaims(expenseId, itemId, input);
+}
+
+export function getOrCreateExpenseShareLink(
+  expenseId: string,
+  opts?: { reset?: boolean },
+): Promise<ExpenseShareLinkResponse> {
+  return api.itemized.getOrCreateShareLink(expenseId, opts);
+}
+
+export function getSharedExpense(token: string): Promise<SharedExpenseResponse> {
+  return api.shared.get(token);
+}
+
+export function joinSharedExpense(
+  token: string,
+  input: JoinSharedExpenseInput,
+): Promise<SharedExpenseResponse> {
+  return api.shared.join(token, input);
+}

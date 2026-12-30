@@ -34,6 +34,7 @@
 
   let dialogEl = $state<HTMLDivElement | null>(null);
   let previouslyFocused: HTMLElement | null = null;
+  let pointerDownOnBackdrop = false;
 
   const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
 
@@ -47,8 +48,12 @@
   }
 
   $effect(() => {
-    if (!open) return;
+    if (!open) {
+      pointerDownOnBackdrop = false;
+      return;
+    }
 
+    pointerDownOnBackdrop = false;
     previouslyFocused = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -77,7 +82,9 @@
       if (e.key === 'Escape' && closeOnEscape) {
         if (
           e.defaultPrevented ||
-          document.querySelector('.ps-menu, .sp-popover, .im-backfill-tooltip')
+          document.querySelector(
+            '.ps-menu, .sp-popover, .im-backfill-tooltip, .sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"]',
+          )
         ) {
           return;
         }
@@ -96,8 +103,14 @@
     };
   });
 
+  function handleBackdropPointerDown(e: PointerEvent): void {
+    pointerDownOnBackdrop = e.target === e.currentTarget;
+  }
+
   function handleBackdropClick(e: MouseEvent): void {
-    if (closeOnBackdrop && e.target === e.currentTarget) {
+    const startedOnBackdrop = pointerDownOnBackdrop;
+    pointerDownOnBackdrop = false;
+    if (closeOnBackdrop && startedOnBackdrop && e.target === e.currentTarget) {
       onClose();
     }
   }
@@ -106,7 +119,12 @@
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div {@attach portal} class="modal-backdrop" onclick={handleBackdropClick}>
+  <div
+    {@attach portal}
+    class="modal-backdrop"
+    onpointerdown={handleBackdropPointerDown}
+    onclick={handleBackdropClick}
+  >
     <div
       bind:this={dialogEl}
       class="modal-card size-{size}"

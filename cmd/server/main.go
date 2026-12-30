@@ -27,6 +27,7 @@ func main() {
 		logger.Error("failed to open sqlite store", "db_path", cfg.DBPath, "error", err)
 		os.Exit(1)
 	}
+	st.SetMaxReceiptBytes(cfg.ReceiptMaxUploadBytes)
 	defer func() {
 		if err := st.Close(); err != nil {
 			logger.Error("failed to close sqlite store", "error", err)
@@ -46,7 +47,7 @@ func main() {
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      60 * time.Second, // Must remain above config's 55s RECEIPT_SCAN_TIMEOUT_SECONDS ceiling.
 		IdleTimeout:       120 * time.Second,
 	}
 

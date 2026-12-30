@@ -41,6 +41,7 @@ func (h *GroupHandlers) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/groups/{id}/members", RequireAuth(auth.ScopeManageGroups, WithIdempotency(h.store, h.AddMember)))
 	mux.HandleFunc("PATCH /api/v1/groups/{id}/members/{memberId}", RequireAuth(auth.ScopeManageGroups, h.UpdateMember))
 	mux.HandleFunc("DELETE /api/v1/groups/{id}/members/{memberId}", RequireAuth(auth.ScopeManageGroups, h.RemoveMember))
+	mux.HandleFunc("POST /api/v1/groups/{id}/members/{memberId}/release", RequireAuth(auth.ScopeManageGroups, WithIdempotency(h.store, h.ReleaseSeat)))
 
 	// Invites & Join
 	h.registerInviteRoutes(mux)
@@ -52,6 +53,7 @@ type groupMemberDTO struct {
 	UserID        *string           `json:"user_id"`
 	DisplayName   string            `json:"display_name"`
 	Role          domain.MemberRole `json:"role"`
+	AccessScope   string            `json:"access_scope"`
 	PaymentMethod string            `json:"payment_method"`
 	PaymentHandle string            `json:"payment_handle"`
 	JoinedAt      time.Time         `json:"joined_at"`
@@ -106,12 +108,17 @@ type updateMemberRequest struct {
 }
 
 func toGroupMemberDTO(m domain.GroupMember) groupMemberDTO {
+	scope := string(m.AccessScope)
+	if scope == "" {
+		scope = string(domain.MemberAccessScopeGroup)
+	}
 	return groupMemberDTO{
 		ID:            m.ID,
 		GroupID:       m.GroupID,
 		UserID:        m.UserID,
 		DisplayName:   m.DisplayName,
 		Role:          m.Role,
+		AccessScope:   scope,
 		PaymentMethod: m.PaymentMethod,
 		PaymentHandle: m.PaymentHandle,
 		JoinedAt:      m.JoinedAt,
@@ -452,6 +459,33 @@ func (h *GroupHandlers) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusNoContent, nil)
 }
 
+// ReleaseSeat handles POST /api/v1/groups/{id}/members/{memberId}/release.
+func (h *GroupHandlers) ReleaseSeat(w http.ResponseWriter, r *http.Request) {
+	p := PrincipalFromContext(r.Context())
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	memberID := strings.TrimSpace(r.PathValue("memberId"))
+
+	if _, _, ok := h.requireGroupMember(w, r, groupID, p.User.ID); !ok {
+		return
+	}
+
+	if err := h.store.ReleaseSeat(r.Context(), groupID, memberID); err != nil {
+		writeGroupStoreError(w, err)
+		return
+	}
+
+	members, err := h.store.ListGroupMembers(r.Context(), groupID)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list group members", nil)
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"released": true,
+		"members":  toGroupMemberDTOs(members),
+	})
+}
+
 func writeGroupStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -464,6 +498,8 @@ func writeGroupStoreError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "currency"})
 	case errors.Is(err, store.ErrInvalidSplitType):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "default_split_type"})
+	case errors.Is(err, store.ErrCannotPromoteExpenseOnly):
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "role"})
 	case errors.Is(err, store.ErrInvalidRole):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), map[string]any{"field": "role"})
 	case errors.Is(err, store.ErrMemberHasActivity):
@@ -474,6 +510,10 @@ func writeGroupStoreError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusConflict, "ALREADY_MEMBER", "You are already a member of this group", nil)
 	case errors.Is(err, store.ErrSeatAlreadyClaimed):
 		WriteError(w, http.StatusConflict, "SEAT_ALREADY_CLAIMED", "That member seat has already been claimed or does not exist", nil)
+	case errors.Is(err, store.ErrSeatRequiresGroupInvite):
+		WriteError(w, http.StatusConflict, "SEAT_REQUIRES_GROUP_INVITE", "That member seat has activity on other group expenses and requires a group invite link to claim", nil)
+	case errors.Is(err, store.ErrSeatMergeConflict):
+		WriteError(w, http.StatusConflict, "SEAT_MERGE_CONFLICT", "Cannot merge your guest seat into this member because both have activity on the same expense or settlement", nil)
 	default:
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", nil)
 	}

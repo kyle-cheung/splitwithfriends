@@ -39,6 +39,7 @@ type invitePreviewResponse struct {
 	BackfillEligibleCount        int              `json:"backfill_eligible_count"`
 	AlreadyMember                bool             `json:"already_member"`
 	CurrentMemberID              string           `json:"current_member_id,omitempty"`
+	ExistingGuestMemberID        *string          `json:"existing_guest_member_id,omitempty"`
 }
 
 type joinGroupRequest struct {
@@ -138,13 +139,19 @@ func (h *GroupHandlers) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 	unclaimed := make([]groupMemberDTO, 0)
 	alreadyMember := false
 	currentMemberID := ""
+	var existingGuestMemberID *string
 
 	for _, m := range members {
 		if m.UserID == nil {
 			unclaimed = append(unclaimed, toGroupMemberDTO(m))
 		} else if p != nil && p.User != nil && *m.UserID == p.User.ID {
-			alreadyMember = true
-			currentMemberID = m.ID
+			if m.AccessScope == "" || m.AccessScope == domain.MemberAccessScopeGroup {
+				alreadyMember = true
+				currentMemberID = m.ID
+			} else {
+				id := m.ID
+				existingGuestMemberID = &id
+			}
 		}
 	}
 
@@ -164,6 +171,7 @@ func (h *GroupHandlers) PreviewInvite(w http.ResponseWriter, r *http.Request) {
 		BackfillEligibleCount:        backfillCount,
 		AlreadyMember:                alreadyMember,
 		CurrentMemberID:              currentMemberID,
+		ExistingGuestMemberID:        existingGuestMemberID,
 	})
 }
 

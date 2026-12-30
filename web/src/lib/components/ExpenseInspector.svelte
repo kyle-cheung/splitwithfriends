@@ -1,21 +1,29 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
+  import ExpenseItems from './ExpenseItems.svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
+  import { api } from '../api/client';
   import {
     formatMinor,
     getCurrencyInfo,
     minorToInputString,
     parseToMinor,
   } from '../currency';
-  import { getPaymentMethodLabel } from '../stores/app.svelte';
+  import { extractErrorMessage, getPaymentMethodLabel } from '../stores/app.svelte';
+  import { toast } from '../stores/toast.svelte';
   import type {
+    DefaultSplitType,
     Expense,
+    ExpenseItemInput,
     ExpenseSplitInput,
     Group,
     GroupMember,
+    ItemizedExpenseDetail,
     Settlement,
+    UpdateExpenseItemInput,
     UpdateExpensePayload,
   } from '../types';
 
@@ -75,8 +83,13 @@
       patch: UpdateExpensePayload,
     ) => boolean | void | Promise<boolean | void>;
     onDeleteExpense: (expense: Expense) => void | Promise<void>;
-    onSettleSplit: (expense: Expense, memberId: string) => void;
+    onSettleSplit: (
+      expense: Expense,
+      memberId: string,
+      amountMinorOverride?: number,
+    ) => void;
     onVoidSettlement: (settlement: Settlement) => void | Promise<void>;
+    onRefreshGroup?: () => void | Promise<void>;
   }
 
   let {
@@ -91,6 +104,7 @@
     onDeleteExpense,
     onSettleSplit,
     onVoidSettlement,
+    onRefreshGroup,
   }: Props = $props();
 
   let voidingSettlementId = $state<string | null>(null);
@@ -111,6 +125,22 @@
     selectedMemberIds: [],
   });
 
+  // Itemized state (v2)
+  let itemizedDetail = $state<ItemizedExpenseDetail | null>(null);
+  let loadingItemized = $state(false);
+  let itemizedError = $state<string | null>(null);
+
+  let itemizedFetchSeq = 0;
+  let mutationQueue: Promise<void> = Promise.resolve();
+  let mutationSeq = 0;
+
+  let isItemized = $derived(expense.split_type === 'itemized');
+  let nonItemizedSplitType = $derived<DefaultSplitType>(
+    expense.split_type === 'exact' || expense.split_type === 'percentage'
+      ? expense.split_type
+      : 'equal',
+  );
+
   onMount(() => {
     const handleResize = () => {
       if (window.innerWidth >= 768 && mobileEditing) {
@@ -128,6 +158,233 @@
       mobileEditing = false;
     }
   });
+
+  async function loadItemization(
+    expenseId: string,
+    opts?: { silent?: boolean },
+  ): Promise<void> {
+    const seq = ++itemizedFetchSeq;
+    const startMutationSeq = mutationSeq;
+    if (!opts?.silent) {
+      loadingItemized = true;
+    }
+    itemizedError = null;
+    try {
+      const detail = await api.itemized.get(expenseId);
+      if (
+        seq !== itemizedFetchSeq ||
+        startMutationSeq !== mutationSeq ||
+        expense.id !== expenseId
+      ) {
+        return;
+      }
+      itemizedDetail = detail;
+    } catch (err) {
+      if (seq === itemizedFetchSeq && startMutationSeq === mutationSeq) {
+        itemizedError = extractErrorMessage(err, 'Could not load itemized receipt details');
+      }
+    } finally {
+      if (seq === itemizedFetchSeq && !opts?.silent) {
+        loadingItemized = false;
+      }
+    }
+  }
+
+  $effect(() => {
+    const expId = expense.id;
+    const updatedAt = expense.updated_at;
+    const settledSig = (expense.splits ?? [])
+      .map((s) => `${s.member_id}:${s.settled_minor}`)
+      .join(',');
+    const itemized = expense.split_type === 'itemized';
+    if (!itemized) {
+      itemizedDetail = null;
+      itemizedError = null;
+      return;
+    }
+    // Skip redundant fetch if our in-memory detail already matches this expense revision and settled state.
+    const currentDetail = untrack(() => itemizedDetail);
+    const currentSettledSig = currentDetail
+      ? (currentDetail.expense.splits ?? [])
+          .map((s) => `${s.member_id}:${s.settled_minor}`)
+          .join(',')
+      : '';
+    if (
+      currentDetail &&
+      currentDetail.expense.id === expId &&
+      currentDetail.expense.updated_at === updatedAt &&
+      currentSettledSig === settledSig
+    ) {
+      return;
+    }
+    const switchingExpense = currentDetail?.expense.id !== expId;
+    if (switchingExpense) {
+      mutationSeq += 1;
+      itemizedDetail = null;
+    }
+    void untrack(() =>
+      loadItemization(expId, { silent: !switchingExpense && currentDetail !== null }),
+    );
+  });
+
+  async function applyItemizedMutation(
+    action: () => Promise<ItemizedExpenseDetail>,
+    successToast?: string,
+  ): Promise<void> {
+    const seq = ++mutationSeq;
+    const targetExpenseId = expense.id;
+    const task = mutationQueue.then(async () => {
+      const next = await action();
+      if (seq === mutationSeq && expense.id === targetExpenseId) {
+        itemizedFetchSeq += 1;
+        itemizedDetail = next;
+      }
+      if (successToast) toast.success(successToast);
+      if (seq === mutationSeq && expense.id === targetExpenseId) {
+        void onRefreshGroup?.();
+      }
+    });
+    mutationQueue = task.catch(() => {});
+    try {
+      await task;
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not update itemized expense'));
+      if (seq === mutationSeq && expense.id === targetExpenseId) {
+        void loadItemization(targetExpenseId, { silent: true });
+      }
+      throw err;
+    }
+  }
+
+  async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return copied;
+    }
+  }
+
+  async function handleToggleClaim(
+    itemId: string,
+    memberId: string,
+    on: boolean,
+    unitIndex?: number | null,
+  ): Promise<void> {
+    await applyItemizedMutation(() =>
+      api.itemized.setClaims(expense.id, itemId, {
+        member_id: memberId,
+        on,
+        unit_index: unitIndex ?? null,
+      }),
+    );
+  }
+
+  async function handleSetClaims(
+    itemId: string,
+    memberIds: string[],
+    unitIndex?: number | null,
+    opts?: { all?: boolean },
+  ): Promise<void> {
+    await applyItemizedMutation(() =>
+      api.itemized.setClaims(
+        expense.id,
+        itemId,
+        opts?.all
+          ? { all: true, unit_index: unitIndex ?? null }
+          : { member_ids: memberIds, unit_index: unitIndex ?? null },
+      ),
+    );
+  }
+
+  async function handleAddItem(input: ExpenseItemInput): Promise<void> {
+    await applyItemizedMutation(
+      () => api.itemized.addItem(expense.id, input),
+      'Item added',
+    );
+  }
+
+  async function handleUpdateItem(
+    itemId: string,
+    input: UpdateExpenseItemInput,
+  ): Promise<void> {
+    await applyItemizedMutation(() =>
+      api.itemized.updateItem(expense.id, itemId, input),
+    );
+  }
+
+  async function handleDeleteItem(itemId: string): Promise<void> {
+    await applyItemizedMutation(
+      () => api.itemized.deleteItem(expense.id, itemId),
+      'Item removed',
+    );
+  }
+
+  async function handleUpdateCharges(input: {
+    tax_minor: number;
+    tip_minor: number;
+    fee_minor: number;
+    discount_minor: number;
+  }): Promise<void> {
+    await applyItemizedMutation(
+      () => api.itemized.update(expense.id, input),
+      'Charges updated',
+    );
+  }
+
+  async function handleCopyShareLink(reset = false): Promise<boolean> {
+    try {
+      const res = await api.itemized.getOrCreateShareLink(
+        expense.id,
+        reset ? { reset: true } : undefined,
+      );
+      const url = res.share_path
+        ? `${window.location.origin}${res.share_path}`
+        : (res.share_url || `${window.location.origin}/e/${res.share_token}`);
+      const copied = await copyTextToClipboard(url);
+      if (copied) {
+        toast.success(reset ? 'New share link copied' : 'Share link copied');
+      } else {
+        toast.error('Could not copy share link');
+      }
+      return copied;
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not create share link'));
+      throw err;
+    }
+  }
+
+  async function handleAddPerson(displayName: string): Promise<void> {
+    const trimmed = displayName.trim();
+    if (!trimmed) return;
+    try {
+      await api.members.add(expense.group_id, { display_name: trimmed });
+      await Promise.all([
+        loadItemization(expense.id, { silent: true }),
+        onRefreshGroup?.(),
+      ]);
+      toast.success(`Added ${trimmed}`);
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not add person'));
+      throw err;
+    }
+  }
+
+  async function handleItemizedDeleteExpense(): Promise<void> {
+    if (hasActiveSettlements) {
+      toast.error('Void active settlements before deleting this expense');
+      return;
+    }
+    await onDeleteExpense(expense);
+  }
 
   function hydrateMobileForm(exp: Expense): void {
     editTitle = exp.title;
@@ -229,6 +486,10 @@
   );
 
   let splitBadgeText = $derived.by(() => {
+    if (expense.split_type === 'itemized') {
+      const n = itemizedDetail?.items.length ?? expense.item_count ?? 0;
+      return n > 0 ? `Itemized · ${n}` : 'Itemized';
+    }
     const count = expense.splits?.length ?? 0;
     if (expense.split_type === 'equal') return `Equal · ${count}`;
     if (expense.split_type === 'exact') return `Exact · ${count}`;
@@ -337,12 +598,13 @@
     !saving &&
       editTitle.trim().length > 0 &&
       DATE_RE.test(editDate.trim()) &&
-      !editAmountError &&
-      parsedEditMinor > 0 &&
-      parsedEditMinor <= MAX_AMOUNT_MINOR &&
       Boolean(editPaidByMemberId) &&
-      editSplitDraft.isValid &&
-      editSplitDraft.splits.length > 0,
+      (isItemized ||
+        (!editAmountError &&
+          parsedEditMinor > 0 &&
+          parsedEditMinor <= MAX_AMOUNT_MINOR &&
+          editSplitDraft.isValid &&
+          editSplitDraft.splits.length > 0)),
   );
 
   function computeFxRateMicros(
@@ -365,6 +627,17 @@
 
   async function handleSaveMobileEdit(): Promise<void> {
     if (!canSaveMobileEdit) return;
+    if (isItemized) {
+      const res = await onUpdateExpense(expense.id, {
+        title: editTitle.trim(),
+        expense_date: editDate.trim(),
+        paid_by_member_id: editPaidByMemberId,
+      });
+      if (res !== false) {
+        mobileEditing = false;
+      }
+      return;
+    }
     const patch: UpdateExpensePayload = {
       title: editTitle.trim(),
       expense_date: editDate.trim(),
@@ -453,60 +726,62 @@
           />
         </div>
 
-        <div class="ei-row-2">
-          <div class="ei-field flex-1">
-            <label class="ei-label" for="ei-m-amount">
-              {hasFxDiff ? `Settled amount (${expense.settle_currency})` : 'Amount'}
-            </label>
-            <div class="ei-money-box {editAmountError ? 'has-error' : ''}">
-              <span class="ei-sym">{editCurrencyInfo.symbol.trim()}</span>
-              <input
-                id="ei-m-amount"
-                bind:value={editAmountInput}
-                type="text"
-                inputmode={editCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
-                class="ei-money-input mono-num {editAmountError ? 'is-invalid' : ''}"
-                placeholder={editCurrencyInfo.decimals === 0 ? '0' : '0.00'}
-                aria-invalid={editAmountError ? 'true' : undefined}
-                aria-describedby={editAmountError ? mobileAmountErrorId : undefined}
-              />
+        {#if !isItemized}
+          <div class="ei-row-2">
+            <div class="ei-field flex-1">
+              <label class="ei-label" for="ei-m-amount">
+                {hasFxDiff ? `Settled amount (${expense.settle_currency})` : 'Amount'}
+              </label>
+              <div class="ei-money-box {editAmountError ? 'has-error' : ''}">
+                <span class="ei-sym">{editCurrencyInfo.symbol.trim()}</span>
+                <input
+                  id="ei-m-amount"
+                  bind:value={editAmountInput}
+                  type="text"
+                  inputmode={editCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
+                  class="ei-money-input mono-num {editAmountError ? 'is-invalid' : ''}"
+                  placeholder={editCurrencyInfo.decimals === 0 ? '0' : '0.00'}
+                  aria-invalid={editAmountError ? 'true' : undefined}
+                  aria-describedby={editAmountError ? mobileAmountErrorId : undefined}
+                />
+              </div>
+              {#if editAmountError}
+                <p id={mobileAmountErrorId} class="ei-form-err" role="alert">
+                  <Icon name="alert-circle" size={11} />
+                  <span>{editAmountError}</span>
+                </p>
+              {/if}
             </div>
-            {#if editAmountError}
-              <p id={mobileAmountErrorId} class="ei-form-err" role="alert">
-                <Icon name="alert-circle" size={11} />
-                <span>{editAmountError}</span>
-              </p>
+
+            {#if !hasFxDiff}
+              <div class="ei-field">
+                <span class="ei-label">Currency</span>
+                <span
+                  title={hasActiveSettlements
+                    ? 'Cannot change currency — expense has active settlements'
+                    : undefined}
+                >
+                  <PopoverSelect
+                    options={currencyOptions}
+                    value={editCurrency}
+                    disabled={hasActiveSettlements}
+                    searchable={currencyOptions.length > 6}
+                    ariaLabel="Expense currency"
+                    minWidth={136}
+                    onSelect={(val) => {
+                      editCurrency = val;
+                    }}
+                  />
+                </span>
+              </div>
             {/if}
           </div>
 
-          {#if !hasFxDiff}
-            <div class="ei-field">
-              <span class="ei-label">Currency</span>
-              <span
-                title={hasActiveSettlements
-                  ? 'Cannot change currency — expense has active settlements'
-                  : undefined}
-              >
-                <PopoverSelect
-                  options={currencyOptions}
-                  value={editCurrency}
-                  disabled={hasActiveSettlements}
-                  searchable={currencyOptions.length > 6}
-                  ariaLabel="Expense currency"
-                  minWidth={136}
-                  onSelect={(val) => {
-                    editCurrency = val;
-                  }}
-                />
-              </span>
-            </div>
+          {#if hasFxDiff}
+            <p class="ei-form-hint mono-num">
+              Originally paid {formatMinor(expense.paid_amount_minor, expense.paid_currency, { showCode: true })}.
+            </p>
           {/if}
-        </div>
-
-        {#if hasFxDiff}
-          <p class="ei-form-hint mono-num">
-            Originally paid {formatMinor(expense.paid_amount_minor, expense.paid_currency, { showCode: true })}.
-          </p>
         {/if}
 
         <div class="ei-row-2">
@@ -544,27 +819,35 @@
 
         {#if hasActiveSettlements}
           <p class="ei-form-hint">
-            Payer and currency are locked while settlements are active.
+            {isItemized
+              ? 'Payer is locked while settlements are active.'
+              : 'Payer and currency are locked while settlements are active.'}
           </p>
         {/if}
 
-        <div class="ei-field">
-          <span class="ei-label">Split</span>
-          <SplitPopover
-            {members}
-            totalMinor={parsedEditMinor}
-            currency={editCurrency}
-            splitType={expense.split_type}
-            splitScope={expense.split_scope}
-            initialSplits={initialSplitsForEditor}
-            resetKey={`${expense.id}-${splitResetNonce}`}
-            mode="inline"
-            {settledByMember}
-            onChange={(draft) => {
-              editSplitDraft = draft;
-            }}
-          />
-        </div>
+        {#if isItemized}
+          <p class="ei-form-hint">
+            Line items, tax, tip, and claims are edited directly in the itemized view.
+          </p>
+        {:else}
+          <div class="ei-field">
+            <span class="ei-label">Split</span>
+            <SplitPopover
+              {members}
+              totalMinor={parsedEditMinor}
+              currency={editCurrency}
+              splitType={nonItemizedSplitType}
+              splitScope={expense.split_scope}
+              initialSplits={initialSplitsForEditor}
+              resetKey={`${expense.id}-${splitResetNonce}`}
+              mode="inline"
+              {settledByMember}
+              onChange={(draft) => {
+                editSplitDraft = draft;
+              }}
+            />
+          </div>
+        {/if}
 
         <div class="ei-mobile-save-bar">
           <button
@@ -586,13 +869,19 @@
         </div>
       </section>
     {:else}
-      <!-- Compact Read-Only Summary -->
+      {#if !isItemized}
+      <!-- Compact Read-Only Summary (regular equal/exact/percentage expenses; itemized renders its own header) -->
       <section class="ei-summary" aria-label="Expense summary">
         <div class="ei-summary-top">
           <h2 class="ei-title">{expense.title}</h2>
           <div class="ei-hero-row">
             <span class="ei-hero-amount mono-num">
-              {formatMinor(expense.settle_amount_minor, expense.settle_currency)}
+              {formatMinor(
+                isItemized
+                  ? (itemizedDetail?.summary.settle_total_minor ?? expense.settle_amount_minor)
+                  : expense.settle_amount_minor,
+                expense.settle_currency,
+              )}
             </span>
             <span class="ei-currency-tag mono-num">{expense.settle_currency}</span>
           </div>
@@ -635,6 +924,7 @@
           <kbd>D</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>A</kbd>).
         </p>
       </section>
+      {/if}
 
       <!-- FX Breakdown (only when paid currency differs from settle currency) -->
       {#if hasFxBreakdown}
@@ -671,68 +961,110 @@
         </section>
       {/if}
 
-      <!-- Per-Member Split Breakdown & Settle Actions -->
-      <section class="ei-section" aria-label="Split breakdown">
-        <div class="ei-section-head">
-          <span class="ei-section-title">Split breakdown</span>
-          {#if settlementSummary}
-            <span
-              class="ei-section-sub mono-num {settlementSummary.allSettled ? 'text-pos' : ''}"
-            >
-              {#if settlementSummary.allSettled}
-                All settled
-              {:else}
-                {settlementSummary.settled}/{settlementSummary.total} settled
-              {/if}
-            </span>
-          {:else}
-            <span class="ei-section-sub mono-num">{expense.settle_currency}</span>
+      {#if isItemized}
+        <!-- Itemized Expense Section (v2) -->
+        <section class="ei-itemized-section" aria-label="Itemized receipt">
+          {#if loadingItemized && !itemizedDetail}
+            <div class="ei-it-loading">Loading receipt items…</div>
+          {:else if itemizedError && !itemizedDetail}
+            <div class="ei-it-error">
+              <span>{itemizedError}</span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => void loadItemization(expense.id)}
+              >
+                Retry
+              </button>
+            </div>
+          {:else if itemizedDetail}
+            <ExpenseItems
+              detail={itemizedDetail}
+              currentMemberId={itemizedDetail.viewer_member_id ?? currentMemberId}
+              canAssignOthers={itemizedDetail.can_assign_others}
+              canSelfClaim={true}
+              variant="inspector"
+              onToggleClaim={handleToggleClaim}
+              onSetClaims={handleSetClaims}
+              onAddItem={handleAddItem}
+              onUpdateItem={handleUpdateItem}
+              onDeleteItem={handleDeleteItem}
+              onUpdateCharges={handleUpdateCharges}
+              onCopyLink={() => handleCopyShareLink(false)}
+              onResetLink={() => handleCopyShareLink(true)}
+              onAddPerson={handleAddPerson}
+              onDeleteExpense={handleItemizedDeleteExpense}
+              onSettleMember={(memberId, amountMinor) =>
+                onSettleSplit(itemizedDetail?.expense ?? expense, memberId, amountMinor)}
+            />
           {/if}
-        </div>
+        </section>
+      {/if}
 
-        <div class="ei-part-list">
-          {#each participantRows as row (row.sp.member_id)}
-            <div class="ei-part-row">
-              <div class="ei-part-left">
-                <span class="ei-part-name" title={row.displayName}>
-                  {row.displayName}
-                </span>
-                <span class="ei-part-share mono-num">
-                  {formatMinor(row.sp.share_minor, expense.settle_currency)}
-                  {#if row.pctLabel}
-                    <span class="ei-part-pct">({row.pctLabel})</span>
-                  {/if}
-                  {#if !row.isPayer && row.sp.settled_minor > 0 && row.remaining > 0}
-                    <span class="ei-part-partial">
-                      · {formatMinor(row.sp.settled_minor, expense.settle_currency)} paid, {formatMinor(row.remaining, expense.settle_currency)} left
+      <!-- Per-Member Split Breakdown & Settle Actions (regular equal/exact/percentage expenses) -->
+      {#if !isItemized}
+        <section class="ei-section" aria-label="Split breakdown">
+          <div class="ei-section-head">
+            <span class="ei-section-title">Split breakdown</span>
+            {#if settlementSummary}
+              <span
+                class="ei-section-sub mono-num {settlementSummary.allSettled ? 'text-pos' : ''}"
+              >
+                {#if settlementSummary.allSettled}
+                  All settled
+                {:else}
+                  {settlementSummary.settled}/{settlementSummary.total} settled
+                {/if}
+              </span>
+            {:else}
+              <span class="ei-section-sub mono-num">{expense.settle_currency}</span>
+            {/if}
+          </div>
+
+          <div class="ei-part-list">
+            {#each participantRows as row (row.sp.member_id)}
+              <div class="ei-part-row">
+                <div class="ei-part-left">
+                  <span class="ei-part-name" title={row.displayName}>
+                    {row.displayName}
+                  </span>
+                  <span class="ei-part-share mono-num">
+                    {formatMinor(row.sp.share_minor, expense.settle_currency)}
+                    {#if row.pctLabel}
+                      <span class="ei-part-pct">({row.pctLabel})</span>
+                    {/if}
+                    {#if !row.isPayer && row.sp.settled_minor > 0 && row.remaining > 0}
+                      <span class="ei-part-partial">
+                        · {formatMinor(row.sp.settled_minor, expense.settle_currency)} paid, {formatMinor(row.remaining, expense.settle_currency)} left
+                      </span>
+                    {/if}
+                  </span>
+                </div>
+
+                <div class="ei-part-right">
+                  {#if row.isPayer}
+                    <span class="ei-badge payer">Paid by</span>
+                  {:else if row.isSettled}
+                    <span class="ei-badge settled">Settled ✓</span>
+                  {:else if row.remaining > 0}
+                    <button
+                      type="button"
+                      class="ei-settle-btn"
+                      onclick={() => onSettleSplit(expense, row.sp.member_id)}
+                    >
+                      Settle
+                    </button>
+                  {:else}
+                    <span class="ei-badge muted mono-num">
+                      {formatMinor(0, expense.settle_currency)}
                     </span>
                   {/if}
-                </span>
+                </div>
               </div>
-
-              <div class="ei-part-right">
-                {#if row.isPayer}
-                  <span class="ei-badge payer">Paid by</span>
-                {:else if row.isSettled}
-                  <span class="ei-badge settled">Settled ✓</span>
-                {:else if row.remaining > 0}
-                  <button
-                    type="button"
-                    class="ei-settle-btn"
-                    onclick={() => onSettleSplit(expense, row.sp.member_id)}
-                  >
-                    Settle
-                  </button>
-                {:else}
-                  <span class="ei-badge muted mono-num">
-                    {formatMinor(0, expense.settle_currency)}
-                  </span>
-                {/if}
-              </div>
-            </div>
-          {/each}
-        </div>
-      </section>
+            {/each}
+          </div>
+        </section>
+      {/if}
 
       <!-- Linked Settlement History -->
       {#if linkedSettlements.length > 0}
@@ -790,8 +1122,8 @@
     {/if}
   </div>
 
-  <!-- Footer Danger Action -->
-  {#if !mobileEditing}
+  <!-- Footer Danger Action (regular expenses, or fallback while itemized detail is unavailable) -->
+  {#if !mobileEditing && (!isItemized || !itemizedDetail)}
     <footer class="ei-footer">
       {#if hasActiveSettlements}
         <p id="ei-delete-guard" class="ei-delete-guard">
@@ -1455,6 +1787,33 @@
   .ei-delete-btn:hover:not(:disabled) {
     background: var(--neg-bg);
     border-color: var(--neg-border);
+  }
+
+  /* Itemized Section Styles */
+  .ei-itemized-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .ei-it-loading,
+  .ei-it-error {
+    padding: 14px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    font-size: 12px;
+    color: var(--ink-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .ei-it-error {
+    color: var(--neg-ink);
+    border-color: var(--neg-border);
+    background: var(--neg-bg);
   }
 
   @media (max-width: 767px) {

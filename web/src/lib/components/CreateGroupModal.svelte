@@ -5,7 +5,7 @@
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { CURRENCY_LIST, getCurrencyInfo } from '../currency';
   import { appState, extractErrorMessage } from '../stores/app.svelte';
-  import type { Group, SplitType } from '../types';
+  import type { DefaultSplitType, Group } from '../types';
 
   interface Props {
     open: boolean;
@@ -16,7 +16,7 @@
   let { open, onClose, onCreated }: Props = $props();
 
   const QUICK_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'JPY', 'CHF', 'KRW', 'VND'];
-  const SPLIT_MODES: Array<{ value: SplitType; label: string }> = [
+  const SPLIT_MODES: Array<{ value: DefaultSplitType; label: string }> = [
     { value: 'equal', label: 'Equal' },
     { value: 'exact', label: 'Exact' },
     { value: 'percentage', label: 'Percentage' },
@@ -27,7 +27,7 @@
   let defaultCurrency = $state('USD');
   let availableCurrencies = $state<string[]>(['USD']);
   let extraCurrencyCodes = $state<string[]>([]);
-  let defaultSplitType = $state<SplitType>('equal');
+  let defaultSplitType = $state<DefaultSplitType>('equal');
   let simplifyDebts = $state(true);
   let advancedOpen = $state(false);
   let friendInput = $state('');

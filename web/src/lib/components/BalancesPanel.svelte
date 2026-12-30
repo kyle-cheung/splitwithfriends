@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { formatMinor, getCurrencyInfo } from '../currency';
+  import { buildMemberBadgeMap } from '../memberBadges';
   import { getGroupColor, getInitials } from '../stores/app.svelte';
   import type {
     FXStatus,
@@ -56,6 +57,7 @@
   const SPEND_DRAWER_BLOCKING_OVERLAY_SELECTOR =
     `${HIGHER_OVERLAY_SELECTOR}, .bp-breakdown-popover, .bp-amt-breakdown-tip`;
   const instanceId = Math.random().toString(36).slice(2, 8);
+  let memberBadgeMap = $derived(buildMemberBadgeMap(members));
 
   let isMobile = $state(
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
@@ -447,12 +449,13 @@
       const isMultiCurrency = sortedItems.length > 1;
       const displayName = memberLabel(bucket.peerId, bucket.rawDisplayName);
 
+      const badge = memberBadgeMap.get(bucket.peerId);
       const groupEntry: CounterpartyGroup = {
         peerId: bucket.peerId,
         displayName,
         rawDisplayName: bucket.rawDisplayName,
-        avatarColor: getGroupColor(bucket.peerId || bucket.rawDisplayName),
-        initials: getInitials(bucket.rawDisplayName),
+        avatarColor: badge?.dot ?? getGroupColor(bucket.peerId || bucket.rawDisplayName),
+        initials: badge?.initials ?? getInitials(bucket.rawDisplayName),
         items: sortedItems,
         convertedNetMinor,
         hasConverted,
@@ -712,13 +715,14 @@
     }
 
     const grouped = groupCounterpartyTransfers(m, defCur);
+    const badge = memberBadgeMap.get(m.member_id);
 
     return {
       member: m,
       breakdownId: breakdownDomId(m.member_id),
       isYou,
-      avatarColor: getGroupColor(m.member_id || m.display_name),
-      initials: getInitials(m.display_name),
+      avatarColor: badge?.dot ?? getGroupColor(m.member_id || m.display_name),
+      initials: badge?.initials ?? getInitials(m.display_name),
       primaryAmountText,
       primaryAmountPrefix,
       tone,

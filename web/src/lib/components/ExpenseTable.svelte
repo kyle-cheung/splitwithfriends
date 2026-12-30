@@ -9,9 +9,14 @@
     minorToInputString,
     parseToMinor,
   } from '../currency';
-  import { getInitials } from '../stores/app.svelte';
+  import {
+    buildMemberBadgeMap,
+    FALLBACK_MEMBER_BADGE,
+    type MemberBadge,
+  } from '../memberBadges';
   import { toast } from '../stores/toast.svelte';
   import type {
+    DefaultSplitType,
     Expense,
     ExpenseSplitInput,
     GroupMember,
@@ -62,46 +67,12 @@
     return 'Enter a valid amount';
   }
 
-  interface MemberAvatarTheme {
-    bg: string;
-    ink: string;
-    ring: string;
-    dot: string;
-  }
-
-  const MEMBER_AVATAR_PALETTE: MemberAvatarTheme[] = [
-    { bg: '#eff6ff', ink: '#1d4ed8', ring: '#bfdbfe', dot: '#2563eb' },
-    { bg: '#ecfdf5', ink: '#047857', ring: '#a7f3d0', dot: '#059669' },
-    { bg: '#f5f3ff', ink: '#6d28d9', ring: '#ddd6fe', dot: '#7c3aed' },
-    { bg: '#fffbeb', ink: '#b45309', ring: '#fde68a', dot: '#d97706' },
-    { bg: '#ecfeff', ink: '#0e7490', ring: '#a5f3fc', dot: '#0891b2' },
-    { bg: '#fdf2f8', ink: '#be185d', ring: '#fbcfe8', dot: '#db2777' },
-    { bg: '#eef2ff', ink: '#4338ca', ring: '#c7d2fe', dot: '#4f46e5' },
-    { bg: '#f0fdfa', ink: '#0f766e', ring: '#99f6e4', dot: '#0d9488' },
-  ];
-
-  const FALLBACK_AVATAR_THEME: MemberAvatarTheme = {
-    bg: '#f3f4f6',
-    ink: '#4b5563',
-    ring: '#d1d5db',
-    dot: '#9ca3af',
-  };
-
-  function getMemberAvatarTheme(memberId: string | undefined | null): MemberAvatarTheme {
-    if (!memberId) return FALLBACK_AVATAR_THEME;
-    let hash = 0;
-    for (let i = 0; i < memberId.length; i++) {
-      hash = (hash * 31 + memberId.charCodeAt(i)) | 0;
-    }
-    return MEMBER_AVATAR_PALETTE[Math.abs(hash) % MEMBER_AVATAR_PALETTE.length];
-  }
-
   interface SplitParticipantAvatar {
     id: string;
     name: string;
     initials: string;
     unclaimed: boolean;
-    theme: MemberAvatarTheme;
+    badge: MemberBadge;
   }
 
   interface SplitHoverParticipant {
@@ -111,7 +82,7 @@
     isYou: boolean;
     isPayer: boolean;
     unclaimed: boolean;
-    theme: MemberAvatarTheme;
+    badge: MemberBadge;
     shareMinor: number;
     pctLabel: string | null;
     isSettled: boolean;
@@ -412,6 +383,13 @@
     return map;
   });
 
+  let memberBadgeMap = $derived(buildMemberBadgeMap(members));
+
+  function getMemberBadge(memberId: string | undefined | null): MemberBadge {
+    if (!memberId) return FALLBACK_MEMBER_BADGE;
+    return memberBadgeMap.get(memberId) ?? FALLBACK_MEMBER_BADGE;
+  }
+
   let memberOrder = $derived.by(() => {
     const map = new Map<string, number>();
     members.forEach((m, i) => map.set(m.id, i));
@@ -419,13 +397,16 @@
   });
 
   let payerOptions = $derived<PopoverSelectOption[]>(
-    members.map((m) => ({
-      value: m.id,
-      label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
-      sublabel: m.user_id ? undefined : 'Unclaimed seat',
-      badge: getInitials(m.display_name),
-      dotColor: getMemberAvatarTheme(m.id).dot,
-    })),
+    members.map((m) => {
+      const badge = getMemberBadge(m.id);
+      return {
+        value: m.id,
+        label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
+        sublabel: m.user_id ? undefined : 'Unclaimed seat',
+        badge: badge.initials,
+        dotColor: badge.dot,
+      };
+    }),
   );
 
   let baseAllowedCurrencies = $derived.by(() => {
@@ -469,6 +450,10 @@
   }
 
   function splitLabel(expense: Expense): string {
+    if (expense.split_type === 'itemized') {
+      const n = expense.item_count ?? 0;
+      return n > 0 ? `Itemized · ${n} ${n === 1 ? 'item' : 'items'}` : 'Itemized';
+    }
     const count = expense.splits?.length ?? 0;
     return `${splitModeBadge(expense.split_type)} · ${count}`;
   }
@@ -476,6 +461,7 @@
   function splitModeBadge(splitType: SplitType): string {
     if (splitType === 'equal') return '=';
     if (splitType === 'exact') return '#';
+    if (splitType === 'itemized') return 'Itemized';
     return '%';
   }
 
@@ -488,6 +474,7 @@
   function splitModeName(splitType: SplitType): string {
     if (splitType === 'equal') return 'Equal split';
     if (splitType === 'exact') return 'Exact split';
+    if (splitType === 'itemized') return 'Itemized split';
     return 'Percentage split';
   }
 
@@ -499,12 +486,13 @@
       seen.add(split.member_id);
       const m = memberMap.get(split.member_id);
       const name = m ? m.display_name : 'Unknown';
+      const badge = m ? getMemberBadge(m.id) : FALLBACK_MEMBER_BADGE;
       list.push({
         id: split.member_id,
         name,
-        initials: m ? getInitials(m.display_name) : '?',
+        initials: badge.initials,
         unclaimed: m ? !m.user_id : true,
-        theme: m ? getMemberAvatarTheme(m.id) : FALLBACK_AVATAR_THEME,
+        badge,
       });
     }
     list.sort((a, b) => {
@@ -537,6 +525,19 @@
     participants: SplitParticipantAvatar[],
     hasBackfillDot: boolean,
   ): string {
+    if (expense.split_type === 'itemized') {
+      const itemCount = expense.item_count ?? 0;
+      const itemsText =
+        itemCount > 0 ? `${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : 'itemized';
+      const count = participants.length;
+      const names = participants.map((p) => p.name).join(', ');
+      const memberUnit = count === 1 ? 'member' : 'members';
+      const unclaimedSuffix =
+        expense.unclaimed_minor && expense.unclaimed_minor > 0
+          ? ` · ${formatMinor(expense.unclaimed_minor, expense.paid_currency)} unclaimed`
+          : '';
+      return `Itemized (${itemsText}) across ${count} ${memberUnit}${names ? ` (${names})` : ''}${unclaimedSuffix}`;
+    }
     const count = participants.length;
     const names = participants.map((p) => p.name).join(', ');
     const memberUnit = count === 1 ? 'member' : 'members';
@@ -778,6 +779,11 @@
   function startSplitEdit(expense: Expense): void {
     if (loading || editSaving) return;
     hideSplitHoverCard();
+    if (expense.split_type === 'itemized') {
+      const idx = expenses.findIndex((e) => e.id === expense.id);
+      onRowClick(expense, idx >= 0 ? idx : 0);
+      return;
+    }
     if (editingCell?.expenseId === expense.id && editingCell.field === 'split') {
       cancelEdit();
       return;
@@ -858,6 +864,11 @@
   async function startAmountEdit(expense: Expense): Promise<void> {
     if (loading || editSaving) return;
     hideSplitHoverCard();
+    if (expense.split_type === 'itemized') {
+      const idx = expenses.findIndex((e) => e.id === expense.id);
+      onRowClick(expense, idx >= 0 ? idx : 0);
+      return;
+    }
     editCommitted = false;
     activeSplitAnchorEl = null;
     pendingAmountPatch = null;
@@ -1069,6 +1080,9 @@
 
   let expenseRows = $derived.by(() =>
     expenses.map((expense, idx) => {
+      const isItemized = expense.split_type === 'itemized';
+      const hasUnclaimed =
+        isItemized && Boolean(expense.unclaimed_minor && expense.unclaimed_minor > 0);
       const hasSettledSplits = expenseHasSettledSplits(expense);
       const hasFxDiff = expense.paid_currency !== expense.settle_currency;
       const isEditingRow = editingCell?.expenseId === expense.id;
@@ -1077,9 +1091,9 @@
         expense.split_type === 'equal' && expense.split_scope === 'all_group';
       const payerMember = memberMap.get(expense.paid_by_member_id);
       const payerUnclaimed = payerMember ? !payerMember.user_id : true;
-      const payerTheme = payerMember
-        ? getMemberAvatarTheme(payerMember.id)
-        : FALLBACK_AVATAR_THEME;
+      const payerBadge = payerMember
+        ? getMemberBadge(payerMember.id)
+        : FALLBACK_MEMBER_BADGE;
       const payerTooltip = formatPayerTooltip(payerMember, hasSettledSplits);
       const splitParticipants = getSplitParticipants(expense);
       const splitSummary = formatSplitSummary(expense, splitParticipants, hasBackfillDot);
@@ -1089,6 +1103,8 @@
         isSelected: selectedSet.has(expense.id),
         isFocused: idx === focusedIndex,
         isInspected: expense.id === inspectedExpenseId,
+        isItemized,
+        hasUnclaimed,
         isEditingTitle: isEditingRow && editingCell?.field === 'title',
         isEditingDate: isEditingRow && editingCell?.field === 'date',
         isEditingSplit: isEditingRow && editingCell?.field === 'split',
@@ -1097,14 +1113,18 @@
         hasSettledSplits,
         hasBackfillDot,
         payerUnclaimed,
-        payerTheme,
+        payerBadge,
         payerTooltip,
         splitModeBadge: splitModeBadge(expense.split_type),
         visibleParticipants: splitParticipants.slice(0, 3),
         overflowParticipants: Math.max(0, splitParticipants.length - 3),
         splitSummary,
-        splitTooltip: `${splitSummary} — click or press T to edit`,
-        splitAriaLabel: `Edit split for ${expense.title}: ${splitSummary}`,
+        splitTooltip: isItemized
+          ? `${splitSummary} — click to open itemized receipt`
+          : `${splitSummary} — click or press T to edit`,
+        splitAriaLabel: isItemized
+          ? `Inspect itemized split for ${expense.title}: ${splitSummary}`
+          : `Edit split for ${expense.title}: ${splitSummary}`,
         progress: getSettlementProgress(expense),
         share: getYourShare(expense),
         quickSettleMemberId: getQuickSettleMemberId(expense),
@@ -1116,8 +1136,16 @@
   // Anchored SplitPopover context for whichever row is currently editing split
   let editingSplitExpense = $derived.by<Expense | null>(() => {
     if (editingCell?.field !== 'split') return null;
-    return expenses.find((e) => e.id === editingCell?.expenseId) ?? null;
+    const found = expenses.find((e) => e.id === editingCell?.expenseId) ?? null;
+    return found && found.split_type !== 'itemized' ? found : null;
   });
+
+  let editingSplitType = $derived<DefaultSplitType>(
+    editingSplitExpense?.split_type === 'exact' ||
+      editingSplitExpense?.split_type === 'percentage'
+      ? editingSplitExpense.split_type
+      : 'equal',
+  );
 
   let activePendingAmount = $derived<PendingAmountPatch | null>(
     editingSplitExpense && pendingAmountPatch?.expenseId === editingSplitExpense.id
@@ -1156,6 +1184,9 @@
     }
     const expense = expenses.find((e) => e.id === splitHoverExpenseId);
     if (!expense) return null;
+    if (expense.split_type === 'itemized' && (expense.splits?.length ?? 0) === 0) {
+      return null;
+    }
 
     const participants: SplitHoverParticipant[] = (expense.splits ?? []).map((sp) => {
       const m = memberMap.get(sp.member_id);
@@ -1166,14 +1197,15 @@
         expense.split_type === 'percentage' && sp.input_value_minor != null
           ? formatBps(sp.input_value_minor)
           : null;
+      const badge = m ? getMemberBadge(m.id) : FALLBACK_MEMBER_BADGE;
       return {
         id: sp.member_id,
         name,
-        initials: m ? getInitials(m.display_name) : '?',
+        initials: badge.initials,
         isYou: sp.member_id === currentMemberId,
         isPayer,
         unclaimed: m ? !m.user_id : true,
-        theme: m ? getMemberAvatarTheme(m.id) : FALLBACK_AVATAR_THEME,
+        badge,
         shareMinor: sp.share_minor,
         pctLabel,
         isSettled,
@@ -1383,7 +1415,7 @@
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <span
                 class="et-paid-wrap {row.payerUnclaimed ? 'is-unclaimed' : ''} {row.hasSettledSplits ? 'is-locked' : ''}"
-                style="--avatar-bg:{row.payerTheme.bg};--avatar-ink:{row.payerTheme.ink};--avatar-ring:{row.payerTheme.ring};"
+                style="--avatar-bg:{row.payerBadge.bg};--avatar-ink:{row.payerBadge.fg};--avatar-ring:{row.payerBadge.ring};"
                 title={row.payerTooltip}
                 onclick={(e) => e.stopPropagation()}
               >
@@ -1422,16 +1454,17 @@
               </span>
             </div>
 
-            <!-- Inline Split Pill (T) with Internal Backfill Dot + Mini Avatar Stack -->
+            <!-- Inline Split Pill (T) with Internal Backfill Dot + Mini Avatar Stack (or Itemized Label) -->
             <div class="et-col et-col-split" role="cell">
               <button
                 bind:this={splitPillEls[row.expense.id]}
                 data-split-pill-id={row.expense.id}
                 type="button"
-                class="et-split-pill {row.hasBackfillDot ? 'has-backfill' : ''} {row.isEditingSplit ? 'active' : ''}"
-                aria-haspopup="dialog"
-                aria-expanded={row.isEditingSplit}
+                class="et-split-pill {row.hasBackfillDot ? 'has-backfill' : ''} {row.isItemized ? 'is-itemized' : ''} {row.isEditingSplit ? 'active' : ''}"
+                aria-haspopup={row.isItemized ? undefined : 'dialog'}
+                aria-expanded={row.isItemized ? undefined : row.isEditingSplit}
                 aria-label={row.splitAriaLabel}
+                title={row.isItemized ? row.splitTooltip : undefined}
                 onpointerenter={(e) => {
                   if (e.pointerType !== 'touch') {
                     scheduleSplitHoverCard(row.expense.id, e.currentTarget);
@@ -1444,31 +1477,45 @@
                   startSplitEdit(row.expense);
                 }}
               >
-                {#if row.hasBackfillDot}
-                  <span class="et-backfill-dot" aria-hidden="true"></span>
-                {/if}
-                <span class="et-split-mode mono-num">
-                  {row.splitModeBadge}
-                </span>
-                <span class="et-mini-stack" aria-hidden="true">
-                  {#each row.visibleParticipants as p (p.id)}
-                    <span
-                      class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
-                      style={!p.unclaimed
-                        ? `--ma-bg:${p.theme.bg};--ma-ink:${p.theme.ink};--ma-ring:${p.theme.ring};`
-                        : undefined}
-                    >
-                      {p.initials}
-                    </span>
-                  {/each}
-                  {#if row.overflowParticipants > 0}
-                    <span class="et-mini-avatar overflow mono-num">
-                      +{row.overflowParticipants}
-                    </span>
+                {#if row.isItemized}
+                  <span class="et-split-itemized-label mono-num">
+                    {splitLabel(row.expense)}
+                  </span>
+                {:else}
+                  {#if row.hasBackfillDot}
+                    <span class="et-backfill-dot" aria-hidden="true"></span>
                   {/if}
-                </span>
-                <kbd class="et-kbd et-pill-kbd" aria-hidden="true">T</kbd>
+                  <span class="et-split-mode mono-num">
+                    {row.splitModeBadge}
+                  </span>
+                  <span class="et-mini-stack" aria-hidden="true">
+                    {#each row.visibleParticipants as p (p.id)}
+                      <span
+                        class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
+                        style={!p.unclaimed
+                          ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
+                          : undefined}
+                      >
+                        {p.initials}
+                      </span>
+                    {/each}
+                    {#if row.overflowParticipants > 0}
+                      <span class="et-mini-avatar overflow mono-num">
+                        +{row.overflowParticipants}
+                      </span>
+                    {/if}
+                  </span>
+                  <kbd class="et-kbd et-pill-kbd" aria-hidden="true">T</kbd>
+                {/if}
               </button>
+              {#if row.hasUnclaimed}
+                <span
+                  class="et-unclaimed-dot"
+                  role="img"
+                  aria-label="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.paid_currency)} unclaimed"
+                  title="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.paid_currency)} unclaimed"
+                ></span>
+              {/if}
               {#if row.progress.totalDebtors > 0}
                 {#if row.progress.allSettled}
                   <span
@@ -1573,8 +1620,12 @@
                 <button
                   type="button"
                   class="et-inline-trigger et-amount-btn"
-                  title="Edit amount (A)"
-                  aria-label="Edit amount for {row.expense.title}: {formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}"
+                  title={row.isItemized
+                    ? 'Itemized total — click to edit line items & charges in inspector'
+                    : 'Edit amount (A)'}
+                  aria-label={row.isItemized
+                    ? `Inspect itemized total for ${row.expense.title}: ${formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}`
+                    : `Edit amount for ${row.expense.title}: ${formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}`}
                   onclick={(e) => {
                     e.stopPropagation();
                     void startAmountEdit(row.expense);
@@ -1583,7 +1634,9 @@
                   <span class="et-amt-main mono-num">
                     {formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}
                   </span>
-                  <kbd class="et-kbd" aria-hidden="true">A</kbd>
+                  {#if !row.isItemized}
+                    <kbd class="et-kbd" aria-hidden="true">A</kbd>
+                  {/if}
                 </button>
                 {#if row.hasFxDiff}
                   <span class="et-amt-fx mono-num">
@@ -1701,7 +1754,7 @@
                 <span
                   class="et-shc-avatar {p.unclaimed ? 'unclaimed' : ''}"
                   style={!p.unclaimed
-                    ? `--ma-bg:${p.theme.bg};--ma-ink:${p.theme.ink};--ma-ring:${p.theme.ring};`
+                    ? `--ma-bg:${p.badge.bg};--ma-ink:${p.badge.fg};--ma-ring:${p.badge.ring};`
                     : undefined}
                 >
                   {p.initials}
@@ -1747,7 +1800,7 @@
         currency={activePendingAmount
           ? activePendingAmount.currency
           : editingSplitExpense.settle_currency}
-        splitType={editingSplitExpense.split_type}
+        splitType={editingSplitType}
         splitScope={editingSplitExpense.split_scope}
         initialSplits={editingSplitInitial}
         resetKey={`${editingSplitExpense.id}-${editingSplitExpense.updated_at}-${activePendingAmount ? 'pending' : 'direct'}`}
@@ -1808,6 +1861,10 @@
                   <span class="mono-num">
                     {formatMinor(row.expense.paid_amount_minor, row.expense.paid_currency)}
                   </span>
+                {/if}
+                {#if row.hasUnclaimed}
+                  <span class="et-m-sep">·</span>
+                  <span class="et-m-unclaimed">unclaimed</span>
                 {/if}
                 {#if row.progress.allSettled}
                   <span class="et-m-sep">·</span>
@@ -1938,7 +1995,7 @@
   /* Desktop Grid Table */
   .et-desktop {
     width: 100%;
-    min-width: 734px;
+    min-width: 744px;
     padding-bottom: 76px;
   }
 
@@ -1949,7 +2006,7 @@
       28px
       minmax(180px, 2.3fr)
       minmax(58px, 68px)
-      minmax(160px, 180px)
+      minmax(168px, 192px)
       minmax(112px, 138px)
       minmax(130px, 156px);
     align-items: center;
@@ -2322,6 +2379,17 @@
     padding-left: 6px;
   }
 
+  .et-split-pill.is-itemized {
+    padding: 0 8px;
+  }
+
+  .et-split-itemized-label {
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
   .et-split-pill:hover,
   .et-split-pill.active {
     --pill-bg: var(--bg-hover);
@@ -2445,6 +2513,19 @@
   }
 
   .et-progress-badge.partial {
+    color: var(--ink-muted);
+  }
+
+  .et-unclaimed-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn-ink);
+    opacity: 0.72;
+    flex-shrink: 0;
+  }
+
+  .et-m-unclaimed {
     color: var(--ink-muted);
   }
 

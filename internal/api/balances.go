@@ -500,6 +500,9 @@ func (h *BalanceHandlers) GetGroupDigest(w http.ResponseWriter, r *http.Request)
 	unallocatedByCur := computeUnallocatedPaidByCurrency(settlements)
 	unsettledList := make([]digestExpenseResponse, 0)
 	for _, exp := range expenses {
+		if exp.DeletedAt != nil {
+			continue
+		}
 		cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
 		var unsettledMinor int64
 		for _, sp := range exp.Splits {

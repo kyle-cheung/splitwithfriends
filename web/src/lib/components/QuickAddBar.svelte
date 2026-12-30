@@ -7,6 +7,7 @@
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
+  import type { ScanReceiptOpenOptions } from './ScanReceiptModal.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
   import {
     formatMinor,
@@ -36,6 +37,7 @@
     balances?: GroupBalancesResponse | null;
     submitting?: boolean;
     onCreateExpense: (payload: CreateExpensePayload) => boolean | void | Promise<boolean | void>;
+    onOpenScanReceipt?: (opts?: 'scan' | 'manual' | ScanReceiptOpenOptions) => void;
   }
 
   let {
@@ -45,6 +47,7 @@
     balances = null,
     submitting = false,
     onCreateExpense,
+    onOpenScanReceipt,
   }: Props = $props();
 
   let title = $state('');
@@ -149,11 +152,15 @@
     return Number(rounded);
   }
 
+  let fullGroupMembers = $derived(
+    members.filter((m) => m.access_scope !== 'expense_only'),
+  );
+
   function defaultPayerId(): string {
-    if (currentMemberId && members.some((m) => m.id === currentMemberId)) {
+    if (currentMemberId && fullGroupMembers.some((m) => m.id === currentMemberId)) {
       return currentMemberId;
     }
-    return members[0]?.id ?? '';
+    return fullGroupMembers[0]?.id ?? '';
   }
 
   function groupCurrencyList(): string[] {
@@ -208,7 +215,7 @@
       resetToDefaults();
       return;
     }
-    if (!paidByMemberId || !members.some((m) => m.id === paidByMemberId)) {
+    if (!paidByMemberId || !fullGroupMembers.some((m) => m.id === paidByMemberId)) {
       paidByMemberId = defaultPayerId();
     }
     const allowed = groupCurrencyList();
@@ -238,6 +245,22 @@
     desktopTitleEl?.focus();
   }
 
+  export function clearDraft(): void {
+    resetToDefaults();
+    mobileSheetOpen = false;
+  }
+
+  function openItemizedModal(initialTab: 'scan' | 'manual'): void {
+    mobileSheetOpen = false;
+    onOpenScanReceipt?.({
+      initialTab,
+      title: title.trim() || undefined,
+      currency: paidCurrency,
+      paidByMemberId: paidByMemberId || undefined,
+      fromQuickAdd: true,
+    });
+  }
+
   let currencyOptions = $derived<PopoverSelectOption[]>(
     groupCurrencyList().map((code) => {
       const info = getCurrencyInfo(code);
@@ -251,7 +274,7 @@
   );
 
   let memberOptions = $derived<PopoverSelectOption[]>(
-    members.map((m) => ({
+    fullGroupMembers.map((m) => ({
       value: m.id,
       label: m.id === currentMemberId ? `${m.display_name} (you)` : m.display_name,
       sublabel: m.user_id ? undefined : 'Unclaimed',
@@ -572,7 +595,7 @@
           paidByMemberId = val;
         }}
         compact
-        searchable={members.length > 6}
+        searchable={fullGroupMembers.length > 6}
         placeholder="Paid by"
         ariaLabel="Paid by member"
         minWidth={168}
@@ -581,7 +604,7 @@
 
     {#if !mobileSheetOpen}
       <SplitPopover
-        {members}
+        members={fullGroupMembers}
         totalMinor={effectiveSettleMinor}
         currency={effectiveSettleCurrency}
         splitType={group.default_split_type}
@@ -592,17 +615,33 @@
         onChange={(draft) => {
           splitDraft = draft;
         }}
+        onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
       />
     {/if}
 
-    <button
-      type="submit"
-      class="btn btn-sm btn-primary qa-submit-btn"
-      disabled={!canSubmit}
-    >
-      <span>{submitting ? 'Adding...' : 'Add'}</span>
-      <span class="qa-enter-glyph" aria-hidden="true">↵</span>
-    </button>
+    <div class="qa-actions">
+      <button
+        type="submit"
+        class="btn btn-sm btn-primary qa-submit-btn"
+        disabled={!canSubmit}
+      >
+        <span>{submitting ? 'Adding...' : 'Add'}</span>
+        <span class="qa-enter-glyph" aria-hidden="true">↵</span>
+      </button>
+
+      {#if onOpenScanReceipt}
+        <button
+          type="button"
+          class="btn btn-sm qa-scan-btn"
+          title="Scan receipt (R)"
+          aria-label="Scan receipt"
+          onclick={() => openItemizedModal('scan')}
+        >
+          <Icon name="camera" size={13} />
+          <span class="qa-scan-label">Scan</span>
+        </button>
+      {/if}
+    </div>
   </div>
 
   <!-- Crisp Inline Amount Validation Hint -->
@@ -702,6 +741,18 @@
     <span class="qa-mobile-placeholder">Add an expense...</span>
     <span class="qa-mobile-cur mono-num">{paidCurrency}</span>
   </button>
+
+  {#if onOpenScanReceipt}
+    <button
+      type="button"
+      class="qa-mobile-scan-btn"
+      aria-label="Scan receipt or itemize"
+      onclick={() => openItemizedModal('scan')}
+    >
+      <Icon name="camera" size={15} />
+      <span>Scan</span>
+    </button>
+  {/if}
 </div>
 
 <!-- Mobile Bottom-Sheet Composer -->
@@ -861,7 +912,7 @@
         <div class="qa-sheet-field">
           <span class="qa-sheet-label">Split</span>
           <SplitPopover
-            {members}
+            members={fullGroupMembers}
             totalMinor={effectiveSettleMinor}
             currency={effectiveSettleCurrency}
             splitType={group.default_split_type}
@@ -871,6 +922,7 @@
             onChange={(draft) => {
               splitDraft = draft;
             }}
+            onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
           />
         </div>
       </div>
@@ -897,6 +949,11 @@
 
 <style>
   .qa-bar {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    container-type: inline-size;
     padding: 10px 22px;
     border-bottom: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
@@ -907,9 +964,15 @@
   }
 
   .qa-main-row {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
     min-height: 36px;
     padding: 3px 6px 3px 10px;
     border: 1px solid var(--border-hairline);
@@ -1114,6 +1177,11 @@
     align-items: center;
     gap: 5px;
     flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .qa-paidby :global(.ps-trigger) {
+    max-width: 132px;
   }
 
   .qa-field-prefix {
@@ -1121,9 +1189,73 @@
     color: var(--ink-muted);
   }
 
+  .qa-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+
   .qa-submit-btn {
     flex-shrink: 0;
     gap: 4px;
+  }
+
+  .qa-scan-btn {
+    flex-shrink: 0;
+    gap: 5px;
+    color: var(--ink-secondary);
+  }
+
+  .qa-scan-btn:hover {
+    color: var(--ink-primary);
+  }
+
+  @container (max-width: 660px) {
+    .qa-main-row {
+      padding: 4px 6px 4px 9px;
+      gap: 6px;
+    }
+
+    .qa-title-wrap {
+      min-width: 110px;
+    }
+
+    .qa-amount-wrap .qa-amount-input {
+      width: 62px;
+    }
+
+    .qa-paidby :global(.ps-trigger) {
+      max-width: 112px;
+    }
+
+    .qa-scan-label {
+      display: none;
+    }
+
+    .qa-scan-btn {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      justify-content: center;
+    }
+  }
+
+  @container (max-width: 520px) {
+    .qa-main-row {
+      padding: 6px 8px;
+      row-gap: 6px;
+    }
+
+    .qa-title-wrap {
+      flex: 1 1 150px;
+      min-width: 110px;
+    }
+
+    .qa-divider {
+      display: none;
+    }
   }
 
   .qa-enter-glyph {
@@ -1307,7 +1439,9 @@
     }
 
     .qa-mobile-trigger-wrap {
-      display: block;
+      display: flex;
+      align-items: center;
+      gap: 8px;
       padding: 10px 14px;
       border-bottom: 1px solid var(--border-hairline);
       background: var(--bg-canvas);
@@ -1315,8 +1449,9 @@
     }
 
     .qa-mobile-trigger {
-      width: 100%;
-      height: 38px;
+      flex: 1;
+      min-width: 0;
+      height: 44px;
       padding: 0 12px;
       display: flex;
       align-items: center;
@@ -1326,6 +1461,25 @@
       background: var(--bg-sidebar);
       color: var(--ink-secondary);
       text-align: left;
+    }
+
+    .qa-mobile-scan-btn {
+      height: 44px;
+      padding: 0 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .qa-mobile-scan-btn:active {
+      background: var(--bg-hover);
     }
 
     .qa-mobile-placeholder {

@@ -8,14 +8,14 @@
     parseToMinor,
   } from '../currency';
   import type {
+    DefaultSplitType,
     ExpenseSplitInput,
     GroupMember,
     SplitScope,
-    SplitType,
   } from '../types';
 
   export interface SplitDraft {
-    split_type: SplitType;
+    split_type: DefaultSplitType;
     split_scope: SplitScope;
     splits: ExpenseSplitInput[];
     isValid: boolean;
@@ -26,7 +26,7 @@
     members: GroupMember[];
     totalMinor: number;
     currency: string;
-    splitType: SplitType;
+    splitType: DefaultSplitType;
     splitScope?: SplitScope;
     initialSplits?: ExpenseSplitInput[];
     resetKey?: string | number;
@@ -42,11 +42,12 @@
     onChange?: (draft: SplitDraft) => void;
     onConfirm?: (draft: SplitDraft) => void | Promise<void>;
     onCancel?: () => void;
+    onSelectItemized?: () => void;
   }
 
   const TOTAL_BPS = 10000;
   const MAX_PCT_BPS = 1_000_000;
-  const SPLIT_MODES: SplitType[] = ['equal', 'exact', 'percentage'];
+  const SPLIT_MODES: DefaultSplitType[] = ['equal', 'exact', 'percentage'];
 
   let {
     members,
@@ -68,6 +69,7 @@
     onChange,
     onConfirm,
     onCancel,
+    onSelectItemized,
   }: Props = $props();
 
   let open = $state(false);
@@ -77,7 +79,7 @@
   let panelEl = $state<HTMLDivElement | null>(null);
   let tabsEl = $state<HTMLDivElement | null>(null);
 
-  let activeType = $state<SplitType>('equal');
+  let activeType = $state<DefaultSplitType>('equal');
   let selectedIds = $state<string[]>([]);
   let includeFutureMembers = $state(true);
   let exactInputs = $state<Record<string, string>>({});
@@ -204,17 +206,30 @@
     return next;
   }
 
+  let initialSplitMemberIds = $derived(
+    new Set((initialSplits ?? []).map((s) => s.member_id)),
+  );
+  let fullGroupMembers = $derived(
+    members.filter((m) => m.access_scope !== 'expense_only'),
+  );
+  let visibleMembers = $derived(
+    members.filter(
+      (m) => m.access_scope !== 'expense_only' || initialSplitMemberIds.has(m.id),
+    ),
+  );
+
   function hydrateFromProps(): void {
-    const memberIdList = members.map((m) => m.id);
+    const visibleIdList = visibleMembers.map((m) => m.id);
+    const defaultMemberIdList = fullGroupMembers.map((m) => m.id);
     activeType = splitType;
     includeFutureMembers = splitScope === 'all_group';
 
     if (initialSplits && initialSplits.length > 0) {
-      const validSet = new Set(memberIdList);
+      const validSet = new Set(visibleIdList);
       const initIds = initialSplits
         .map((s) => s.member_id)
         .filter((id) => validSet.has(id));
-      selectedIds = initIds.length > 0 ? initIds : [...memberIdList];
+      selectedIds = initIds.length > 0 ? initIds : [...defaultMemberIdList];
 
       const nextExact: Record<string, string> = {};
       const nextPct: Record<string, string> = {};
@@ -231,17 +246,19 @@
       exactInputs = nextExact;
       pctInputs = nextPct;
     } else {
-      selectedIds = [...memberIdList];
+      selectedIds = [...defaultMemberIdList];
       exactInputs =
-        splitType === 'exact' ? distributeEvenExact(totalMinor, memberIdList) : {};
+        splitType === 'exact' ? distributeEvenExact(totalMinor, defaultMemberIdList) : {};
       pctInputs =
-        splitType === 'percentage' ? distributeEvenBps(memberIdList) : {};
+        splitType === 'percentage' ? distributeEvenBps(defaultMemberIdList) : {};
     }
   }
 
   // Re-hydrate when resetKey, members list, or initialSplits identity changes
   $effect(() => {
-    const memberSig = members.map((m) => m.id).join(',');
+    const memberSig = visibleMembers
+      .map((m) => `${m.id}:${m.access_scope ?? 'group'}`)
+      .join(',');
     const initSig = initialSplits
       ? initialSplits
           .map((s) => `${s.member_id}:${s.share_minor ?? ''}:${s.input_value_minor ?? ''}`)
@@ -256,7 +273,9 @@
 
   let selectedSet = $derived(new Set(selectedIds));
   let allSelected = $derived(
-    members.length > 0 && members.every((m) => selectedSet.has(m.id)),
+    fullGroupMembers.length > 0 &&
+      selectedIds.length === fullGroupMembers.length &&
+      fullGroupMembers.every((m) => selectedSet.has(m.id)),
   );
   let effectiveScope = $derived<SplitScope>(
     activeType === 'equal' && allSelected && includeFutureMembers
@@ -396,7 +415,7 @@
     }
   });
 
-  function switchType(nextType: SplitType): void {
+  function switchType(nextType: DefaultSplitType): void {
     if (activeType === nextType) return;
     activeType = nextType;
 
@@ -422,7 +441,7 @@
   }
 
   function selectAll(): void {
-    selectedIds = members.map((m) => m.id);
+    selectedIds = fullGroupMembers.map((m) => m.id);
     if (activeType === 'percentage' && pctParsed.sumBps === 0) {
       pctInputs = distributeEvenBps(selectedIds);
     }
@@ -489,7 +508,7 @@
   let triggerSummary = $derived.by(() => {
     const count = selectedIds.length;
     if (activeType === 'equal') {
-      if (allSelected && members.length > 0 && includeFutureMembers) {
+      if (allSelected && fullGroupMembers.length > 0 && includeFutureMembers) {
         return `Equal · All (${count})`;
       }
       return `Equal · ${count}`;
@@ -564,22 +583,39 @@
     }
   }
 
-  function handleTabKeydown(e: KeyboardEvent, current: SplitType): void {
+  type SplitTabKey = DefaultSplitType | 'itemized';
+
+  function handleSelectItemized(): void {
+    if (!onSelectItemized) return;
+    open = false;
+    onSelectItemized();
+  }
+
+  function handleTabKeydown(e: KeyboardEvent, current: SplitTabKey): void {
     if (e.isComposing) return;
-    let next: SplitType | null = null;
-    const idx = SPLIT_MODES.indexOf(current);
+    const modes: readonly SplitTabKey[] = onSelectItemized
+      ? ['equal', 'exact', 'percentage', 'itemized']
+      : SPLIT_MODES;
+    let next: SplitTabKey | null = null;
+    const idx = modes.indexOf(current);
     if (e.key === 'ArrowRight') {
-      next = SPLIT_MODES[(idx + 1) % SPLIT_MODES.length];
+      next = modes[(idx + 1) % modes.length];
     } else if (e.key === 'ArrowLeft') {
-      next = SPLIT_MODES[(idx - 1 + SPLIT_MODES.length) % SPLIT_MODES.length];
+      next = modes[(idx - 1 + modes.length) % modes.length];
     } else if (e.key === 'Home') {
-      next = SPLIT_MODES[0];
+      next = modes[0];
     } else if (e.key === 'End') {
-      next = SPLIT_MODES[SPLIT_MODES.length - 1];
+      next = modes[modes.length - 1];
     }
     if (!next) return;
     e.preventDefault();
     e.stopPropagation();
+    if (next === 'itemized') {
+      tabsEl
+        ?.querySelector<HTMLButtonElement>('[data-split-tab="itemized"]')
+        ?.focus({ preventScroll: true });
+      return;
+    }
     switchType(next);
     void tick().then(() => {
       tabsEl
@@ -695,7 +731,7 @@
   );
 
   let memberRows = $derived(
-    members.map((member) => ({
+    visibleMembers.map((member) => ({
       member,
       checked: selectedSet.has(member.id),
       settledMinor: settledByMember?.[member.id] ?? 0,
@@ -738,10 +774,16 @@
     {/if}
 
     <!-- Segmented Split Mode Tabs -->
-    <div bind:this={tabsEl} class="sp-tabs" role="tablist" aria-label="Split mode">
+    <div
+      bind:this={tabsEl}
+      class="sp-tabs {onSelectItemized ? 'has-itemized' : ''}"
+      role="tablist"
+      aria-label="Split mode"
+    >
       <button
         type="button"
         role="tab"
+        data-split-tab="equal"
         aria-selected={activeType === 'equal'}
         tabindex={activeType === 'equal' ? 0 : -1}
         class="sp-tab {activeType === 'equal' ? 'active' : ''}"
@@ -753,6 +795,7 @@
       <button
         type="button"
         role="tab"
+        data-split-tab="exact"
         aria-selected={activeType === 'exact'}
         tabindex={activeType === 'exact' ? 0 : -1}
         class="sp-tab {activeType === 'exact' ? 'active' : ''}"
@@ -764,6 +807,7 @@
       <button
         type="button"
         role="tab"
+        data-split-tab="percentage"
         aria-selected={activeType === 'percentage'}
         tabindex={activeType === 'percentage' ? 0 : -1}
         class="sp-tab {activeType === 'percentage' ? 'active' : ''}"
@@ -772,6 +816,20 @@
       >
         %
       </button>
+      {#if onSelectItemized}
+        <button
+          type="button"
+          role="tab"
+          data-split-tab="itemized"
+          aria-selected="false"
+          tabindex={-1}
+          class="sp-tab sp-tab-itemized"
+          onclick={handleSelectItemized}
+          onkeydown={(e) => handleTabKeydown(e, 'itemized')}
+        >
+          Itemized
+        </button>
+      {/if}
     </div>
 
     <!-- Selection Header + All-Group Badge -->
@@ -785,21 +843,21 @@
           Clear
         </button>
       </div>
-      {#if activeType === 'equal' && allSelected && members.length > 0 && includeFutureMembers}
+      {#if activeType === 'equal' && allSelected && fullGroupMembers.length > 0 && includeFutureMembers}
         <span class="sp-backfill-badge" title="New members who join later can optionally be added to this expense">
           <span class="sp-dot"></span>
           All group
         </span>
       {:else}
         <span class="sp-count-hint">
-          {selectedIds.length} of {members.length}
+          {selectedIds.length} of {visibleMembers.length}
         </span>
       {/if}
     </div>
 
     <!-- Member Checklist -->
     <div class="sp-members">
-      {#if members.length === 0}
+      {#if visibleMembers.length === 0}
         <div class="sp-empty">No members in this group yet.</div>
       {:else}
         {#each memberRows as row (row.member.id)}
@@ -889,7 +947,7 @@
       {/if}
     </div>
 
-    {#if activeType === 'equal' && allSelected && members.length > 0}
+    {#if activeType === 'equal' && allSelected && fullGroupMembers.length > 0}
       <label class="sp-backfill-toggle {includeFutureMembers ? 'active' : ''}">
         <input
           type="checkbox"
@@ -1157,13 +1215,24 @@
     gap: 2px;
   }
 
+  :global(.sp-tabs.has-itemized) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
   :global(.sp-tab) {
     height: 25px;
+    padding: 0 6px;
     border-radius: 5px;
     font-size: 12px;
     font-weight: 500;
+    white-space: nowrap;
     color: var(--ink-secondary);
     transition: background var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+  }
+
+  :global(.sp-tabs.has-itemized .sp-tab) {
+    padding: 0 4px;
+    font-size: 11.5px;
   }
 
   :global(.sp-tab:hover) {

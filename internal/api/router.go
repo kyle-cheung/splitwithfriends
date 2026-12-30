@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"path"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -17,16 +18,19 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
 	"github.com/kyle-cheung/splitwithfriends/internal/fx"
+	"github.com/kyle-cheung/splitwithfriends/internal/receipt"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
 const (
-	contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+	contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
 
 	defaultAuthRatePerSec   = 20.0 / 60.0 // 20 req/min sustained
 	defaultAuthRateBurst    = 30
 	defaultJoinRatePerSec   = 30.0 / 60.0 // 30 req/min sustained
 	defaultJoinRateBurst    = 40
+	defaultScanRatePerSec   = 15.0 / 60.0 // 15 req/min sustained
+	defaultScanRateBurst    = 20
 	defaultLimiterTTL       = 10 * time.Minute
 	defaultLimiterCleanup   = 1 * time.Minute
 	defaultLimiterMaxBucket = 10000
@@ -36,18 +40,36 @@ const (
 // OpenAPI discovery, optional embedded SPA assets, authentication, rate limiting,
 // panic recovery, structured access logging, and browser security headers.
 func NewRouter(st *store.Store, cfg config.Config, distFS fs.FS) http.Handler {
-	var fxSvc *fx.Service
+	return NewRouterWithServices(st, cfg, distFS, defaultFXService(st, cfg), receipt.NewServiceFromConfig(cfg))
+}
+
+func defaultFXService(st *store.Store, cfg config.Config) *fx.Service {
 	if cfg.FXDisabled || strings.EqualFold(cfg.AppEnv, "test") {
-		fxSvc = fx.NewService(st, nil)
-	} else {
-		fxSvc = fx.NewDefaultService(st)
+		return fx.NewService(st, nil)
 	}
-	return NewRouterWithFX(st, cfg, distFS, fxSvc)
+	return fx.NewDefaultService(st)
 }
 
 // NewRouterWithFX constructs the unified HTTP handler with an explicit FX service
 // (allowing tests to inject deterministic mock providers without hitting the live internet).
 func NewRouterWithFX(st *store.Store, cfg config.Config, distFS fs.FS, fxSvc *fx.Service) http.Handler {
+	return NewRouterWithServices(st, cfg, distFS, fxSvc, receipt.NewServiceFromConfig(cfg))
+}
+
+// NewRouterWithReceiptService constructs the unified HTTP handler with an explicit
+// receipt scanning service (allowing tests to inject a MockExtractor or custom extractor).
+func NewRouterWithReceiptService(st *store.Store, cfg config.Config, distFS fs.FS, receiptSvc *receipt.Service) http.Handler {
+	return NewRouterWithServices(st, cfg, distFS, defaultFXService(st, cfg), receiptSvc)
+}
+
+// NewRouterWithServices constructs the unified HTTP handler with explicit FX and receipt services.
+func NewRouterWithServices(st *store.Store, cfg config.Config, distFS fs.FS, fxSvc *fx.Service, receiptSvc *receipt.Service) http.Handler {
+	if st != nil {
+		st.SetMaxReceiptBytes(cfg.ReceiptMaxUploadBytes)
+	}
+	if receiptSvc == nil {
+		receiptSvc = receipt.NewService(nil, cfg.ReceiptMaxUploadBytes)
+	}
 	authSvc := auth.NewService(st)
 	mux := http.NewServeMux()
 
@@ -71,6 +93,7 @@ func NewRouterWithFX(st *store.Store, cfg config.Config, distFS fs.FS, fxSvc *fx
 	NewAuthHandlers(authSvc, cfg).RegisterRoutes(mux, RequireAuth)
 	NewGroupHandlers(st, cfg).RegisterRoutes(mux)
 	NewExpenseHandlers(st).RegisterRoutes(mux)
+	NewItemizedHandlers(st, cfg, receiptSvc).RegisterRoutes(mux)
 	NewSettlementHandlers(st).RegisterRoutes(mux)
 	NewBalanceHandlersWithFX(st, fxSvc).RegisterRoutes(mux)
 	RegisterOpenAPIRoutes(mux)
@@ -81,9 +104,10 @@ func NewRouterWithFX(st *store.Store, cfg config.Config, distFS fs.FS, fxSvc *fx
 
 	authLimiter := newIPRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
 	joinLimiter := newIPRateLimiter(defaultJoinRatePerSec, defaultJoinRateBurst)
+	scanLimiter := newIPRateLimiter(defaultScanRatePerSec, defaultScanRateBurst)
 
 	var handler http.Handler = Authenticate(authSvc, mux)
-	handler = routeRateLimitMiddleware(authLimiter, joinLimiter, handler)
+	handler = routeRateLimitMiddlewareWithScan(authLimiter, joinLimiter, scanLimiter, handler)
 	handler = RecoverMiddleware(handler)
 	handler = accessLogMiddleware(handler)
 	handler = securityHeadersMiddleware(handler)
@@ -247,13 +271,19 @@ func (l *ipRateLimiter) middleware(next http.Handler) http.Handler {
 }
 
 func routeRateLimitMiddleware(authLimiter, joinLimiter *ipRateLimiter, next http.Handler) http.Handler {
+	return routeRateLimitMiddlewareWithScan(authLimiter, joinLimiter, nil, next)
+}
+
+func routeRateLimitMiddlewareWithScan(authLimiter, joinLimiter, scanLimiter *ipRateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var limiter *ipRateLimiter
 		switch {
 		case r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/signup" || r.URL.Path == "/api/v1/auth/register":
 			limiter = authLimiter
-		case strings.HasPrefix(r.URL.Path, "/api/v1/join/"):
+		case strings.HasPrefix(r.URL.Path, "/api/v1/join/") || strings.HasPrefix(r.URL.Path, "/api/v1/claim/") || strings.HasPrefix(r.URL.Path, "/api/v1/shared/"):
 			limiter = joinLimiter
+		case r.URL.Path == "/api/v1/receipts/scan":
+			limiter = scanLimiter
 		}
 
 		if limiter != nil {
@@ -306,22 +336,40 @@ func clientIP(r *http.Request) string {
 	return "unknown"
 }
 
-// redactLogPath replaces any invite token segment following /join/ or /api/v1/join/
-// with [redacted] so secret invite tokens are never written to access or panic logs.
-func redactLogPath(path string) string {
-	for _, prefix := range []string{"/api/v1/join/", "/join/"} {
-		if strings.HasPrefix(path, prefix) {
-			rest := strings.TrimLeft(path[len(prefix):], "/")
+// redactLogPath normalizes the path and replaces any secret token segment following
+// /join/, /api/v1/join/, /claim/, /api/v1/claim/, /shared/, /api/v1/shared/, or /e/
+// (matched case-insensitively) with [redacted] so invite and share-link tokens are
+// never written to access or panic logs.
+func redactLogPath(rawPath string) string {
+	if rawPath == "" {
+		return ""
+	}
+	trailingSlash := strings.HasSuffix(rawPath, "/")
+	clean := path.Clean(rawPath)
+	if !strings.HasPrefix(clean, "/") {
+		clean = "/" + clean
+	}
+	lower := strings.ToLower(clean)
+
+	for _, prefix := range []string{"/api/v1/join/", "/join/", "/api/v1/claim/", "/claim/", "/api/v1/shared/", "/shared/", "/e/"} {
+		if strings.HasPrefix(lower, prefix) {
+			rest := strings.TrimLeft(clean[len(prefix):], "/")
 			if rest == "" {
-				return path
+				return rawPath
 			}
+			var redacted string
 			if idx := strings.IndexByte(rest, '/'); idx >= 0 {
-				return prefix + "[redacted]" + rest[idx:]
+				redacted = prefix + "[redacted]" + rest[idx:]
+			} else {
+				redacted = prefix + "[redacted]"
 			}
-			return prefix + "[redacted]"
+			if trailingSlash && !strings.HasSuffix(redacted, "/") {
+				redacted += "/"
+			}
+			return redacted
 		}
 	}
-	return path
+	return rawPath
 }
 
 // RecoverMiddleware catches panics from downstream handlers and returns a clean

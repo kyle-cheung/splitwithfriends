@@ -5,6 +5,7 @@ import type {
   BulkUpdateExpensesPayload,
   CreateExpensePayload,
   CreateGroupPayload,
+  CreateReceiptFirstResponse,
   CreateSettlementPayload,
   Expense,
   Group,
@@ -174,7 +175,11 @@ async function restoreSoftDeletedExpense(snapshot: Expense): Promise<Expense> {
   try {
     return await api.expenses.restore(snapshot.id);
   } catch (err) {
-    if (err instanceof APIError && err.status === 404) {
+    if (
+      err instanceof APIError &&
+      err.status === 404 &&
+      snapshot.split_type !== 'itemized'
+    ) {
       return api.expenses.create(snapshot.group_id, expenseToCreatePayload(snapshot));
     }
     throw err;
@@ -201,7 +206,6 @@ function expenseToCreatePayload(expense: Expense): CreateExpensePayload {
     })),
   };
 }
-
 export class AppStore {
   user = $state<User | null>(null);
   authChecked = $state(false);
@@ -560,6 +564,25 @@ export class AppStore {
     }
     await this.syncGroupsQuietly();
     toast.info(`Removed ${target?.display_name ?? 'member'}`);
+  }
+
+  async handleReceiptExpenseCreated(result: CreateReceiptFirstResponse): Promise<void> {
+    if (result.created_group) {
+      const exists = this.groups.some((g) => g.id === result.group.id);
+      if (!exists) {
+        this.groups = [...this.groups, result.group];
+      }
+      await this.selectGroup(result.group.id, { force: true });
+      await this.syncGroupsQuietly();
+    } else if (this.activeGroupId === result.group.id) {
+      await this.refreshActiveGroup();
+      await this.syncGroupsQuietly();
+    } else {
+      await this.selectGroup(result.group.id, { force: true });
+      await this.syncGroupsQuietly();
+    }
+    this.inspectExpense(result.detail.expense.id);
+    this.setFocusedExpenseById(result.detail.expense.id);
   }
 
   async createExpense(payload: CreateExpensePayload, groupId?: string): Promise<Expense> {

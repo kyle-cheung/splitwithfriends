@@ -1,5 +1,7 @@
-export type SplitType = 'equal' | 'exact' | 'percentage';
+export type DefaultSplitType = 'equal' | 'exact' | 'percentage';
+export type SplitType = DefaultSplitType | 'itemized';
 export type SplitScope = 'all_group' | 'selected_members';
+export type MemberAccessScope = 'group' | 'expense_only';
 export type MemberRole = 'owner' | 'member';
 export type SettlementMode = 'expense_split' | 'balance_total' | 'partial';
 export type FxSource = 'manual' | 'auto' | null;
@@ -31,6 +33,7 @@ export interface GroupMember {
   user_id: string | null;
   display_name: string;
   role: MemberRole;
+  access_scope?: MemberAccessScope;
   payment_method: PaymentMethod;
   payment_handle: string;
   joined_at: string;
@@ -42,7 +45,7 @@ export interface Group {
   name: string;
   default_currency: string;
   available_currencies: string[];
-  default_split_type: SplitType;
+  default_split_type: DefaultSplitType;
   simplify_debts: boolean;
   invite_token?: string;
   created_by: string;
@@ -74,6 +77,15 @@ export interface Expense {
   paid_by_member_id: string;
   split_type: SplitType;
   split_scope: SplitScope;
+  subtotal_minor?: number;
+  tax_minor?: number;
+  tip_minor?: number;
+  fee_minor?: number;
+  discount_minor?: number;
+  item_count?: number;
+  unclaimed_minor?: number;
+  has_share_token?: boolean;
+  receipt_id?: string | null;
   expense_date: string;
   created_by: string;
   created_at: string;
@@ -284,6 +296,7 @@ export interface InvitePreviewResponse {
   unclaimed_members: GroupMember[];
   backfill_eligible_expense_count: number;
   already_member?: boolean;
+  existing_guest_member_id?: string | null;
 }
 
 export interface JoinGroupPayload {
@@ -339,7 +352,7 @@ export interface CreateGroupPayload {
   name: string;
   default_currency: string;
   available_currencies?: string[];
-  default_split_type?: SplitType;
+  default_split_type?: DefaultSplitType;
   simplify_debts?: boolean;
   initial_members?: string[];
 }
@@ -348,7 +361,7 @@ export interface UpdateGroupPayload {
   name?: string;
   default_currency?: string;
   available_currencies?: string[];
-  default_split_type?: SplitType;
+  default_split_type?: DefaultSplitType;
   simplify_debts?: boolean;
 }
 
@@ -459,4 +472,218 @@ export interface APIErrorEnvelope {
     message: string;
     details?: Record<string, unknown>;
   };
+}
+
+/* Itemized Expenses, Receipt Scanning & Shared Links (v2) */
+
+export interface ReceiptDiscrepancy {
+  code: string;
+  severity: 'error' | 'warning' | string;
+  field?: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+/**
+ * Receipt line item returned by POST /api/v1/receipts/scan.
+ * `internal/receipt` emits fixed-point `quantity_milli` (1000 = 1 unit); itemized
+ * expense items convert this to a discrete integer `quantity` (>= 1).
+ */
+export interface ValidatedReceiptItem {
+  description: string;
+  quantity?: number;
+  quantity_milli?: number;
+  unit_price_minor?: number | null;
+  amount_minor: number;
+}
+
+export interface ValidatedReceiptExtraction {
+  provider: string;
+  merchant: string;
+  description: string;
+  expense_date: string;
+  currency: string;
+  items: ValidatedReceiptItem[];
+  extracted_subtotal_minor?: number | null;
+  computed_subtotal_minor: number;
+  tax_minor: number;
+  tip_minor: number;
+  fee_minor: number;
+  discount_minor: number;
+  extracted_total_minor?: number | null;
+  computed_total_minor: number;
+  confidence: 'high' | 'medium' | 'low' | string;
+  notes: string;
+  discrepancies: ReceiptDiscrepancy[];
+}
+
+export interface ReceiptScanResponse {
+  receipt_id: string;
+  image_url: string;
+  provider: string;
+  extraction: ValidatedReceiptExtraction;
+  discrepancies: ReceiptDiscrepancy[];
+}
+
+export interface ExpenseItemClaim {
+  item_id: string;
+  unit_index: number;
+  member_id: string;
+}
+
+export interface ExpenseItem {
+  id: string;
+  expense_id: string;
+  position: number;
+  description: string;
+  quantity: number;
+  unit_price_minor?: number | null;
+  amount_minor: number;
+  created_at: string;
+  updated_at: string;
+  claims?: ExpenseItemClaim[];
+}
+
+export interface ItemizedMemberBreakdown {
+  member_id: string;
+  item_subtotal_minor: number;
+  extras_minor: number;
+  total_minor: number;
+  settle_minor: number;
+}
+
+export interface ItemizedSummary {
+  items_subtotal_minor: number;
+  unclaimed_minor: number;
+  unclaimed_with_extras_minor: number;
+  tax_minor: number;
+  tip_minor: number;
+  fee_minor: number;
+  discount_minor: number;
+  extras_net_minor: number;
+  total_minor: number;
+  settle_total_minor: number;
+  members: ItemizedMemberBreakdown[];
+  splits: ExpenseSplit[];
+}
+
+export interface ItemizedExpenseDetail {
+  expense: Expense;
+  items: ExpenseItem[];
+  members: GroupMember[];
+  summary: ItemizedSummary;
+  has_receipt: boolean;
+  receipt_id?: string | null;
+  viewer_member_id?: string | null;
+  can_assign_others: boolean;
+}
+
+export interface SharedExpenseResponse extends ItemizedExpenseDetail {
+  group_id: string;
+  group_name: string;
+  authenticated: boolean;
+  is_group_member: boolean;
+  claimable_member_ids?: string[];
+  viewer_payable_minor?: number | null;
+  viewer_net_settled?: boolean;
+  can_access_receipt?: boolean;
+}
+
+export interface ExpenseShareLinkResponse {
+  share_token: string;
+  share_path: string;
+  share_url?: string;
+}
+
+export interface CreateReceiptFirstResponse {
+  group: Group;
+  members?: GroupMember[];
+  created_group?: boolean;
+  detail: ItemizedExpenseDetail;
+  share_token?: string;
+  share_path?: string;
+  share_url?: string;
+}
+
+/* Itemized & Shared Expense Request Payloads (v2) */
+
+export interface ExpenseItemInput {
+  description: string;
+  quantity?: number;
+  unit_price_minor?: number | null;
+  amount_minor: number;
+  unit_claimants?: Record<number, string[]>;
+  member_ids?: string[];
+}
+
+export interface CreateItemizedExpenseInput {
+  title: string;
+  paid_currency?: string;
+  settle_currency?: string;
+  fx_rate_micros?: number | null;
+  fx_source?: FxSource;
+  paid_amount_minor?: number | null;
+  settle_amount_minor?: number | null;
+  paid_by_member_id: string;
+  expense_date?: string;
+  tax_minor?: number;
+  tip_minor?: number;
+  fee_minor?: number;
+  discount_minor?: number;
+  items: ExpenseItemInput[];
+  receipt_id?: string | null;
+}
+
+export interface UpdateItemizedExpenseInput {
+  title?: string;
+  expense_date?: string;
+  paid_by_member_id?: string;
+  tax_minor?: number;
+  tip_minor?: number;
+  fee_minor?: number;
+  discount_minor?: number;
+  items?: ExpenseItemInput[];
+  receipt_id?: string | null;
+}
+
+export interface UpdateExpenseItemInput {
+  description?: string;
+  quantity?: number;
+  unit_price_minor?: number | null;
+  clear_unit_price?: boolean;
+  amount_minor?: number;
+  position?: number;
+}
+
+export interface SetItemClaimsInput {
+  unit_index?: number | null;
+  member_id?: string;
+  on?: boolean;
+  member_ids?: string[];
+  all?: boolean;
+}
+
+export interface CreateReceiptFirstExpenseInput {
+  group_id?: string;
+  group_name?: string;
+  initial_members?: string[];
+  initial_member_names?: string[];
+  title: string;
+  expense_date?: string;
+  currency?: string;
+  paid_currency?: string;
+  settle_currency?: string;
+  paid_by_member_id?: string;
+  receipt_id?: string | null;
+  tax_minor?: number;
+  tip_minor?: number;
+  fee_minor?: number;
+  discount_minor?: number;
+  items: ExpenseItemInput[];
+  create_share_token?: boolean;
+}
+
+export interface JoinSharedExpenseInput {
+  member_id?: string;
+  display_name?: string;
 }

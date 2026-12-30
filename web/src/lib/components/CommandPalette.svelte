@@ -31,6 +31,7 @@
     onOpenGroupSettings?: () => void;
     onSettleUp?: () => void;
     onNewExpense: () => void;
+    onScanReceipt?: () => void;
     onNewGroup: () => void;
     onCopyInviteLink: () => void;
     onToggleBalances: () => void;
@@ -53,6 +54,7 @@
     onOpenGroupSettings,
     onSettleUp,
     onNewExpense,
+    onScanReceipt,
     onNewGroup,
     onCopyInviteLink,
     onToggleBalances,
@@ -138,6 +140,19 @@
         icon: 'plus',
         onSelect: onNewExpense,
       },
+      ...(onScanReceipt
+        ? [
+            {
+              id: 'action:scan-receipt',
+              section: 'Actions' as const,
+              label: 'Scan receipt / itemize',
+              keywords: 'scan receipt photo ai itemized bill split items',
+              shortcut: 'R',
+              icon: 'camera' as IconName,
+              onSelect: onScanReceipt,
+            },
+          ]
+        : []),
       {
         id: 'action:new-group',
         section: 'Actions',

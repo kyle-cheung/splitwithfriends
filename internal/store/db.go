@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,7 +33,7 @@ func Open(dbPath string) (*Store, error) {
 	}
 
 	if !isMemoryDB(dbPath) {
-		dir := filepath.Dir(dbPath)
+		dir := filepath.Dir(sqliteFilePath(dbPath))
 		if dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, fmt.Errorf("create database directory %q: %w", dir, err)
@@ -40,26 +41,23 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := buildSQLiteDSN(dbPath)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", dbPath, err)
 	}
 
 	// SQLite allows a single writer at a time; restricting MaxOpenConns(1)
-	// serializes writes safely and guarantees connection-scoped pragmas persist.
+	// serializes writes safely. Connection-scoped pragmas are configured via DSN
+	// _pragma parameters so they persist even when database/sql opens a fresh
+	// connection after a cancelled query.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
-		"PRAGMA synchronous=NORMAL;",
-	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
+	if !isMemoryDB(dbPath) {
+		if _, err := db.Exec("PRAGMA journal_mode=WAL;"); err != nil {
 			_ = db.Close()
-			return nil, fmt.Errorf("execute %q: %w", p, err)
+			return nil, fmt.Errorf("execute %q: %w", "PRAGMA journal_mode=WAL;", err)
 		}
 	}
 
@@ -91,7 +89,14 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) migrate() error {
-	if _, err := s.db.Exec(`
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version TEXT PRIMARY KEY,
 			applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -113,32 +118,51 @@ func (s *Store) migrate() error {
 	}
 	sort.Strings(files)
 
+	var pending []string
 	for _, name := range files {
 		var exists int
-		err := s.db.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, name).Scan(&exists)
+		err := conn.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, name).Scan(&exists)
 		if err != nil {
 			return fmt.Errorf("check migration %s: %w", name, err)
 		}
-		if exists > 0 {
-			continue
+		if exists == 0 {
+			pending = append(pending, name)
 		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
 
+	// Disable foreign key enforcement outside transactions so SQLite table rebuilds
+	// (e.g., ALTER TABLE ... RENAME TO ...) work cleanly, then re-enable and validate
+	// PRAGMA foreign_key_check immediately after.
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF;`); err != nil {
+		return fmt.Errorf("disable foreign_keys for migration: %w", err)
+	}
+	fkRestored := false
+	defer func() {
+		if !fkRestored {
+			_, _ = conn.ExecContext(ctx, `PRAGMA foreign_keys=ON;`)
+		}
+	}()
+
+	for _, name := range pending {
 		content, err := fs.ReadFile(migrationsFS, "migrations/"+name)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
 
-		tx, err := s.db.Begin()
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", name, err)
 		}
 
-		if _, err := tx.Exec(string(content)); err != nil {
+		if _, err := tx.ExecContext(ctx, string(content)); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("apply migration %s: %w", name, err)
 		}
 
-		if _, err := tx.Exec(`INSERT INTO schema_migrations (version) VALUES (?)`, name); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version) VALUES (?)`, name); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("record migration %s: %w", name, err)
 		}
@@ -148,11 +172,32 @@ func (s *Store) migrate() error {
 		}
 	}
 
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=ON;`); err != nil {
+		return fmt.Errorf("re-enable foreign_keys after migration: %w", err)
+	}
+	fkRestored = true
+
+	rows, err := conn.QueryContext(ctx, `PRAGMA foreign_key_check;`)
+	if err != nil {
+		return fmt.Errorf("run foreign_key_check after migration: %w", err)
+	}
+	defer rows.Close()
+
+	if rows.Next() {
+		var tbl, parent string
+		var rowid, fkid any
+		_ = rows.Scan(&tbl, &rowid, &parent, &fkid)
+		return fmt.Errorf("foreign_key_check failed after migration: table=%s rowid=%v parent=%s fkid=%v", tbl, rowid, parent, fkid)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate foreign_key_check: %w", err)
+	}
+
 	return nil
 }
 
 // NewID generates a cryptographically random URL-safe short ID with an optional prefix
-// (e.g. "grp_...", "exp_...", "mem_...", "usr_...", "stl_...").
+// (e.g. "grp_...", "exp_...", "mem_...", "usr_...", "stl_...", "itm_...", "alc_...", "rcp_...", "shl_...").
 func NewID(prefix string) string {
 	var buf [12]byte
 	if _, err := rand.Read(buf[:]); err != nil {
@@ -166,5 +211,67 @@ func NewID(prefix string) string {
 }
 
 func isMemoryDB(dbPath string) bool {
-	return dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:")
+	if dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:") {
+		return true
+	}
+	if _, q, ok := strings.Cut(dbPath, "?"); ok {
+		if vals, err := url.ParseQuery(q); err == nil && vals.Get("mode") == "memory" {
+			return true
+		}
+	}
+	return false
+}
+
+func sqliteFilePath(dbPath string) string {
+	pathOnly, _, _ := strings.Cut(dbPath, "?")
+	return strings.TrimPrefix(pathOnly, "file:")
+}
+
+// buildSQLiteDSN appends connection-scoped SQLite pragmas to the modernc.org/sqlite
+// DSN while preserving any existing query parameters on dbPath.
+func buildSQLiteDSN(dbPath string) string {
+	dsnBase := dbPath
+	if dsnBase == ":memory:" {
+		dsnBase = "file::memory:"
+	}
+
+	base, rawQuery, hasQuery := strings.Cut(dsnBase, "?")
+	existingPragmas := make(map[string]struct{})
+	if hasQuery {
+		if vals, err := url.ParseQuery(rawQuery); err == nil {
+			for _, p := range vals["_pragma"] {
+				name := strings.ToLower(strings.TrimSpace(p))
+				if idx := strings.IndexAny(name, "(="); idx >= 0 {
+					name = strings.TrimSpace(name[:idx])
+				}
+				if name != "" {
+					existingPragmas[name] = struct{}{}
+				}
+			}
+		}
+	}
+
+	required := []struct {
+		name  string
+		param string
+	}{
+		{name: "foreign_keys", param: "_pragma=foreign_keys(1)"},
+		{name: "busy_timeout", param: "_pragma=busy_timeout(5000)"},
+		{name: "synchronous", param: "_pragma=synchronous(1)"},
+	}
+
+	var extra []string
+	for _, req := range required {
+		if _, ok := existingPragmas[req.name]; !ok {
+			extra = append(extra, req.param)
+		}
+	}
+	if len(extra) == 0 {
+		return dsnBase
+	}
+
+	if !hasQuery || rawQuery == "" {
+		return base + "?" + strings.Join(extra, "&")
+	}
+	return base + "?" + rawQuery + "&" + strings.Join(extra, "&")
 }

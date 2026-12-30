@@ -9,12 +9,41 @@ const (
 	SplitTypeEqual      SplitType = "equal"
 	SplitTypeExact      SplitType = "exact"
 	SplitTypePercentage SplitType = "percentage"
+	SplitTypeItemized   SplitType = "itemized"
 )
 
 // IsValid reports whether s is a supported SplitType.
 func (s SplitType) IsValid() bool {
 	switch s {
+	case SplitTypeEqual, SplitTypeExact, SplitTypePercentage, SplitTypeItemized:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidGroupDefault reports whether s is allowed as a group's default_split_type.
+func (s SplitType) IsValidGroupDefault() bool {
+	switch s {
 	case SplitTypeEqual, SplitTypeExact, SplitTypePercentage:
+		return true
+	default:
+		return false
+	}
+}
+
+// MemberAccessScope isolates expense-only share-link claimers from full group access.
+type MemberAccessScope string
+
+const (
+	MemberAccessScopeGroup       MemberAccessScope = "group"
+	MemberAccessScopeExpenseOnly MemberAccessScope = "expense_only"
+)
+
+// IsValid reports whether s is a supported MemberAccessScope.
+func (s MemberAccessScope) IsValid() bool {
+	switch s {
+	case MemberAccessScopeGroup, MemberAccessScopeExpenseOnly:
 		return true
 	default:
 		return false
@@ -144,15 +173,16 @@ type Group struct {
 
 // GroupMember represents either a registered user or an unclaimed placeholder member in a group.
 type GroupMember struct {
-	ID            string     `json:"id"`
-	GroupID       string     `json:"group_id"`
-	UserID        *string    `json:"user_id,omitempty"`
-	DisplayName   string     `json:"display_name"`
-	Role          MemberRole `json:"role"`
-	PaymentMethod string     `json:"payment_method"`
-	PaymentHandle string     `json:"payment_handle"`
-	JoinedAt      time.Time  `json:"joined_at"`
-	ClaimedAt     *time.Time `json:"claimed_at,omitempty"`
+	ID            string            `json:"id"`
+	GroupID       string            `json:"group_id"`
+	UserID        *string           `json:"user_id,omitempty"`
+	DisplayName   string            `json:"display_name"`
+	Role          MemberRole        `json:"role"`
+	AccessScope   MemberAccessScope `json:"access_scope,omitempty"`
+	PaymentMethod string            `json:"payment_method"`
+	PaymentHandle string            `json:"payment_handle"`
+	JoinedAt      time.Time         `json:"joined_at"`
+	ClaimedAt     *time.Time        `json:"claimed_at,omitempty"`
 }
 
 // Expense represents a single group expense entry.
@@ -169,6 +199,15 @@ type Expense struct {
 	PaidByMemberID    string         `json:"paid_by_member_id"`
 	SplitType         SplitType      `json:"split_type"`
 	SplitScope        SplitScope     `json:"split_scope"`
+	SubtotalMinor     int64          `json:"subtotal_minor,omitempty"`
+	TaxMinor          int64          `json:"tax_minor,omitempty"`
+	TipMinor          int64          `json:"tip_minor,omitempty"`
+	FeeMinor          int64          `json:"fee_minor,omitempty"`
+	DiscountMinor     int64          `json:"discount_minor,omitempty"`
+	ItemCount         int            `json:"item_count,omitempty"`
+	UnclaimedMinor    int64          `json:"unclaimed_minor,omitempty"`
+	HasShareToken     bool           `json:"has_share_token,omitempty"`
+	ReceiptID         *string        `json:"receipt_id,omitempty"`
 	ExpenseDate       string         `json:"expense_date"`
 	CreatedBy         string         `json:"created_by"`
 	CreatedAt         time.Time      `json:"created_at"`
@@ -210,4 +249,45 @@ type SettlementSplit struct {
 	ExpenseID    string `json:"expense_id"`
 	MemberID     string `json:"member_id"`
 	AmountMinor  int64  `json:"amount_minor"`
+}
+
+// ExpenseItem represents a single line item on an itemized expense.
+type ExpenseItem struct {
+	ID             string             `json:"id"`
+	ExpenseID      string             `json:"expense_id"`
+	Position       int                `json:"position"`
+	Description    string             `json:"description"`
+	Quantity       int                `json:"quantity"`
+	UnitPriceMinor *int64             `json:"unit_price_minor,omitempty"`
+	AmountMinor    int64              `json:"amount_minor"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
+	Claims         []ExpenseItemClaim `json:"claims,omitempty"`
+}
+
+// ExpenseItemClaim assigns one discrete unit (1..Quantity) of an ExpenseItem to a member.
+type ExpenseItemClaim struct {
+	ItemID    string `json:"item_id"`
+	UnitIndex int    `json:"unit_index"`
+	MemberID  string `json:"member_id"`
+}
+
+// ExpenseReceipt stores a receipt image blob and optional AI extraction JSON.
+type ExpenseReceipt struct {
+	ID             string    `json:"id"`
+	ExpenseID      *string   `json:"expense_id,omitempty"`
+	GroupID        *string   `json:"group_id,omitempty"`
+	UploadedBy     string    `json:"uploaded_by"`
+	ContentType    string    `json:"content_type"`
+	SizeBytes      int64     `json:"size_bytes"`
+	ImageData      []byte    `json:"-"`
+	ExtractionJSON *string   `json:"extraction_json,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// ExpenseShareGrant records expense-scoped access granted to a member via an expense share token.
+type ExpenseShareGrant struct {
+	ExpenseID string    `json:"expense_id"`
+	MemberID  string    `json:"member_id"`
+	GrantedAt time.Time `json:"granted_at"`
 }

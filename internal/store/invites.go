@@ -98,33 +98,102 @@ func (s *Store) JoinGroupClaimSeat(ctx context.Context, token, userID, memberID 
 		return nil, nil, err
 	}
 
-	if err := ensureNotAlreadyMemberTx(ctx, tx, group.ID, userID); err != nil {
+	existingID, existingScope, err := lookupExistingMembershipTx(ctx, tx, group.ID, userID)
+	if err != nil {
 		return nil, nil, err
+	}
+	if existingID != "" && existingScope == domain.MemberAccessScopeGroup {
+		return nil, nil, ErrAlreadyMember
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
-	res, err := tx.ExecContext(
-		ctx,
-		`UPDATE group_members
-		 SET user_id = ?, claimed_at = ?
-		 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
-		userID,
-		formatGroupTime(now),
-		memberID,
-		group.ID,
-	)
-	if err != nil {
-		return nil, nil, fmt.Errorf("claim placeholder seat: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return nil, nil, fmt.Errorf("check claimed seat rows: %w", err)
-	}
-	if affected == 0 {
-		return nil, nil, ErrSeatAlreadyClaimed
+	nowStr := formatGroupTime(now)
+
+	targetMemberID := memberID
+	if existingID != "" && existingScope == domain.MemberAccessScopeExpenseOnly {
+		if existingID == memberID {
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE group_members
+				 SET access_scope = 'group', claimed_at = COALESCE(claimed_at, ?)
+				 WHERE id = ? AND group_id = ?`,
+				nowStr,
+				existingID,
+				group.ID,
+			); err != nil {
+				return nil, nil, fmt.Errorf("upgrade expense_only member scope: %w", err)
+			}
+			targetMemberID = existingID
+		} else {
+			// Verify target placeholder seat exists and is unclaimed.
+			var placeholderCount int
+			if err := tx.QueryRowContext(
+				ctx,
+				`SELECT COUNT(1) FROM group_members WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+				memberID,
+				group.ID,
+			).Scan(&placeholderCount); err != nil {
+				return nil, nil, fmt.Errorf("check placeholder seat: %w", err)
+			}
+			if placeholderCount == 0 {
+				return nil, nil, ErrSeatAlreadyClaimed
+			}
+
+			// Safely merge expense_only seat into target placeholder if no conflicting splits/claims exist;
+			// otherwise return an explicit conflict error instead of silently leaving the placeholder unclaimed.
+			merged, err := tryMergeExpenseOnlySeatTx(ctx, tx, existingID, memberID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !merged {
+				return nil, nil, ErrSeatMergeConflict
+			}
+			res, err := tx.ExecContext(
+				ctx,
+				`UPDATE group_members
+				 SET user_id = ?, claimed_at = ?, access_scope = 'group'
+				 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+				userID,
+				nowStr,
+				memberID,
+				group.ID,
+			)
+			if err != nil {
+				return nil, nil, fmt.Errorf("claim placeholder seat after merge: %w", err)
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return nil, nil, fmt.Errorf("check claimed seat rows: %w", err)
+			}
+			if affected == 0 {
+				return nil, nil, ErrSeatAlreadyClaimed
+			}
+			targetMemberID = memberID
+		}
+	} else {
+		res, err := tx.ExecContext(
+			ctx,
+			`UPDATE group_members
+			 SET user_id = ?, claimed_at = ?, access_scope = 'group'
+			 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+			userID,
+			nowStr,
+			memberID,
+			group.ID,
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("claim placeholder seat: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, nil, fmt.Errorf("check claimed seat rows: %w", err)
+		}
+		if affected == 0 {
+			return nil, nil, ErrSeatAlreadyClaimed
+		}
 	}
 
-	member, err := getMemberByIDTx(ctx, tx, group.ID, memberID)
+	member, err := getMemberByIDTx(ctx, tx, group.ID, targetMemberID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reload claimed member: %w", err)
 	}
@@ -168,27 +237,47 @@ func (s *Store) JoinGroupAsNewMember(
 		return nil, nil, 0, err
 	}
 
-	if err := ensureNotAlreadyMemberTx(ctx, tx, group.ID, userID); err != nil {
+	existingID, existingScope, err := lookupExistingMembershipTx(ctx, tx, group.ID, userID)
+	if err != nil {
 		return nil, nil, 0, err
+	}
+	if existingID != "" && existingScope == domain.MemberAccessScopeGroup {
+		return nil, nil, 0, ErrAlreadyMember
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
 	nowStr := formatGroupTime(now)
-	memberID := NewID("mem")
+	memberID := existingID
 
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO group_members (id, group_id, user_id, display_name, role, joined_at, claimed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		memberID,
-		group.ID,
-		userID,
-		displayName,
-		string(domain.MemberRoleMember),
-		nowStr,
-		nowStr,
-	); err != nil {
-		return nil, nil, 0, fmt.Errorf("insert joined member: %w", err)
+	if existingID != "" && existingScope == domain.MemberAccessScopeExpenseOnly {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE group_members
+			 SET access_scope = 'group', display_name = ?, claimed_at = COALESCE(claimed_at, ?)
+			 WHERE id = ? AND group_id = ?`,
+			displayName,
+			nowStr,
+			existingID,
+			group.ID,
+		); err != nil {
+			return nil, nil, 0, fmt.Errorf("upgrade expense_only member to full group access: %w", err)
+		}
+	} else {
+		memberID = NewID("mem")
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
+			 VALUES (?, ?, ?, ?, ?, 'group', ?, ?)`,
+			memberID,
+			group.ID,
+			userID,
+			displayName,
+			string(domain.MemberRoleMember),
+			nowStr,
+			nowStr,
+		); err != nil {
+			return nil, nil, 0, fmt.Errorf("insert joined member: %w", err)
+		}
 	}
 
 	backfilledCount := 0
@@ -230,26 +319,112 @@ func getGroupByTokenTx(ctx context.Context, tx *sql.Tx, token string) (*domain.G
 	return g, nil
 }
 
-func ensureNotAlreadyMemberTx(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
-	var existing int
-	if err := tx.QueryRowContext(
+func lookupExistingMembershipTx(ctx context.Context, tx *sql.Tx, groupID, userID string) (string, domain.MemberAccessScope, error) {
+	var memberID, scopeRaw string
+	err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(1) FROM group_members WHERE group_id = ? AND user_id = ?`,
+		`SELECT id, access_scope FROM group_members WHERE group_id = ? AND user_id = ?`,
 		groupID,
 		userID,
-	).Scan(&existing); err != nil {
-		return fmt.Errorf("check existing membership: %w", err)
+	).Scan(&memberID, &scopeRaw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", nil
+		}
+		return "", "", fmt.Errorf("check existing membership: %w", err)
 	}
-	if existing > 0 {
-		return ErrAlreadyMember
+	return memberID, domain.MemberAccessScope(scopeRaw), nil
+}
+
+func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, toMemberID string) (bool, error) {
+	// Refuse merge if fromMemberID has overlapping expense_splits or expense_item_claims
+	// on the same expense with toMemberID, any settlement_splits, or settlements between the two seats.
+	var conflictCount int
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT (
+			SELECT COUNT(1) FROM expense_splits a
+			INNER JOIN expense_splits b ON b.expense_id = a.expense_id AND b.member_id = ?
+			WHERE a.member_id = ?
+		) + (
+			SELECT COUNT(1) FROM expense_item_claims a
+			INNER JOIN expense_items ia ON ia.id = a.item_id
+			INNER JOIN expense_item_claims b ON b.member_id = ?
+			INNER JOIN expense_items ib ON ib.id = b.item_id AND ib.expense_id = ia.expense_id
+			WHERE a.member_id = ?
+		) + (
+			SELECT COUNT(1) FROM settlement_splits WHERE member_id = ?
+		) + (
+			SELECT COUNT(1) FROM settlements
+			WHERE (from_member_id = ? AND to_member_id = ?)
+			   OR (from_member_id = ? AND to_member_id = ?)
+		)`,
+		toMemberID,
+		fromMemberID,
+		toMemberID,
+		fromMemberID,
+		fromMemberID,
+		fromMemberID,
+		toMemberID,
+		toMemberID,
+		fromMemberID,
+	).Scan(&conflictCount); err != nil {
+		return false, fmt.Errorf("check seat merge conflicts: %w", err)
 	}
-	return nil
+	if conflictCount > 0 {
+		return false, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE expenses SET paid_by_member_id = ? WHERE paid_by_member_id = ?`, toMemberID, fromMemberID); err != nil {
+		return false, fmt.Errorf("reassign expenses during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE expense_splits SET member_id = ? WHERE member_id = ?`, toMemberID, fromMemberID); err != nil {
+		return false, fmt.Errorf("reassign expense_splits during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE settlements SET from_member_id = ? WHERE from_member_id = ?`, toMemberID, fromMemberID); err != nil {
+		return false, fmt.Errorf("reassign settlement from_member_id during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE settlements SET to_member_id = ? WHERE to_member_id = ?`, toMemberID, fromMemberID); err != nil {
+		return false, fmt.Errorf("reassign settlement to_member_id during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT OR IGNORE INTO expense_item_claims (item_id, unit_index, member_id)
+		 SELECT item_id, unit_index, ? FROM expense_item_claims WHERE member_id = ?`,
+		toMemberID,
+		fromMemberID,
+	); err != nil {
+		return false, fmt.Errorf("reassign item claims during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_item_claims WHERE member_id = ?`, fromMemberID); err != nil {
+		return false, fmt.Errorf("cleanup old item claims during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT OR IGNORE INTO expense_share_grants (expense_id, member_id, granted_at)
+		 SELECT expense_id, ?, granted_at FROM expense_share_grants WHERE member_id = ?`,
+		toMemberID,
+		fromMemberID,
+	); err != nil {
+		return false, fmt.Errorf("reassign share grants during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_share_grants WHERE member_id = ?`, fromMemberID); err != nil {
+		return false, fmt.Errorf("cleanup old share grants during seat merge: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM group_members WHERE id = ?`, fromMemberID); err != nil {
+		return false, fmt.Errorf("delete merged expense_only seat: %w", err)
+	}
+	return true, nil
 }
 
 func getMemberByIDTx(ctx context.Context, tx *sql.Tx, groupID, memberID string) (*domain.GroupMember, error) {
-	row := tx.QueryRowContext(
+	return getMemberByIDWithExec(ctx, tx, groupID, memberID)
+}
+
+func getMemberByIDWithExec(ctx context.Context, exec queryExecutor, groupID, memberID string) (*domain.GroupMember, error) {
+	row := exec.QueryRowContext(
 		ctx,
-		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role,
+		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
 		        gm.joined_at, gm.claimed_at
 		 FROM group_members gm
