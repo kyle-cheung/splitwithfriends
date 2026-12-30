@@ -198,7 +198,7 @@
     const { afterMs = 360, onTap, fauxFocus = false, clickEl = false } = options;
 
     // Ensure element is visible inside scrollable sheet/list without scrolling page
-    const scrollParent = el.closest<HTMLElement>('.bp-scroll, .phone-list, .qa-sheet-body');
+    const scrollParent = el.closest<HTMLElement>('.bp-scroll, .phone-list, [data-sheet-body]');
     if (scrollParent) {
       const pr = scrollParent.getBoundingClientRect();
       const er = el.getBoundingClientRect();
@@ -672,7 +672,6 @@
         balances={store.balances}
         forceMobile={true}
         containedSheet={true}
-        hideTrigger={true}
         hideBackfill={true}
         defaultDate={store.defaultExpenseDate}
         initialCurrency={store.quickAddInitialCurrency}
@@ -731,7 +730,7 @@
             balancesSheetOpen = true;
           }}
         >
-          <Icon name="arrow-left-right" size={17} strokeWidth={1.85} />
+          <Icon name="scale" size={17} strokeWidth={1.85} />
         </button>
       </div>
     </div>
@@ -937,6 +936,8 @@
   }
 
   .phone-screen {
+    /* Clears the phone's drawn home indicator */
+    --sheet-bottom-inset: 22px;
     position: relative;
     width: 100%;
     height: 100%;
@@ -1204,7 +1205,7 @@
 
   .phone-frame.is-stacked.is-playing .phone-list,
   .phone-frame.is-stacked.is-playing :global(.bp-scroll),
-  .phone-frame.is-stacked.is-playing :global(.qa-sheet-body) {
+  .phone-frame.is-stacked.is-playing :global([data-sheet-body]) {
     overflow: hidden;
   }
 
@@ -1213,25 +1214,6 @@
   }
 
   /* Tight mobile refinements for real components inside the 320px phone screen */
-  .phone-screen :global(.qa-mobile-trigger-wrap.qa-force-mobile) {
-    padding: 9px 14px;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained) {
-    z-index: 80;
-    border-radius: 0;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained .qa-sheet) {
-    max-height: 86%;
-    border-top-left-radius: 16px;
-    border-top-right-radius: 16px;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained .qa-sheet-footer) {
-    padding-bottom: 22px;
-  }
-
   .phone-screen :global(.et-wrap.et-force-mobile) {
     overflow: visible;
   }
@@ -1365,7 +1347,9 @@
     transform: scale(0.975);
   }
 
-  .phone-screen :global(.demo-faux-focus) {
+  /* The composer's amount field draws its focus on the box around it */
+  .phone-screen :global(.demo-faux-focus:not([data-demo='qa-amount'])),
+  .phone-screen :global(.cc-amount:has(.demo-faux-focus)) {
     border-color: var(--focus-ring) !important;
     box-shadow: 0 0 0 3px var(--focus-ring-soft) !important;
   }

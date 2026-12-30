@@ -117,7 +117,8 @@
     }
   }
 
-  async function returnToForm(): Promise<void> {
+  /** Leave the Exact / % view, keeping its values. */
+  export async function returnToForm(): Promise<void> {
     if (view === 'form') return;
     view = 'form';
     await tick();
@@ -133,7 +134,7 @@
     onDone={() => void returnToForm()}
   />
 {:else}
-  <div class="cc">
+  <div class={['cc', { tight: fx !== null }]}>
     <div class="cc-form">
       <input
         bind:this={titleEl}
@@ -256,7 +257,13 @@
     flex-direction: column;
     gap: 8px;
     flex: none;
-    padding: 0 16px 10px;
+    padding: 0 16px;
+    background: var(--bg-canvas);
+  }
+
+  /* The extra row still has to fit above the keyboard */
+  .tight .cc-form {
+    gap: 6px;
   }
 
   .cc-title,
@@ -269,7 +276,7 @@
   }
 
   .cc-title {
-    height: 48px;
+    height: 46px;
     padding: 0 13px;
     outline: none;
     font-size: 16px;
@@ -291,7 +298,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 58px;
+    height: 54px;
     padding: 0 13px 0 6px;
   }
 
@@ -334,6 +341,7 @@
     border: none;
     outline: none;
     background: transparent;
+    --touch-input-size: 25px;
     font-size: 25px;
     font-weight: 600;
     line-height: 34px;
@@ -406,6 +414,15 @@
     flex: none;
   }
 
+  .cc-chip:focus-visible {
+    outline: none;
+  }
+
+  .cc-chip:focus-visible .cc-pill {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
   .cc-chip.invalid .cc-pill {
     border-color: var(--neg-border);
     background: var(--neg-bg);
@@ -420,7 +437,7 @@
 
   .cc-submit {
     width: 100%;
-    height: 50px;
+    height: 48px;
     border-radius: 13px;
     font-size: 16px;
     font-weight: 600;
@@ -429,9 +446,9 @@
   .cc-choices {
     flex: 0 1 auto;
     min-height: 96px;
-    padding: 8px 16px 12px;
+    margin-top: 10px;
+    padding: 8px 16px 0;
     border-top: 1px solid var(--border-hairline);
-    background: var(--bg-sidebar);
     overflow-y: auto;
     overscroll-behavior: contain;
   }

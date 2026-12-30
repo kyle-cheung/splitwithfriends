@@ -63,6 +63,7 @@ Incoming HTTP Request
 `NewSPAHandler` ([`internal/api/spa.go`](../internal/api/spa.go)):
 - Returns JSON `404` for any unmatched `/api` or `/api/*` path (never serves `index.html` for missing API routes).
 - Serves `/assets/*` with `Cache-Control: public, max-age=31536000, immutable`.
+- Serves `manifest.webmanifest` as `application/manifest+json` (set explicitly: the runtime image has no MIME table, and `nosniff` is on). The CSP's `default-src 'self'` covers the manifest and `img-src 'self'` the icons.
 - Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, etc.).
 
 Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout: 30s`, `WriteTimeout: 60s` (sized for multimodal AI receipt scans), `IdleTimeout: 120s`, graceful shutdown `10s` on `SIGINT`/`SIGTERM`.

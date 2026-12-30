@@ -1,6 +1,9 @@
 <script lang="ts">
   import { tick, untrack, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
+  import Sheet, { type SheetControls } from './Sheet.svelte';
+  import { focusInitial } from '../overlays/focus';
+  import { useOverlay } from '../overlays/stack.svelte';
 
   interface Props {
     open: boolean;
@@ -15,9 +18,17 @@
     portalTarget?: HTMLElement | null;
     variant?: 'dialog' | 'sheet';
     autoFocus?: boolean;
-    children: Snippet;
+    /** `sheet` shows this as the shared mobile sheet below 768px. Desktop looks the same either way. */
+    mobile?: 'dialog' | 'sheet';
+    /** Whether browser Back closes it on a phone. On by default for sheets. */
+    closeOnBack?: boolean;
+    /** Unsaved work: every close route asks "Discard changes?" first. */
+    dirty?: boolean;
+    /** Saving: every close route does nothing. */
+    busy?: boolean;
+    children: Snippet<[SheetControls]>;
     headerExtra?: Snippet;
-    footer?: Snippet;
+    footer?: Snippet<[SheetControls]>;
   }
 
   let {
@@ -33,6 +44,10 @@
     portalTarget = null,
     variant = 'dialog',
     autoFocus = true,
+    mobile = 'dialog',
+    closeOnBack = mobile === 'sheet',
+    dirty = false,
+    busy = false,
     children,
     headerExtra,
     footer,
@@ -43,6 +58,19 @@
   let pointerDownOnBackdrop = false;
 
   const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
+
+  let asSheet = $derived(mobile === 'sheet' && !portalTarget);
+
+  const overlay = useOverlay(() => ({
+    open: open && !asSheet,
+    onClose,
+    dirty,
+    busy,
+    back: closeOnBack && !portalTarget,
+    escape: closeOnEscape,
+  }));
+
+  const controls: SheetControls = { close: overlay.requestClose };
 
   function portal(node: HTMLElement): () => void {
     const target = portalTarget ?? document.body;
@@ -55,7 +83,7 @@
   }
 
   $effect(() => {
-    if (!open) {
+    if (!open || asSheet) {
       pointerDownOnBackdrop = false;
       return;
     }
@@ -74,45 +102,11 @@
     if (shouldAutoFocus) {
       tick().then(() => {
         if (!dialogEl) return;
-        const bodyEl = dialogEl.querySelector<HTMLElement>('.modal-body');
-        const autoFocusTarget =
-          dialogEl.querySelector<HTMLElement>(
-            '[data-autofocus]:not([disabled]):not([tabindex="-1"])',
-          ) ??
-          bodyEl?.querySelector<HTMLElement>(
-            'input:not([disabled]):not([readonly]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([tabindex="-1"]), textarea:not([disabled]):not([readonly]):not([tabindex="-1"])',
-          ) ??
-          dialogEl.querySelector<HTMLElement>(
-            'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
-          );
-        if (autoFocusTarget) {
-          autoFocusTarget.focus({ preventScroll: true });
-        } else {
-          dialogEl.focus({ preventScroll: true });
-        }
+        focusInitial(dialogEl, '.modal-body');
       });
     }
 
-    const handleKeydown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && closeOnEscape) {
-        if (
-          e.defaultPrevented ||
-          document.querySelector(
-            '.ps-menu, .sp-popover, .ep-popover, .im-backfill-tooltip, .sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"]',
-          )
-        ) {
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeydown);
-
     return () => {
-      window.removeEventListener('keydown', handleKeydown);
       if (shouldLockBody) {
         document.body.style.overflow = prevOverflow;
       }
@@ -130,12 +124,31 @@
     const startedOnBackdrop = pointerDownOnBackdrop;
     pointerDownOnBackdrop = false;
     if (closeOnBackdrop && startedOnBackdrop && e.target === e.currentTarget) {
-      onClose();
+      overlay.requestClose();
     }
   }
 </script>
 
-{#if open}
+{#if asSheet}
+  <Sheet
+    {open}
+    {onClose}
+    {title}
+    {subtitle}
+    label={ariaLabel}
+    dialog={size}
+    {dirty}
+    {busy}
+    {autoFocus}
+    {closeOnBackdrop}
+    {closeOnEscape}
+    {closeOnBack}
+    {hideCloseButton}
+    {headerExtra}
+    {children}
+    {footer}
+  />
+{:else if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -172,7 +185,8 @@
                 type="button"
                 class="btn-icon"
                 aria-label="Close modal"
-                onclick={onClose}
+                disabled={busy}
+                onclick={overlay.requestClose}
               >
                 <Icon name="x" size={15} />
               </button>
@@ -182,12 +196,12 @@
       {/if}
 
       <div class="modal-body">
-        {@render children()}
+        {@render children(controls)}
       </div>
 
       {#if footer}
         <div class="modal-footer">
-          {@render footer()}
+          {@render footer(controls)}
         </div>
       {/if}
     </div>

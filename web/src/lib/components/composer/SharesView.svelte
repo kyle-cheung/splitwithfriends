@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { amountPlaceholder, formatMinor, getCurrencyInfo } from '../../currency';
+  import { focusInView } from '../../focusInView';
   import type { SplitEditor } from '../../splitEditor.svelte';
   import type { DefaultSplitType } from '../../types';
   import EveryoneRow from './EveryoneRow.svelte';
   import MemberCheckRow from './MemberCheckRow.svelte';
   import SplitModeTabs from './SplitModeTabs.svelte';
-  import { splitProblem } from './splitSummary';
 
   interface Props {
     editor: SplitEditor;
@@ -28,20 +28,10 @@
   );
   let isExact = $derived(editor.activeType === 'exact');
   let currencyInfo = $derived(getCurrencyInfo(editor.currency));
-  let problem = $derived(splitProblem(editor));
-  let left = $derived(isExact ? editor.exactParsed.remaining : editor.pctParsed.remainingBps);
-  let canAssignRest = $derived(
-    left !== 0 && editor.selectedIds.length > 0 && (!isExact || editor.totalMinor > 0),
-  );
 
   onMount(() => {
     void tick().then(() => activeTabEl?.focus({ preventScroll: true }));
   });
-
-  function assignRest(): void {
-    if (isExact) editor.splitRemainderExact();
-    else editor.splitRemainderPct();
-  }
 
   function handleShareInput(memberId: string, value: string): void {
     if (isExact) editor.setExactInput(memberId, value);
@@ -59,8 +49,7 @@
       onDone();
       return;
     }
-    next.focus({ preventScroll: true });
-    next.scrollIntoView({ block: 'nearest' });
+    focusInView(next);
   }
 </script>
 
@@ -113,41 +102,19 @@
       </MemberCheckRow>
     {/each}
   </div>
-
-  <div class="sv-footer">
-    <div class="sv-status">
-      <span class="sv-left {problem ? 'bad mono-num' : ''}" role="status">
-        {problem ?? 'All assigned'}
-      </span>
-      {#if canAssignRest}
-        <button type="button" class="sv-rest" onclick={assignRest}>
-          {left > 0 ? 'Split the rest' : 'Split evenly'}
-        </button>
-      {/if}
-    </div>
-    <button type="button" class="btn btn-primary sv-done" onclick={onDone}>Done</button>
-  </div>
 </div>
 
 <style>
   .sv {
-    display: flex;
-    flex-direction: column;
-    flex: 0 1 auto;
-    min-height: 0;
+    flex: none;
   }
 
   .sv-tabs {
-    flex: none;
     padding: 0 16px 4px;
   }
 
   .sv-list {
-    flex: 0 1 auto;
-    min-height: 88px;
     padding: 0 16px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
   }
 
   .sv-none {
@@ -201,53 +168,5 @@
     background: transparent;
     font-size: 16px;
     text-align: right;
-  }
-
-  .sv-footer {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex: none;
-    padding: 8px 16px 10px;
-    border-top: 1px solid var(--border-hairline);
-  }
-
-  .sv-status {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .sv-left {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 14px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-  }
-
-  .sv-left.bad {
-    color: var(--neg-ink);
-  }
-
-  .sv-rest {
-    flex: none;
-    height: 44px;
-    font-size: 14px;
-    font-weight: 500;
-    color: var(--focus-ring);
-  }
-
-  .sv-done {
-    flex: none;
-    min-width: 92px;
-    height: 46px;
-    border-radius: 12px;
-    font-size: 16px;
-    font-weight: 600;
   }
 </style>

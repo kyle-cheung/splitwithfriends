@@ -44,7 +44,7 @@
     e.preventDefault();
     const next = (index + step + options.length) % options.length;
     onSelect(options[next].value);
-    groupEl?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+    groupEl?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus({ preventScroll: true });
   }
 </script>
 

@@ -1,0 +1,50 @@
+/*
+ * iOS zooms the page when a focused text field is under 16px. Component styles
+ * set 11.5-15px and would beat any ordinary global rule, so this one is
+ * !important. It keys off the primary pointer, not width: a phone in landscape
+ * gets the desktop layout, and a mouse-driven desktop is untouched.
+ *
+ * A field that wants to be larger than 16px sets --touch-input-size.
+ * Boxes too narrow for 16px text are widened below. A new compact field needs
+ * an entry here if its value no longer fits.
+ */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], [type='hidden'], [type='button'], [type='submit'], [type='reset'], [type='image']),
+  textarea {
+    font-size: var(--touch-input-size, 16px) !important;
+  }
+
+  /* Split shares (exact, percent) */
+  .sp-num-box {
+    width: 116px !important;
+  }
+
+  .sp-num-box.sp-pct-box {
+    width: 80px !important;
+  }
+
+  /* Desktop-layout quick add bar (phones in landscape, tablets) */
+  .qa-title-wrap {
+    min-width: 170px !important;
+  }
+
+  .qa-amount-wrap .qa-amount-input {
+    width: 88px !important;
+  }
+
+  .qa-fx-input-box {
+    width: 118px !important;
+    height: 28px !important;
+  }
+
+  .ei-add-grid {
+    grid-template-columns: minmax(0, 1fr) 50px 102px !important;
+  }
+}
+
+/* Receipt line items: room for the line total. Phones stack the row instead (ScanReceiptModal). */
+@media (pointer: coarse) and (min-width: 768px) {
+  .srm-item-row {
+    grid-template-columns: minmax(0, 1fr) 46px 102px 28px !important;
+  }
+}

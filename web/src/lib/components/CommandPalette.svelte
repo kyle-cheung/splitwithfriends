@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { formatMinor, minorToInputString } from '../currency';
   import { resolveGroupEmoji } from '../groupEmoji';
   import type { Expense, Group, GroupMember } from '../types';
@@ -64,6 +65,8 @@
     onOpenProfile,
     onOpenShortcuts,
   }: Props = $props();
+
+  useOverlay(() => ({ open, onClose }));
 
   let query = $state('');
   let highlightedIndex = $state(0);
@@ -214,7 +217,7 @@
         keywords: 'balances sidebar panel right hide show',
         shortcut: 'B',
         meta: balancesOpen ? 'Visible' : 'Hidden',
-        icon: 'panel-right',
+        icon: 'scale',
         onSelect: onToggleBalances,
       },
       {
@@ -223,7 +226,7 @@
         label: 'Toggle Simplify Debts',
         keywords: 'simplify debts pairwise transfers minimize',
         meta: simplifyDebts ? 'ON' : 'OFF',
-        icon: 'scale',
+        icon: 'arrow-left-right',
         onSelect: onToggleSimplifyDebts,
       },
       {

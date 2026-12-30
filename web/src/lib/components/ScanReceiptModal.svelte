@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
@@ -12,8 +13,10 @@
     amountPlaceholder,
   } from '../currency';
   import { compressReceiptImage } from '../imageCompress';
+  import { hasSentScanPhoto, rememberScanPhotoSent } from '../scanNote';
   import { resolveGroupEmoji } from '../groupEmoji';
   import { MAX_ITEM_QUANTITY, MAX_ITEMS_PER_EXPENSE } from '../itemized';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { extractErrorMessage } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
@@ -25,6 +28,7 @@
     GroupMember,
     ReceiptDiscrepancy,
   } from '../types';
+  import { focusInView } from '../focusInView';
 
   export interface ScanReceiptOpenOptions {
     initialTab?: 'scan' | 'manual';
@@ -32,6 +36,8 @@
     currency?: string;
     paidByMemberId?: string;
     fromQuickAdd?: boolean;
+    /** Set by camera buttons only: launch the camera once the AI note has been seen. */
+    camera?: boolean;
   }
 
   interface Props {
@@ -88,6 +94,8 @@
     onCreated,
   }: Props = $props();
 
+  const phoneLayout = new MediaQuery('max-width: 767px');
+
   let tab = $state<'scan' | 'manual'>('scan');
   let scanComplete = $state(false);
   let scanning = $state(false);
@@ -100,6 +108,10 @@
   let previewUrl = $state<string | null>(null);
   let previewExpanded = $state(false);
   let lightboxOpen = $state(false);
+  useOverlay(() => ({
+    open: lightboxOpen && Boolean(previewUrl),
+    onClose: () => (lightboxOpen = false),
+  }));
   let discrepancies = $state<ReceiptDiscrepancy[]>([]);
   let extractedTotalMinor = $state<number | null>(null);
   let extractedSubtotalMinor = $state<number | null>(null);
@@ -228,6 +240,14 @@
       window.matchMedia('(pointer: coarse)').matches &&
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
     );
+  }
+
+  // Browsers only open the camera from inside a user gesture, so call this
+  // synchronously from the tap. The input it clicks lives outside <Modal>.
+  export function launchCamera(): void {
+    if (phoneLayout.current && isMobileCameraDevice() && hasSentScanPhoto()) {
+      cameraInputEl?.click();
+    }
   }
 
   async function handleTakePhotoClick(): Promise<void> {
@@ -755,6 +775,8 @@
         return;
       }
 
+      // Every upload starts on the scan step, where the AI note is shown.
+      rememberScanPhotoSent();
       const scanRes = await api.receipts.scan(compressed, {
         group_id: selectedGroup?.id,
         currency,
@@ -962,7 +984,7 @@
       friendDraftInput.slice(0, start) + pasted + friendDraftInput.slice(end);
     pendingFriends = mergeUniqueFriendNames(pendingFriends, combined.split(/[,\r\n]+/));
     friendDraftInput = '';
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   function handleFriendKeydown(e: KeyboardEvent): void {
@@ -995,7 +1017,7 @@
   function removePendingFriend(index: number): void {
     if (submitting) return;
     pendingFriends = pendingFriends.filter((_, i) => i !== index);
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   async function handleSubmit(): Promise<void> {
@@ -1065,6 +1087,17 @@
   }
 </script>
 
+<input
+  bind:this={cameraInputEl}
+  type="file"
+  accept="image/*"
+  capture="environment"
+  class="sr-only"
+  tabindex="-1"
+  aria-hidden="true"
+  onchange={handleFileSelected}
+/>
+
 <Modal
   {open}
   onClose={handleRequestClose}
@@ -1075,39 +1108,41 @@
   title="Add items"
 >
   <div class="srm-root" data-modal-busy={submitting ? 'true' : undefined}>
-    <!-- Top Mode Switcher -->
-    <div class="srm-tabs" role="tablist" aria-label="Entry mode">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={tab === 'scan'}
-        class="srm-tab {tab === 'scan' ? 'active' : ''}"
-        disabled={scanning}
-        onclick={() => {
-          tab = 'scan';
-        }}
-      >
-        <Icon name="camera" size={13} />
-        <span>Scan photo</span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={tab === 'manual'}
-        class="srm-tab {tab === 'manual' ? 'active' : ''}"
-        disabled={scanning}
-        onclick={() => {
-          stopCamera();
-          cameraError = null;
-          tab = 'manual';
-        }}
-      >
-        <Icon name="receipt" size={13} />
-        <span>Enter manually</span>
-      </button>
-    </div>
+    <!-- Top Mode Switcher (phones use the large buttons on the scan step instead) -->
+    {#if !(phoneLayout.current && tab === 'scan' && !scanComplete)}
+      <div class="srm-tabs" role="tablist" aria-label="Entry mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'scan'}
+          class="srm-tab {tab === 'scan' ? 'active' : ''}"
+          disabled={scanning}
+          onclick={() => {
+            tab = 'scan';
+          }}
+        >
+          <Icon name="camera" size={13} />
+          <span>Scan photo</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'manual'}
+          class="srm-tab {tab === 'manual' ? 'active' : ''}"
+          disabled={scanning}
+          onclick={() => {
+            stopCamera();
+            cameraError = null;
+            tab = 'manual';
+          }}
+        >
+          <Icon name="receipt" size={13} />
+          <span>Enter manually</span>
+        </button>
+      </div>
+    {/if}
 
-    <!-- Hidden File Inputs -->
+    <!-- Hidden File Input -->
     <input
       bind:this={fileInputEl}
       type="file"
@@ -1115,19 +1150,11 @@
       class="sr-only"
       onchange={handleFileSelected}
     />
-    <input
-      bind:this={cameraInputEl}
-      type="file"
-      accept="image/*"
-      capture="environment"
-      class="sr-only"
-      onchange={handleFileSelected}
-    />
 
     <!-- STEP 1: Scan Dropzone (when on scan tab and not yet scanned) -->
     {#if tab === 'scan' && !scanComplete}
       <div
-        class="srm-dropzone {dragActive ? 'drag-active' : ''} {scanning ? 'busy' : ''} {cameraActive ? 'camera-open' : ''}"
+        class="srm-dropzone {phoneLayout.current ? 'phone' : ''} {dragActive ? 'drag-active' : ''} {scanning ? 'busy' : ''} {cameraActive ? 'camera-open' : ''}"
         role="region"
         aria-label="Upload receipt photo"
         ondragover={(e) => {
@@ -1181,33 +1208,69 @@
             </div>
           </div>
         {:else}
-          <span class="srm-upload-icon">
-            <Icon name="upload" size={19} />
-          </span>
-          <p class="srm-drop-title">Drop a receipt</p>
-          <p class="srm-drop-sub">JPEG, PNG, WebP</p>
-          <div class="srm-upload-actions">
-            <button
-              type="button"
-              class="btn btn-primary"
-              onclick={() => {
-                cameraError = null;
-                fileInputEl?.click();
-              }}
-            >
-              <Icon name="image" size={13} />
-              <span>Choose photo</span>
-            </button>
-            <button
-              type="button"
-              class="btn srm-camera-btn"
-              disabled={cameraStarting}
-              onclick={() => void handleTakePhotoClick()}
-            >
-              <Icon name="camera" size={13} />
-              <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
-            </button>
-          </div>
+          {#if phoneLayout.current}
+            <div class="srm-phone-actions">
+              <button
+                type="button"
+                class="btn btn-primary srm-phone-btn"
+                disabled={cameraStarting}
+                onclick={() => void handleTakePhotoClick()}
+              >
+                <Icon name="camera" size={18} />
+                <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
+              </button>
+              <button
+                type="button"
+                class="btn srm-phone-btn"
+                onclick={() => {
+                  cameraError = null;
+                  fileInputEl?.click();
+                }}
+              >
+                <Icon name="image" size={18} />
+                <span>Choose from library</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost srm-phone-btn"
+                onclick={() => {
+                  cameraError = null;
+                  tab = 'manual';
+                }}
+              >
+                <Icon name="receipt" size={18} />
+                <span>Enter by hand</span>
+              </button>
+            </div>
+          {:else}
+            <span class="srm-upload-icon">
+              <Icon name="upload" size={19} />
+            </span>
+            <p class="srm-drop-title">Drop a receipt</p>
+            <p class="srm-drop-sub">JPEG, PNG, WebP</p>
+            <div class="srm-upload-actions">
+              <button
+                type="button"
+                class="btn btn-primary"
+                onclick={() => {
+                  cameraError = null;
+                  fileInputEl?.click();
+                }}
+              >
+                <Icon name="image" size={13} />
+                <span>Choose photo</span>
+              </button>
+              <button
+                type="button"
+                class="btn srm-camera-btn"
+                disabled={cameraStarting}
+                onclick={() => void handleTakePhotoClick()}
+              >
+                <Icon name="camera" size={13} />
+                <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
+              </button>
+            </div>
+          {/if}
           {#if cameraError}
             <p class="srm-camera-error" role="alert">
               <Icon name="alert-circle" size={13} />
@@ -1477,7 +1540,7 @@
                 class="srm-chip-box {submitting ? 'busy' : ''}"
                 onclick={(e) => {
                   if (!(e.target as HTMLElement | null)?.closest('button')) {
-                    friendInputEl?.focus();
+                    focusInView(friendInputEl);
                   }
                 }}
               >
@@ -1717,7 +1780,7 @@
   {#snippet footer()}
     <button
       type="button"
-      class="btn"
+      class="btn srm-foot-btn"
       disabled={submitting}
       onclick={handleRequestClose}
     >
@@ -1727,7 +1790,7 @@
     {#if showReviewForm}
       <button
         type="button"
-        class="btn btn-primary"
+        class="btn btn-primary srm-foot-btn"
         disabled={!canSubmit}
         onclick={() => void handleSubmit()}
       >
@@ -2388,6 +2451,26 @@
     padding: 7px 10px;
   }
 
+  .srm-dropzone.phone:not(.camera-open) {
+    border: none;
+    background: transparent;
+    padding: 0;
+    gap: 12px;
+  }
+
+  .srm-phone-actions {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .srm-phone-btn {
+    height: 56px;
+    font-size: 16px;
+    gap: 8px;
+  }
+
   :global(.sr-lightbox-backdrop) {
     position: fixed;
     inset: 0;
@@ -2491,6 +2574,98 @@
     .srm-tab {
       height: 36px;
       padding: 0 13px;
+    }
+  }
+
+  /* Phones: 44px touch targets and 16px inputs (smaller text zooms iOS on focus). */
+  @media (max-width: 767px) {
+    .srm-tabs {
+      align-self: stretch;
+    }
+
+    .srm-tab {
+      flex: 1;
+      justify-content: center;
+      height: 44px;
+      font-size: 14px;
+    }
+
+    .srm-root .btn,
+    .srm-preview-toggle,
+    .srm-add-row-btn,
+    .srm-root :global(.ps-trigger),
+    .btn.srm-foot-btn {
+      min-height: 44px;
+      min-width: 44px;
+    }
+
+    .srm-root .input {
+      height: 44px;
+    }
+
+    /* 44px for the borderless input inside the cell, plus the cell's border. */
+    .srm-money-cell {
+      height: 46px;
+    }
+
+    .srm-root .input,
+    .srm-money-input,
+    .srm-chip-inline-input {
+      font-size: 16px;
+    }
+
+    .srm-money-input {
+      height: 100%;
+    }
+
+    .srm-item-row {
+      grid-template-columns: 72px minmax(0, 1fr) 44px;
+      grid-template-areas:
+        'desc desc del'
+        'qty money money';
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .srm-item-desc {
+      grid-area: desc;
+    }
+
+    .srm-item-qty {
+      grid-area: qty;
+    }
+
+    .srm-item-row > .srm-money-cell {
+      grid-area: money;
+    }
+
+    .srm-del-row {
+      grid-area: del;
+      width: 44px;
+      height: 44px;
+    }
+
+    .srm-extras-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .srm-name-chip {
+      height: 44px;
+      padding-right: 0;
+    }
+
+    .srm-name-chip-remove {
+      width: 44px;
+      height: 44px;
+    }
+
+    .srm-chip-inline-input {
+      height: 44px;
+    }
+
+    .sr-lightbox-close {
+      width: 44px;
+      height: 44px;
     }
   }
 </style>

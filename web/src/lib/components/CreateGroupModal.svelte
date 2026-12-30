@@ -8,6 +8,7 @@
   import { inferGroupEmoji } from '../groupEmoji';
   import { appState, extractErrorMessage } from '../stores/app.svelte';
   import type { DefaultSplitType, Group } from '../types';
+  import { focusInView } from '../focusInView';
 
   interface Props {
     open: boolean;
@@ -197,7 +198,7 @@
     friends = mergeUniqueFriends(friends, parts);
     friendInput = '';
     if (refocus) {
-      void tick().then(() => friendInputEl?.focus());
+      void tick().then(() => focusInView(friendInputEl));
     }
   }
 
@@ -227,7 +228,7 @@
     const combined = friendInput.slice(0, start) + pasted + friendInput.slice(end);
     friends = mergeUniqueFriends(friends, combined.split(/[,\r\n]+/));
     friendInput = '';
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   function handleFriendKeydown(e: KeyboardEvent): void {
@@ -253,7 +254,7 @@
   function removeFriend(index: number): void {
     if (submitting) return;
     friends = friends.filter((_, i) => i !== index);
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   async function handleSubmit(e: SubmitEvent): Promise<void> {
@@ -264,7 +265,7 @@
     const trimmedName = name.trim();
     if (!trimmedName) {
       errorMessage = 'Please enter a group name.';
-      nameInputEl?.focus();
+      focusInView(nameInputEl);
       return;
     }
 
@@ -375,7 +376,7 @@
         class="friend-chip-box {submitting ? 'busy' : ''}"
         onclick={(e) => {
           if (!(e.target as HTMLElement | null)?.closest('button')) {
-            friendInputEl?.focus();
+            focusInView(friendInputEl);
           }
         }}
       >

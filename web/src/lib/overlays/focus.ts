@@ -1,0 +1,28 @@
+const TEXT_FIELD =
+  'input:not([disabled]):not([readonly]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([tabindex="-1"]), textarea:not([disabled]):not([readonly]):not([tabindex="-1"])';
+const ANYTHING =
+  'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+
+/** Focus what a dialog should start on: its `data-autofocus`, then its first text field, then anything. */
+export function focusInitial(dialog: HTMLElement, bodySelector: string): void {
+  const target =
+    dialog.querySelector<HTMLElement>('[data-autofocus]:not([disabled]):not([tabindex="-1"])') ??
+    dialog.querySelector(bodySelector)?.querySelector<HTMLElement>(TEXT_FIELD) ??
+    dialog.querySelector<HTMLElement>(ANYTHING) ??
+    dialog;
+  target.focus({ preventScroll: true });
+}
+
+/** Scrolls `scroller`, and nothing else, until the focused field inside it is fully visible. */
+export function revealFocused(scroller: HTMLElement): void {
+  const field = document.activeElement;
+  if (!field || field === scroller || !scroller.contains(field)) return;
+  const margin = 12;
+  const box = scroller.getBoundingClientRect();
+  const rect = field.getBoundingClientRect();
+  if (rect.bottom > box.bottom - margin) {
+    scroller.scrollTop += Math.min(rect.bottom - box.bottom + margin, rect.top - box.top - margin);
+  } else if (rect.top < box.top + margin) {
+    scroller.scrollTop -= box.top + margin - rect.top;
+  }
+}
