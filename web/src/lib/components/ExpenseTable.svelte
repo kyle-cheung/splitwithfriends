@@ -3240,7 +3240,7 @@
     .et-mobile {
       display: flex;
       flex-direction: column;
-      padding-bottom: 84px;
+      padding-bottom: var(--mobile-bar-clearance);
     }
   }
 </style>

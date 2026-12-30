@@ -60,6 +60,10 @@
   --sidebar-width: 236px;
   --right-panel-width: 276px;
   --header-height: 52px;
+  /* Phone action bar: height, distance from the bottom edge, and the space a list needs to clear it */
+  --mobile-bar-height: 56px;
+  --mobile-bar-gap: max(14px, env(safe-area-inset-bottom, 0px));
+  --mobile-bar-clearance: calc(var(--mobile-bar-height) + var(--mobile-bar-gap) + 14px);
 
   /* Z-index Scale */
   --z-sticky: 10;
