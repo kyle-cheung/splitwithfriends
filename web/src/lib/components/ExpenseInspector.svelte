@@ -127,6 +127,9 @@
     onRefreshGroup,
   }: Props = $props();
 
+  // Landing demo / read-only mode: settlement actions (Settle, Void) can't run here.
+  let disableSettleActions = $derived(hideSettle || inertSettle);
+
   let voidingSettlementId = $state<string | null>(null);
 
   // Mobile-only (< 768px) edit mode state
@@ -400,7 +403,11 @@
 
   async function handleItemizedDeleteExpense(): Promise<void> {
     if (hasActiveSettlements) {
-      toast.error('Void active settlements before deleting this expense');
+      toast.error(
+        disableSettleActions
+          ? "Expenses with active settlements can't be deleted"
+          : 'Void active settlements before deleting this expense',
+      );
       return;
     }
     await onDeleteExpense(expense);
@@ -1032,7 +1039,7 @@
         <section class="ei-section" aria-label="Split breakdown">
           <div class="ei-section-head">
             <span class="ei-section-title">Split breakdown</span>
-            {#if !hideSettle && !inertSettle && settlementSummary}
+            {#if !disableSettleActions && settlementSummary}
               <span
                 class="ei-section-sub mono-num {settlementSummary.allSettled ? 'text-pos' : ''}"
               >
@@ -1141,21 +1148,23 @@
                   {/if}
                 </div>
 
-                <div class="ei-history-action">
-                  {#if item.isVoided}
-                    <span class="ei-badge muted">Voided</span>
-                  {:else}
-                    <button
-                      type="button"
-                      class="ei-void-btn"
-                      disabled={voidingSettlementId === item.settlement.id}
-                      title="Void this settlement"
-                      onclick={() => void handleVoidSettlement(item.settlement)}
-                    >
-                      {voidingSettlementId === item.settlement.id ? '...' : 'Void'}
-                    </button>
-                  {/if}
-                </div>
+                {#if item.isVoided || !disableSettleActions}
+                  <div class="ei-history-action">
+                    {#if item.isVoided}
+                      <span class="ei-badge muted">Voided</span>
+                    {:else}
+                      <button
+                        type="button"
+                        class="ei-void-btn"
+                        disabled={voidingSettlementId === item.settlement.id}
+                        title="Void this settlement"
+                        onclick={() => void handleVoidSettlement(item.settlement)}
+                      >
+                        {voidingSettlementId === item.settlement.id ? '...' : 'Void'}
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
               </div>
             {/each}
           </div>
@@ -1184,7 +1193,11 @@
       {#if hasActiveSettlements}
         <p id="ei-delete-guard" class="ei-delete-guard">
           <Icon name="lock" size={11} />
-          <span>Void active settlements above before deleting this expense.</span>
+          <span>
+            {disableSettleActions
+              ? "Expenses with active settlements can't be deleted."
+              : 'Void active settlements above before deleting this expense.'}
+          </span>
         </p>
       {/if}
       <button
@@ -1192,7 +1205,9 @@
         class="ei-delete-btn"
         disabled={saving || hasActiveSettlements}
         title={hasActiveSettlements
-          ? 'Cannot delete an expense with active settlements — void settlements first'
+          ? disableSettleActions
+            ? 'Cannot delete an expense with active settlements'
+            : 'Cannot delete an expense with active settlements — void settlements first'
           : 'Delete expense'}
         aria-describedby={hasActiveSettlements ? 'ei-delete-guard' : undefined}
         onclick={() => void onDeleteExpense(expense)}
