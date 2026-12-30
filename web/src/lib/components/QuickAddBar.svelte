@@ -302,6 +302,7 @@
       currency: paidCurrency,
       paidByMemberId: paidByMemberId || undefined,
       fromQuickAdd: true,
+      camera: initialTab === 'scan',
     });
   }
 
