@@ -609,6 +609,7 @@
   bind:this={phoneEl}
   class="phone-frame {stacked ? 'is-stacked' : ''} {playing ? 'is-playing' : ''}"
   aria-label="Interactive Receipt Club demo"
+  data-no-overlay-history
   onkeydown={handlePhoneKeydown}
 >
   <div bind:this={screenEl} class="phone-screen">

@@ -4,6 +4,7 @@
   import Sheet, { type SheetControls } from './Sheet.svelte';
   import { focusInitial } from '../overlays/focus';
   import { useOverlay } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
 
   interface Props {
     open: boolean;
@@ -22,7 +23,7 @@
     mobile?: 'dialog' | 'sheet';
     /** Whether browser Back closes it on a phone. On by default for sheets. */
     closeOnBack?: boolean;
-    /** Unsaved work: every close route asks "Discard changes?" first. */
+    /** Unsaved work: every close route asks "Discard changes?" first. Phones only; desktop dialogs just close. */
     dirty?: boolean;
     /** Saving: every close route does nothing. */
     busy?: boolean;
@@ -60,11 +61,12 @@
   const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
 
   let asSheet = $derived(mobile === 'sheet' && !portalTarget);
+  let asksFirst = $derived(dirty && mobileViewport.current);
 
   const overlay = useOverlay(() => ({
     open: open && !asSheet,
     onClose,
-    dirty,
+    dirty: asksFirst,
     busy,
     back: closeOnBack && !portalTarget,
     escape: closeOnEscape,
@@ -137,7 +139,7 @@
     {subtitle}
     label={ariaLabel}
     dialog={size}
-    {dirty}
+    dirty={asksFirst}
     {busy}
     {autoFocus}
     {closeOnBackdrop}

@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import EmojiPickerPopover from './EmojiPickerPopover.svelte';
   import Icon from './Icon.svelte';
+  import PopoverSheet from './PopoverSheet.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { CURRENCY_OPTIONS } from '../currency';
   import { inferGroupEmoji, resolveGroupEmoji } from '../groupEmoji';
@@ -52,9 +53,7 @@
   // Group Settings Popover state (instant auto-save)
   let defaultsOpen = $state(false);
   let defaultsTriggerEl = $state<HTMLButtonElement | null>(null);
-  let defaultsPopoverEl = $state<HTMLDivElement | null>(null);
   let splitGroupEl = $state<HTMLDivElement | null>(null);
-  let defaultsStyle = $state('');
 
   let optDefaultCurrency = $state('USD');
   let optAvailableCurrencies = $state<string[]>(['USD']);
@@ -74,8 +73,6 @@
   // Members Popover state
   let membersOpen = $state(false);
   let membersTriggerEl = $state<HTMLButtonElement | null>(null);
-  let membersPopoverEl = $state<HTMLDivElement | null>(null);
-  let membersStyle = $state('');
 
   let newMemberName = $state('');
   let addingMember = $state(false);
@@ -239,33 +236,6 @@
     return `background: ${b.bg}; color: ${b.fg}; border-color: ${b.ring};`;
   }
 
-  function portal(node: HTMLElement): () => void {
-    document.body.appendChild(node);
-    return () => {
-      if (node.parentNode) {
-        node.parentNode.removeChild(node);
-      }
-    };
-  }
-
-  function computePopoverStyle(
-    trigger: HTMLElement | null,
-    width: number,
-    align: 'left' | 'right',
-  ): string {
-    const margin = 12;
-    const clampedWidth = Math.min(width, window.innerWidth - margin * 2);
-    if (!trigger) {
-      const left = Math.max(margin, Math.round((window.innerWidth - clampedWidth) / 2));
-      return `left:${left}px;top:62px;width:${Math.round(clampedWidth)}px;`;
-    }
-    const rect = trigger.getBoundingClientRect();
-    let left = align === 'right' ? rect.right - clampedWidth : rect.left;
-    left = Math.max(margin, Math.min(left, window.innerWidth - clampedWidth - margin));
-    const top = Math.max(margin, Math.min(rect.bottom + 6, window.innerHeight - 160));
-    return `left:${Math.round(left)}px;top:${Math.round(top)}px;width:${Math.round(clampedWidth)}px;`;
-  }
-
   // --- Emoji Picker ---
   function toggleEmojiPopover(): void {
     if (!activeGroup) return;
@@ -395,8 +365,6 @@
     }
     defaultsError = '';
     defaultsOpen = true;
-    await tick();
-    defaultsStyle = computePopoverStyle(defaultsTriggerEl, 344, 'left');
   }
 
   async function toggleDefaultsPopover(): Promise<void> {
@@ -528,7 +496,7 @@
   }
 
   // --- Members Popover ---
-  async function toggleMembersPopover(): Promise<void> {
+  function toggleMembersPopover(): void {
     if (!activeGroup) return;
     if (membersOpen) {
       membersOpen = false;
@@ -538,8 +506,6 @@
     defaultsOpen = false;
     newMemberName = '';
     membersOpen = true;
-    await tick();
-    membersStyle = computePopoverStyle(membersTriggerEl, 320, 'right');
   }
 
   async function handleAddMember(e: SubmitEvent): Promise<void> {
@@ -586,65 +552,6 @@
       appState.setRightPanelMode('balances');
     }
   }
-
-  // Close popovers on outside click, Escape, or resize
-  $effect(() => {
-    if (!defaultsOpen && !membersOpen) return;
-
-    const handlePointerDown = (e: PointerEvent) => {
-      const target = e.target as Element | null;
-      if (!target) return;
-      // Do not close parent popover when interacting with portaled sub-popovers.
-      if (target.closest?.('.ps-menu, .ep-popover')) return;
-
-      if (defaultsOpen) {
-        if (!defaultsTriggerEl?.contains(target) && !defaultsPopoverEl?.contains(target)) {
-          defaultsOpen = false;
-        }
-      }
-      if (membersOpen) {
-        if (!membersTriggerEl?.contains(target) && !membersPopoverEl?.contains(target)) {
-          membersOpen = false;
-        }
-      }
-    };
-
-    const handleKeydown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (document.querySelector('.ps-menu, .ep-popover')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const wasDefaults = defaultsOpen;
-        const wasMembers = membersOpen;
-        defaultsOpen = false;
-        membersOpen = false;
-        if (wasDefaults) {
-          defaultsTriggerEl?.focus({ preventScroll: true });
-        } else if (wasMembers) {
-          membersTriggerEl?.focus({ preventScroll: true });
-        }
-      }
-    };
-
-    const handleResize = () => {
-      if (defaultsOpen) {
-        defaultsStyle = computePopoverStyle(defaultsTriggerEl, 344, 'left');
-      }
-      if (membersOpen) {
-        membersStyle = computePopoverStyle(membersTriggerEl, 320, 'right');
-      }
-    };
-
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    window.addEventListener('keydown', handleKeydown);
-    window.addEventListener('resize', handleResize, { passive: true });
-
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown, true);
-      window.removeEventListener('keydown', handleKeydown);
-      window.removeEventListener('resize', handleResize);
-    };
-  });
 </script>
 
 <header class="group-header">
@@ -794,211 +701,193 @@
   align="left"
 />
 
-<!-- Anchored Group Settings Popover (Linear Settings Rows + Instant Auto-Save) -->
-{#if defaultsOpen && activeGroup}
-  <div
-    {@attach portal}
-    bind:this={defaultsPopoverEl}
-    class="gh-popover gh-settings-popover"
-    style={defaultsStyle}
-    role="dialog"
-    aria-label="Group settings"
-  >
-    <div class="pop-header">
-      <div class="pop-header-left">
-        <span class="pop-title">Group settings</span>
-        {#if saveState === 'saving'}
-          <span class="pop-save-status saving" aria-live="polite">Saving…</span>
-        {:else if saveState === 'saved'}
-          <span class="pop-save-status saved" aria-live="polite">
-            <Icon name="check" size={11} strokeWidth={2.4} />
-            <span>Saved</span>
+<!-- Group Settings (Linear Settings Rows + Instant Auto-Save) -->
+<PopoverSheet
+  open={defaultsOpen && Boolean(activeGroup)}
+  onClose={() => (defaultsOpen = false)}
+  title="Group settings"
+  label="Group settings"
+  closeLabel="Close group settings"
+  anchorEl={defaultsTriggerEl}
+  width={344}
+  class="gh-panel gh-settings-panel"
+>
+  {#snippet status()}
+    {#if saveState === 'saving'}
+      <span class="pop-save-status saving" aria-live="polite">Saving…</span>
+    {:else if saveState === 'saved'}
+      <span class="pop-save-status saved" aria-live="polite">
+        <Icon name="check" size={11} strokeWidth={2.4} />
+        <span>Saved</span>
+      </span>
+    {/if}
+  {/snippet}
+
+  <div class="gs-body">
+    {#if defaultsError}
+      <div class="pop-error" role="alert">{defaultsError}</div>
+    {/if}
+
+    <!-- Row 1: Default currency -->
+    <div class="gs-row">
+      <span class="gs-label">Default currency</span>
+      <PopoverSelect
+        options={allCurrencyOptions}
+        value={optDefaultCurrency}
+        onSelect={handleDefaultCurrencyChange}
+        searchable
+        compact
+        align="right"
+        ariaLabel="Default currency"
+        minWidth={220}
+        class="gs-currency-select"
+      />
+    </div>
+
+    <!-- Row 2: Available currencies -->
+    <div class="gs-row gs-row-stack">
+      <div class="gs-row-head">
+        <div class="gs-copy">
+          <div class="gs-label-line">
+            <span class="gs-label">Available currencies</span>
+            <span class="gs-count mono-num">{optAvailableCurrencies.length}</span>
+          </div>
+          <p class="gs-help">Currencies this group can settle in.</p>
+        </div>
+      </div>
+      <div class="pop-chips">
+        {#each optAvailableCurrencies as code (code)}
+          <span class="pop-chip {code === optDefaultCurrency ? 'pinned' : ''}">
+            <span class="mono-num">{code}</span>
+            {#if code !== optDefaultCurrency}
+              <button
+                type="button"
+                class="pop-chip-x"
+                aria-label="Remove {code}"
+                onclick={() => handleRemoveCurrency(code)}
+              >
+                <Icon name="x" size={10} />
+              </button>
+            {/if}
           </span>
+        {/each}
+
+        {#if remainingCurrencyOptions.length > 0}
+          <PopoverSelect
+            options={remainingCurrencyOptions}
+            value=""
+            onSelect={handleAddCurrency}
+            placeholder="+ Add"
+            searchable
+            compact
+            ariaLabel="Add currency to group whitelist"
+            minWidth={200}
+          />
         {/if}
       </div>
-      <button
-        type="button"
-        class="btn-icon"
-        aria-label="Close group settings"
-        onclick={() => (defaultsOpen = false)}
-      >
-        <Icon name="x" size={14} />
-      </button>
     </div>
 
-    <div class="gs-body">
-      {#if defaultsError}
-        <div class="pop-error" role="alert">{defaultsError}</div>
-      {/if}
-
-      <!-- Row 1: Default currency -->
-      <div class="gs-row">
-        <span class="gs-label">Default currency</span>
-        <PopoverSelect
-          options={allCurrencyOptions}
-          value={optDefaultCurrency}
-          onSelect={handleDefaultCurrencyChange}
-          searchable
-          compact
-          align="right"
-          ariaLabel="Default currency"
-          minWidth={220}
-          class="gs-currency-select"
-        />
+    <!-- Row 3: Default split -->
+    <div class="gs-row gs-row-stack">
+      <span class="gs-label">Default split</span>
+      <div
+        bind:this={splitGroupEl}
+        class="pop-segmented"
+        role="radiogroup"
+        aria-label="Default split"
+      >
+        {#each SPLIT_MODES as option (option.value)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={optSplitType === option.value}
+            tabindex={optSplitType === option.value ? 0 : -1}
+            class="pop-seg-btn {optSplitType === option.value ? 'active' : ''}"
+            onclick={() => handleSplitTypeChange(option.value)}
+            onkeydown={handleSplitKeydown}
+          >
+            {option.label}
+          </button>
+        {/each}
       </div>
+    </div>
 
-      <!-- Row 2: Available currencies -->
-      <div class="gs-row gs-row-stack">
-        <div class="gs-row-head">
-          <div class="gs-copy">
-            <div class="gs-label-line">
-              <span class="gs-label">Available currencies</span>
-              <span class="gs-count mono-num">{optAvailableCurrencies.length}</span>
-            </div>
-            <p class="gs-help">Currencies this group can settle in.</p>
-          </div>
-        </div>
-        <div class="pop-chips">
-          {#each optAvailableCurrencies as code (code)}
-            <span class="pop-chip {code === optDefaultCurrency ? 'pinned' : ''}">
-              <span class="mono-num">{code}</span>
-              {#if code !== optDefaultCurrency}
-                <button
-                  type="button"
-                  class="pop-chip-x"
-                  aria-label="Remove {code}"
-                  onclick={() => handleRemoveCurrency(code)}
-                >
-                  <Icon name="x" size={10} />
-                </button>
-              {/if}
-            </span>
-          {/each}
-
-          {#if remainingCurrencyOptions.length > 0}
-            <PopoverSelect
-              options={remainingCurrencyOptions}
-              value=""
-              onSelect={handleAddCurrency}
-              placeholder="+ Add"
-              searchable
-              compact
-              ariaLabel="Add currency to group whitelist"
-              minWidth={200}
-            />
-          {/if}
-        </div>
+    <!-- Row 4: Simplify debts -->
+    <div class="gs-row">
+      <div class="gs-copy">
+        <span class="gs-label">Simplify debts</span>
+        <span class="gs-help">Reduce multi-party transfers</span>
       </div>
-
-      <!-- Row 3: Default split -->
-      <div class="gs-row gs-row-stack">
-        <span class="gs-label">Default split</span>
-        <div
-          bind:this={splitGroupEl}
-          class="pop-segmented"
-          role="radiogroup"
-          aria-label="Default split"
-        >
-          {#each SPLIT_MODES as option (option.value)}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={optSplitType === option.value}
-              tabindex={optSplitType === option.value ? 0 : -1}
-              class="pop-seg-btn {optSplitType === option.value ? 'active' : ''}"
-              onclick={() => handleSplitTypeChange(option.value)}
-              onkeydown={handleSplitKeydown}
-            >
-              {option.label}
-            </button>
-          {/each}
-        </div>
-      </div>
-
-      <!-- Row 4: Simplify debts -->
-      <div class="gs-row">
-        <div class="gs-copy">
-          <span class="gs-label">Simplify debts</span>
-          <span class="gs-help">Reduce multi-party transfers</span>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={optSimplifyDebts}
-          aria-label="Simplify debts"
-          class="pop-switch {optSimplifyDebts ? 'on' : ''}"
-          onclick={handleSimplifyDebtsToggle}
-        >
-          <span class="pop-switch-thumb"></span>
-        </button>
-      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={optSimplifyDebts}
+        aria-label="Simplify debts"
+        class="pop-switch {optSimplifyDebts ? 'on' : ''}"
+        onclick={handleSimplifyDebtsToggle}
+      >
+        <span class="pop-switch-thumb"></span>
+      </button>
     </div>
   </div>
-{/if}
+</PopoverSheet>
 
-<!-- Anchored Members Popover -->
-{#if membersOpen && activeGroup}
-  <div
-    {@attach portal}
-    bind:this={membersPopoverEl}
-    class="gh-popover"
-    style={membersStyle}
-    role="dialog"
-    aria-label="Group members"
-  >
-    <div class="pop-header">
-      <span class="pop-title">Members ({appState.members.length})</span>
-      <button
-        type="button"
-        class="btn-icon"
-        aria-label="Close members"
-        onclick={() => (membersOpen = false)}
-      >
-        <Icon name="x" size={14} />
-      </button>
-    </div>
-
-    <div class="members-list">
-      {#each appState.members as member (member.id)}
-        <div class="member-row">
-          <span
-            class="member-avatar {!member.user_id ? 'unclaimed' : ''}"
-            style={memberAvatarStyle(member)}
-          >
-            {badgeFor(member.id).initials}
-          </span>
-          <div class="member-info">
-            <div class="member-name-line">
-              <span class="member-name">{member.display_name}</span>
-              {#if member.user_id === appState.user?.id}
-                <span class="member-you">you</span>
-              {/if}
-            </div>
-            <div class="member-badges">
-              {#if !member.user_id}
-                <span class="badge-unclaimed">Unclaimed</span>
-              {/if}
-              {#if getPaymentMethodLabel(member.payment_method)}
-                <span class="badge-pay">{getPaymentMethodLabel(member.payment_method)}</span>
-              {/if}
-            </div>
+<!-- Members -->
+<PopoverSheet
+  open={membersOpen && Boolean(activeGroup)}
+  onClose={() => (membersOpen = false)}
+  title="Members ({appState.members.length})"
+  label="Group members"
+  closeLabel="Close members"
+  anchorEl={membersTriggerEl}
+  width={320}
+  align="right"
+  class="gh-panel"
+  dirty={newMemberName.trim() !== ''}
+  busy={addingMember}
+>
+  <div class="members-list">
+    {#each appState.members as member (member.id)}
+      <div class="member-row">
+        <span
+          class="member-avatar {!member.user_id ? 'unclaimed' : ''}"
+          style={memberAvatarStyle(member)}
+        >
+          {badgeFor(member.id).initials}
+        </span>
+        <div class="member-info">
+          <div class="member-name-line">
+            <span class="member-name">{member.display_name}</span>
+            {#if member.user_id === appState.user?.id}
+              <span class="member-you">you</span>
+            {/if}
           </div>
-          {#if canRemoveMember(member)}
-            <button
-              type="button"
-              class="btn-icon member-remove"
-              title="Remove {member.display_name}"
-              aria-label="Remove {member.display_name}"
-              disabled={removingMemberId === member.id}
-              onclick={() => handleRemoveMember(member)}
-            >
-              <Icon name="trash" size={13} />
-            </button>
-          {/if}
+          <div class="member-badges">
+            {#if !member.user_id}
+              <span class="badge-unclaimed">Unclaimed</span>
+            {/if}
+            {#if getPaymentMethodLabel(member.payment_method)}
+              <span class="badge-pay">{getPaymentMethodLabel(member.payment_method)}</span>
+            {/if}
+          </div>
         </div>
-      {/each}
-    </div>
+        {#if canRemoveMember(member)}
+          <button
+            type="button"
+            class="btn-icon member-remove"
+            title="Remove {member.display_name}"
+            aria-label="Remove {member.display_name}"
+            disabled={removingMemberId === member.id}
+            onclick={() => handleRemoveMember(member)}
+          >
+            <Icon name="trash" size={13} />
+          </button>
+        {/if}
+      </div>
+    {/each}
+  </div>
 
+  {#snippet footer()}
     <form class="add-member-form" onsubmit={handleAddMember}>
       <input
         class="input add-member-input"
@@ -1018,8 +907,8 @@
         <span>Add</span>
       </button>
     </form>
-  </div>
-{/if}
+  {/snippet}
+</PopoverSheet>
 
 <style>
   .group-header {
@@ -1343,53 +1232,8 @@
     color: var(--ink-primary);
   }
 
-  /* Portaled Popovers */
-  :global(.gh-popover) {
-    position: fixed;
-    z-index: calc(var(--z-popover) - 5);
-    max-height: calc(100dvh - 76px);
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-popover);
-    overflow-y: auto;
-    animation: ghPopIn 120ms var(--ease-out);
-  }
-
-  @keyframes ghPopIn {
-    from {
-      opacity: 0;
-      transform: translateY(-3px) scale(0.985);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  :global(.gh-popover .pop-header) {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  :global(.gh-popover .pop-header-left) {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  :global(.gh-popover .pop-title) {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--ink-primary);
-  }
-
-  :global(.gh-popover .pop-save-status) {
+  /* Content of the group settings and members panels: a popover on desktop, a sheet on phones */
+  :global(.gh-panel .pop-save-status) {
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -1401,17 +1245,17 @@
     line-height: 1;
   }
 
-  :global(.gh-popover .pop-save-status.saving) {
+  :global(.gh-panel .pop-save-status.saving) {
     background: var(--bg-subtle);
     color: var(--ink-muted);
   }
 
-  :global(.gh-popover .pop-save-status.saved) {
+  :global(.gh-panel .pop-save-status.saved) {
     background: var(--pos-bg);
     color: var(--pos-ink);
   }
 
-  :global(.gh-popover .pop-error) {
+  :global(.gh-panel .pop-error) {
     margin: 10px 12px 2px;
     padding: 7px 9px;
     border-radius: var(--radius-sm);
@@ -1422,12 +1266,12 @@
   }
 
   /* Hairline-ruled Linear Settings Rows */
-  :global(.gh-settings-popover .gs-body) {
+  :global(.gh-settings-panel .gs-body) {
     display: flex;
     flex-direction: column;
   }
 
-  :global(.gh-settings-popover .gs-row) {
+  :global(.gh-settings-panel .gs-row) {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1436,45 +1280,45 @@
     border-top: 1px solid var(--border-subtle);
   }
 
-  :global(.gh-settings-popover .gs-row:first-child) {
+  :global(.gh-settings-panel .gs-row:first-child) {
     border-top: none;
   }
 
-  :global(.gh-settings-popover .gs-row-stack) {
+  :global(.gh-settings-panel .gs-row-stack) {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
   }
 
-  :global(.gh-settings-popover .gs-row-head) {
+  :global(.gh-settings-panel .gs-row-head) {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
   }
 
-  :global(.gh-settings-popover .gs-copy) {
+  :global(.gh-settings-panel .gs-copy) {
     display: flex;
     flex-direction: column;
     gap: 1px;
     min-width: 0;
   }
 
-  :global(.gh-settings-popover .gs-label-line) {
+  :global(.gh-settings-panel .gs-label-line) {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
   }
 
-  :global(.gh-settings-popover .gs-label) {
+  :global(.gh-settings-panel .gs-label) {
     font-size: 12px;
     font-weight: 500;
     color: var(--ink-primary);
     line-height: 1.35;
   }
 
-  :global(.gh-settings-popover .gs-count) {
+  :global(.gh-settings-panel .gs-count) {
     font-size: 10.5px;
     font-weight: 500;
     color: var(--ink-muted);
@@ -1484,27 +1328,27 @@
     line-height: 1.6;
   }
 
-  :global(.gh-settings-popover .gs-help) {
+  :global(.gh-settings-panel .gs-help) {
     font-size: 11px;
     color: var(--ink-muted);
     line-height: 1.35;
   }
 
-  :global(.gh-settings-popover .gs-currency-select) {
+  :global(.gh-settings-panel .gs-currency-select) {
     min-width: 84px;
     background: var(--bg-canvas);
     border-color: var(--border-hairline);
     color: var(--ink-primary);
   }
 
-  :global(.gh-popover .pop-chips) {
+  :global(.gh-panel .pop-chips) {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 5px;
   }
 
-  :global(.gh-popover .pop-chip) {
+  :global(.gh-panel .pop-chip) {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -1518,13 +1362,13 @@
     font-weight: 500;
   }
 
-  :global(.gh-popover .pop-chip.pinned) {
+  :global(.gh-panel .pop-chip.pinned) {
     background: var(--bg-subtle);
     border-color: var(--border-hairline);
     color: var(--ink-primary);
   }
 
-  :global(.gh-popover .pop-chip-x) {
+  :global(.gh-panel .pop-chip-x) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1535,12 +1379,12 @@
     opacity: 0.7;
   }
 
-  :global(.gh-popover .pop-chip-x:hover) {
+  :global(.gh-panel .pop-chip-x:hover) {
     opacity: 1;
     background: rgba(37, 99, 235, 0.12);
   }
 
-  :global(.gh-popover .pop-segmented) {
+  :global(.gh-panel .pop-segmented) {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 2px;
@@ -1549,7 +1393,7 @@
     border-radius: var(--radius-sm);
   }
 
-  :global(.gh-popover .pop-seg-btn) {
+  :global(.gh-panel .pop-seg-btn) {
     height: 26px;
     border-radius: 4px;
     font-size: 11.5px;
@@ -1561,24 +1405,24 @@
       box-shadow var(--dur-fast) ease;
   }
 
-  :global(.gh-popover .pop-seg-btn:hover) {
+  :global(.gh-panel .pop-seg-btn:hover) {
     color: var(--ink-primary);
   }
 
-  :global(.gh-popover .pop-seg-btn.active) {
+  :global(.gh-panel .pop-seg-btn.active) {
     background: var(--bg-canvas);
     color: var(--ink-primary);
     box-shadow: var(--shadow-xs);
   }
 
-  :global(.gh-popover .pop-seg-btn:focus-visible) {
+  :global(.gh-panel .pop-seg-btn:focus-visible) {
     outline: none;
     box-shadow:
       inset 0 0 0 1.5px var(--focus-ring),
       var(--shadow-xs);
   }
 
-  :global(.gh-popover .pop-switch) {
+  :global(.gh-panel .pop-switch) {
     position: relative;
     width: 34px;
     height: 19px;
@@ -1588,16 +1432,16 @@
     transition: background var(--dur-fast) ease;
   }
 
-  :global(.gh-popover .pop-switch.on) {
+  :global(.gh-panel .pop-switch.on) {
     background: var(--action-primary);
   }
 
-  :global(.gh-popover .pop-switch:focus-visible) {
+  :global(.gh-panel .pop-switch:focus-visible) {
     outline: none;
     box-shadow: 0 0 0 3px var(--focus-ring-soft);
   }
 
-  :global(.gh-popover .pop-switch-thumb) {
+  :global(.gh-panel .pop-switch-thumb) {
     position: absolute;
     top: 2px;
     left: 2px;
@@ -1609,12 +1453,12 @@
     transition: transform var(--dur-fast) var(--ease-out);
   }
 
-  :global(.gh-popover .pop-switch.on .pop-switch-thumb) {
+  :global(.gh-panel .pop-switch.on .pop-switch-thumb) {
     transform: translateX(15px);
   }
 
   /* Members popover */
-  :global(.gh-popover .members-list) {
+  :global(.gh-panel .members-list) {
     max-height: 260px;
     overflow-y: auto;
     padding: 6px;
@@ -1623,7 +1467,7 @@
     gap: 2px;
   }
 
-  :global(.gh-popover .member-row) {
+  :global(.gh-panel .member-row) {
     display: flex;
     align-items: center;
     gap: 9px;
@@ -1631,11 +1475,11 @@
     border-radius: var(--radius-sm);
   }
 
-  :global(.gh-popover .member-row:hover) {
+  :global(.gh-panel .member-row:hover) {
     background: var(--bg-sidebar);
   }
 
-  :global(.gh-popover .member-avatar) {
+  :global(.gh-panel .member-avatar) {
     width: 26px;
     height: 26px;
     border-radius: 50%;
@@ -1650,11 +1494,11 @@
     flex-shrink: 0;
   }
 
-  :global(.gh-popover .member-avatar.unclaimed) {
+  :global(.gh-panel .member-avatar.unclaimed) {
     border-style: dashed;
   }
 
-  :global(.gh-popover .member-info) {
+  :global(.gh-panel .member-info) {
     flex: 1;
     min-width: 0;
     display: flex;
@@ -1662,14 +1506,14 @@
     gap: 2px;
   }
 
-  :global(.gh-popover .member-name-line) {
+  :global(.gh-panel .member-name-line) {
     display: flex;
     align-items: center;
     gap: 5px;
     min-width: 0;
   }
 
-  :global(.gh-popover .member-name) {
+  :global(.gh-panel .member-name) {
     font-size: 12.5px;
     font-weight: 500;
     color: var(--ink-primary);
@@ -1678,19 +1522,19 @@
     white-space: nowrap;
   }
 
-  :global(.gh-popover .member-you) {
+  :global(.gh-panel .member-you) {
     font-size: 10.5px;
     color: var(--ink-muted);
   }
 
-  :global(.gh-popover .member-badges) {
+  :global(.gh-panel .member-badges) {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 4px;
   }
 
-  :global(.gh-popover .badge-unclaimed) {
+  :global(.gh-panel .badge-unclaimed) {
     font-size: 10px;
     font-weight: 500;
     padding: 0 5px;
@@ -1701,7 +1545,7 @@
     line-height: 1.5;
   }
 
-  :global(.gh-popover .badge-pay) {
+  :global(.gh-panel .badge-pay) {
     font-size: 10px;
     font-weight: 500;
     padding: 0 5px;
@@ -1712,20 +1556,20 @@
     line-height: 1.5;
   }
 
-  :global(.gh-popover .member-remove) {
+  :global(.gh-panel .member-remove) {
     width: 24px;
     height: 24px;
     color: var(--ink-muted);
     opacity: 0.6;
   }
 
-  :global(.gh-popover .member-remove:hover) {
+  :global(.gh-panel .member-remove:hover) {
     opacity: 1;
     color: var(--neg-ink);
     background: var(--neg-bg);
   }
 
-  :global(.gh-popover .add-member-form) {
+  :global(.gh-panel .add-member-form) {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1734,9 +1578,80 @@
     background: var(--bg-sidebar);
   }
 
-  :global(.gh-popover .add-member-input) {
+  :global(.gh-panel .add-member-input) {
     height: 28px;
     font-size: 12px;
+  }
+
+  /* In the sheet, which has its own padding and scrolls as one: 44px controls */
+  @media (max-width: 767px) {
+    :global(.gh-panel .gs-row) {
+      padding: 12px 0;
+    }
+
+    :global(.gh-panel .gs-row:first-child) {
+      padding-top: 0;
+    }
+
+    :global(.gh-panel .pop-error) {
+      margin: 0 0 12px;
+    }
+
+    :global(.gh-panel .ps-trigger) {
+      min-height: 44px;
+    }
+
+    :global(.gh-panel .pop-chip),
+    :global(.gh-panel .pop-seg-btn) {
+      height: 44px;
+    }
+
+    :global(.gh-panel .pop-chip) {
+      padding: 0 14px;
+      font-size: 13px;
+    }
+
+    :global(.gh-panel .pop-chip:has(.pop-chip-x)) {
+      padding-right: 0;
+      gap: 0;
+    }
+
+    :global(.gh-panel .pop-chip-x) {
+      width: 40px;
+      height: 44px;
+    }
+
+    :global(.gh-panel .pop-switch::before) {
+      content: '';
+      position: absolute;
+      inset: -13px -5px;
+    }
+
+    :global(.gh-panel .members-list) {
+      max-height: none;
+      padding: 0;
+    }
+
+    :global(.gh-panel .member-row) {
+      min-height: 48px;
+      padding: 0;
+    }
+
+    :global(.gh-panel .member-remove) {
+      width: 44px;
+      height: 44px;
+    }
+
+    :global(.gh-panel .add-member-form) {
+      flex: 1;
+      padding: 0;
+      border-top: none;
+      background: none;
+    }
+
+    :global(.gh-panel .add-member-input) {
+      height: 44px;
+    }
   }
 
   @media (max-width: 767px) {
@@ -1872,9 +1787,8 @@
     .gh-tune-btn,
     .gh-tune-svg circle,
     .gh-summary,
-    :global(.gh-popover),
-    :global(.gh-popover .pop-switch),
-    :global(.gh-popover .pop-switch-thumb) {
+    :global(.gh-panel .pop-switch),
+    :global(.gh-panel .pop-switch-thumb) {
       transition: none;
       animation: none;
     }

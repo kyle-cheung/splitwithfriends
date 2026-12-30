@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
+  import { keepSheetOpen, onPlacementChange, placePopover, usesHistory } from '../overlays/popover';
+  import { useOverlay } from '../overlays/stack.svelte';
 
   export interface PopoverSelectOption {
     value: string;
@@ -63,6 +65,9 @@
   let menuEl = $state<HTMLDivElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
+
+  // Back closes the menu before whatever it was opened from.
+  useOverlay(() => ({ open, onClose: () => closeMenu(true), back: usesHistory(triggerEl) }));
 
   const listboxId = `ps-list-${Math.random().toString(36).slice(2, 9)}`;
 
@@ -175,28 +180,23 @@
       window.innerWidth - margin * 2,
     );
 
-    const estimatedHeight =
-      menuEl?.offsetHeight ??
-      Math.min(280, filteredOptions.length * 32 + (filterVisible ? 42 : 10));
-
-    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
-    const spaceAbove = rect.top - margin - gap;
-
-    const shouldFlip = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
-    placedAbove = shouldFlip;
-
-    const availableHeight = Math.max(120, Math.min(300, shouldFlip ? spaceAbove : spaceBelow));
+    // The menu may still be cut short from when there was less room, so add back what its list hides.
+    const wantedHeight = menuEl
+      ? menuEl.offsetHeight + (listEl ? listEl.scrollHeight - listEl.clientHeight : 0)
+      : filteredOptions.length * 32 + (filterVisible ? 42 : 10);
+    const placement = placePopover(rect, {
+      height: Math.min(wantedHeight, 300),
+      minHeight: 120,
+      maxHeight: 300,
+      margin,
+      gap,
+    });
+    placedAbove = placement.above;
 
     let left = align === 'right' ? rect.right - menuWidth : rect.left;
     left = Math.max(margin, Math.min(left, window.innerWidth - menuWidth - margin));
 
-    if (shouldFlip) {
-      const bottom = window.innerHeight - rect.top + gap;
-      menuStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;min-width:${Math.round(desiredMinWidth)}px;max-height:${Math.round(availableHeight)}px;`;
-    } else {
-      const top = rect.bottom + gap;
-      menuStyle = `left:${Math.round(left)}px;top:${Math.round(top)}px;min-width:${Math.round(desiredMinWidth)}px;max-height:${Math.round(availableHeight)}px;`;
-    }
+    menuStyle = `left:${Math.round(left)}px;min-width:${Math.round(desiredMinWidth)}px;${placement.css}`;
   }
 
   export async function openMenu(): Promise<void> {
@@ -337,6 +337,7 @@
       if (!target) return;
       if (triggerEl?.contains(target) || menuEl?.contains(target)) return;
       closeMenu(false);
+      keepSheetOpen(e);
     };
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
@@ -347,20 +348,14 @@
       }
     };
 
-    const handleReposition = () => {
-      updatePosition();
-    };
-
     window.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleEscapeCapture, true);
-    window.addEventListener('resize', handleReposition, { passive: true });
-    window.addEventListener('scroll', handleReposition, { capture: true, passive: true });
+    const stopFollowing = onPlacementChange(updatePosition);
 
     return () => {
+      stopFollowing();
       window.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleEscapeCapture, true);
-      window.removeEventListener('resize', handleReposition);
-      window.removeEventListener('scroll', handleReposition, true);
     };
   });
 </script>
@@ -798,6 +793,12 @@
 
   :global(kbd.ps-num.off) {
     visibility: hidden;
+  }
+
+  @media (max-width: 767px) {
+    :global(.ps-option) {
+      min-height: 44px;
+    }
   }
 
   @media (hover: none), (pointer: coarse) {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
+  import { keepSheetOpen, onPlacementChange, placePopover } from '../overlays/popover';
   import { useOverlay } from '../overlays/stack.svelte';
   import { GROUP_EMOJI_CATEGORIES, type GroupEmojiItem } from '../groupEmoji';
 
@@ -31,6 +32,7 @@
   let popoverStyle = $state('');
 
   let popoverEl = $state<HTMLDivElement | null>(null);
+  let bodyEl = $state<HTMLDivElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
 
   const POPOVER_WIDTH = 288;
@@ -116,18 +118,18 @@
     if (!anchorEl || !open) return;
     const rect = anchorEl.getBoundingClientRect();
     const width = Math.min(POPOVER_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2);
-    const estimatedHeight = popoverEl?.offsetHeight || 344;
-
-    const spaceBelow = window.innerHeight - rect.bottom - VIEWPORT_MARGIN - ANCHOR_GAP;
-    const spaceAbove = rect.top - VIEWPORT_MARGIN - ANCHOR_GAP;
-
-    const shouldFlip = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
-    placedAbove = shouldFlip;
-
-    const maxHeight = Math.max(
-      180,
-      Math.min(376, shouldFlip ? spaceAbove : spaceBelow),
-    );
+    // The picker may still be cut short from when there was less room, so add back what its list hides.
+    const wantedHeight = popoverEl
+      ? popoverEl.offsetHeight + (bodyEl ? bodyEl.scrollHeight - bodyEl.clientHeight : 0)
+      : 344;
+    const placement = placePopover(rect, {
+      height: Math.min(wantedHeight, 376),
+      minHeight: 180,
+      maxHeight: 376,
+      margin: VIEWPORT_MARGIN,
+      gap: ANCHOR_GAP,
+    });
+    placedAbove = placement.above;
 
     let left = align === 'right' ? rect.right - width : rect.left;
     left = Math.max(
@@ -135,13 +137,7 @@
       Math.min(left, window.innerWidth - width - VIEWPORT_MARGIN),
     );
 
-    if (shouldFlip) {
-      const bottom = window.innerHeight - rect.top + ANCHOR_GAP;
-      popoverStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;width:${Math.round(width)}px;max-height:${Math.round(maxHeight)}px;`;
-    } else {
-      const top = rect.bottom + ANCHOR_GAP;
-      popoverStyle = `left:${Math.round(left)}px;top:${Math.round(top)}px;width:${Math.round(width)}px;max-height:${Math.round(maxHeight)}px;`;
-    }
+    popoverStyle = `left:${Math.round(left)}px;width:${Math.round(width)}px;${placement.css}`;
   }
 
   function handlePick(emoji: string): void {
@@ -199,6 +195,7 @@
       if (!target) return;
       if (popoverEl?.contains(target) || anchorEl?.contains(target)) return;
       onClose(false);
+      keepSheetOpen(e);
     };
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
@@ -209,20 +206,14 @@
       }
     };
 
-    const handleReposition = () => {
-      updatePosition();
-    };
-
     window.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleEscapeCapture, true);
-    window.addEventListener('resize', handleReposition, { passive: true });
-    window.addEventListener('scroll', handleReposition, { capture: true, passive: true });
+    const stopFollowing = onPlacementChange(updatePosition);
 
     return () => {
+      stopFollowing();
       window.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleEscapeCapture, true);
-      window.removeEventListener('resize', handleReposition);
-      window.removeEventListener('scroll', handleReposition, true);
     };
   });
 </script>
@@ -293,7 +284,7 @@
       </div>
     </div>
 
-    <div class="ep-body">
+    <div bind:this={bodyEl} class="ep-body">
       {#if customEmojiCandidate && !isExactCuratedMatch}
         <button
           type="button"

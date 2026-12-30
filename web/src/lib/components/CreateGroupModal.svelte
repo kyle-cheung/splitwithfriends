@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import EmojiPickerPopover from './EmojiPickerPopover.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -92,6 +92,21 @@
     return parts.join(' · ');
   });
 
+  // Everything the form would send, to tell a part-filled form from an untouched one.
+  let formContents = $derived(
+    JSON.stringify([
+      name.trim(),
+      customEmoji,
+      defaultCurrency,
+      [...availableCurrencies].sort(),
+      defaultSplitType,
+      simplifyDebts,
+      friendInput.trim(),
+      friends,
+    ]),
+  );
+  let openedWith = $state('');
+
   function resetForm(): void {
     name = '';
     customEmoji = '';
@@ -115,6 +130,7 @@
       if (prefill) {
         name = prefill;
       }
+      openedWith = untrack(() => formContents);
     } else if (!open && wasOpen) {
       emojiPickerOpen = false;
     }
@@ -302,6 +318,9 @@
   title="Create group"
   subtitle="Name your group, pick a currency, and add friends."
   size="md"
+  mobile="sheet"
+  dirty={formContents !== openedWith}
+  busy={submitting}
 >
   <form id="create-group-form" class="cg-form" onsubmit={handleSubmit} novalidate>
     {#if errorMessage}
@@ -558,8 +577,8 @@
     </div>
   </form>
 
-  {#snippet footer()}
-    <button type="button" class="btn" onclick={onClose} disabled={submitting}>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" onclick={close} disabled={submitting}>
       Cancel
     </button>
     <button type="submit" form="create-group-form" class="btn btn-primary" disabled={submitting}>
