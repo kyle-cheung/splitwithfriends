@@ -5,6 +5,7 @@ import { expect, expectBackLeaves, fakeViewport, openApp, settled, sheet, test }
 
 const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
 const menu = (page: Page) => page.locator('.ps-menu');
+const balances = (page: Page) => page.locator('.right-panel');
 const openDrawer = (page: Page) => page.getByLabel('Open groups menu').click();
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -12,9 +13,9 @@ const PNG = Buffer.from(
 );
 
 async function openSettle(page: Page): Promise<void> {
-  await page.locator('.mobile-action-bar, body').getByRole('button', { name: 'Balances', exact: true }).first().click();
-  await page.locator('.right-panel').getByText('Jay', { exact: true }).first().click();
-  await page.locator('.right-panel').getByRole('button', { name: /settle/i }).first().click();
+  await page.getByRole('button', { name: 'Balances', exact: true }).first().click();
+  await balances(page).getByText('Jay', { exact: true }).first().click();
+  await balances(page).getByRole('button', { name: /settle/i }).first().click();
 }
 
 async function scanPhoto(page: Page): Promise<void> {
@@ -159,7 +160,7 @@ test.describe('in the app', () => {
     expect(onTop).toBe(true);
     await page.goBack();
     await expect(settle).toBeHidden();
-    await expect(page.getByText('Recent settlements').or(page.locator('.right-panel')).first()).toBeInViewport();
+    await expect(balances(page)).toBeInViewport({ ratio: 0.9 });
   });
 
   test('the settle amount starts filled in and selected', async ({ page }) => {
@@ -341,7 +342,7 @@ test.describe('in the app', () => {
     await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
     await expect(dialog.getByLabel('Item 1 description')).toHaveValue('Ramen');
     await dialog.getByLabel('Expense title').fill('Lunch');
-    await dialog.getByLabel('Item 1 line total').or(dialog.locator('.srm-item-row .srm-money-input')).first().fill('18');
+    await dialog.locator('.srm-item-row .srm-money-input').first().fill('18');
     await dialog.getByRole('button', { name: 'Save expense' }).click();
     await expect(dialog).toBeHidden();
     await expect(prompt(page)).toBeHidden();
@@ -402,6 +403,19 @@ test.describe('in the app', () => {
     await page.goBack();
     await expect(sheet(page, 'Members (4)')).toBeHidden();
   });
+});
+
+test("a menu inside the landing page's phone stays out of history", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // No autoplay to race with.
+  await page.goto('/');
+  const phone = page.locator('.phone-screen');
+  await phone.scrollIntoViewIfNeeded();
+  await phone.locator('[data-demo="qa-trigger"]').click();
+  const length = await page.evaluate(() => history.length);
+  await sheet(page, 'New expense').locator('button.ps-trigger').first().click();
+  await expect(menu(page)).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => history.length)).toBe(length);
 });
 
 test.describe('desktop', () => {
