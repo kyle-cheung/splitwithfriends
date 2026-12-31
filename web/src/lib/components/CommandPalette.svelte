@@ -17,6 +17,7 @@
     icon: IconName;
     emoji?: string;
     active?: boolean;
+    archived?: boolean;
     onSelect: () => void;
   }
 
@@ -122,11 +123,12 @@
       id: `group:${g.id}`,
       section: 'Groups',
       label: g.name,
-      keywords: `switch group ${g.name} ${g.default_currency}`,
+      keywords: `switch group ${g.name} ${g.default_currency}${g.status === 'archived' ? ' archived' : ''}`,
       meta: g.default_currency,
       icon: 'users',
       emoji: resolveGroupEmoji(g),
       active: g.id === activeGroupId,
+      archived: g.status === 'archived',
       onSelect: () => onSelectGroup(g.id),
     })),
   );
@@ -485,6 +487,9 @@
                   {#if row.item.active}
                     <span class="cp-active-pill">Current</span>
                   {/if}
+                  {#if row.item.archived}
+                    <span class="cp-archived-pill">Archived</span>
+                  {/if}
                 </span>
 
                 <span class="cp-row-right">
@@ -683,6 +688,18 @@
     color: var(--pos-ink);
     background: var(--pos-bg);
     padding: 1px 6px;
+    border-radius: var(--radius-full);
+    flex-shrink: 0;
+  }
+
+  :global(.cp-archived-pill) {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    background: var(--bg-sidebar);
+    border: 1px solid var(--border-hairline);
+    padding: 0 6px;
+    line-height: 16px;
     border-radius: var(--radius-full);
     flex-shrink: 0;
   }

@@ -47,7 +47,9 @@
     | 'share'
     | 'image'
     | 'sparkles'
-    | 'alert-triangle';
+    | 'alert-triangle'
+    | 'archive'
+    | 'unarchive';
 
   interface Props {
     name: IconName;
@@ -255,6 +257,16 @@
     <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
     <line x1="12" y1="9" x2="12" y2="13" />
     <line x1="12" y1="17" x2="12.01" y2="17" />
+  {:else if name === 'archive'}
+    <rect x="2" y="3" width="20" height="5" rx="1" />
+    <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+    <path d="M10 12h4" />
+  {:else if name === 'unarchive'}
+    <rect x="2" y="3" width="20" height="5" rx="1" />
+    <path d="M4 8v11a2 2 0 0 0 2 2h2" />
+    <path d="M20 8v11a2 2 0 0 1-2 2h-2" />
+    <path d="m9 15 3-3 3 3" />
+    <path d="M12 12v9" />
   {/if}
 </svg>
 

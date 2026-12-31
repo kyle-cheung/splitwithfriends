@@ -78,6 +78,8 @@
   let removingMemberId = $state<string | null>(null);
 
   let activeGroup = $derived(appState.activeGroup);
+  let isArchived = $derived(activeGroup?.status === 'archived');
+  let archivingGroup = $state(false);
   let memberBadgeMap = $derived(buildMemberBadgeMap(appState.members));
   let visibleMembers = $derived(appState.members.slice(0, 4));
   let overflowCount = $derived(Math.max(0, appState.members.length - 4));
@@ -463,6 +465,30 @@
     });
   }
 
+  async function handleToggleArchive(): Promise<void> {
+    const group = activeGroup;
+    if (!group || archivingGroup) return;
+    const shouldArchive = group.status !== 'archived';
+    archivingGroup = true;
+    defaultsOpen = false;
+    try {
+      if (shouldArchive) {
+        await appState.archiveGroup(group.id);
+      } else {
+        await appState.unarchiveGroup(group.id);
+      }
+    } catch (err) {
+      toast.error(
+        extractErrorMessage(
+          err,
+          shouldArchive ? 'Could not archive group' : 'Could not unarchive group',
+        ),
+      );
+    } finally {
+      archivingGroup = false;
+    }
+  }
+
   function handleSplitKeydown(e: KeyboardEvent): void {
     const step =
       e.key === 'ArrowRight' || e.key === 'ArrowDown'
@@ -614,6 +640,10 @@
           <circle cx="15.5" cy="17" r="3" />
         </svg>
       </button>
+
+      {#if isArchived}
+        <span class="gh-state-chip">Archived</span>
+      {/if}
 
       <div class="gh-summary {summaryFlashText ? 'flash' : ''}" aria-live="polite">
         <span class="gh-summary-text mono-num">{summaryFlashText ?? headerDefaultsSummary}</span>
@@ -799,6 +829,22 @@
           </button>
         {/each}
       </div>
+    </div>
+
+    <!-- Row 4: Personal Archive / Unarchive -->
+    <div class="gs-archive-wrap">
+      <button
+        type="button"
+        class="gs-archive-item"
+        disabled={archivingGroup}
+        onclick={handleToggleArchive}
+      >
+        <Icon name={isArchived ? 'unarchive' : 'archive'} size={14} class="gs-archive-ic" />
+        <span class="gs-archive-copy">
+          <span class="gs-label">{isArchived ? 'Unarchive group' : 'Archive group'}</span>
+          <span class="gs-help">Only hides it for you</span>
+        </span>
+      </button>
     </div>
   </div>
 </PopoverSheet>
@@ -1100,6 +1146,19 @@
     transform: translateX(-7px);
   }
 
+  .gh-state-chip {
+    margin-left: 8px;
+    flex-shrink: 0;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 17px;
+    padding: 0 7px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-sidebar);
+    color: var(--ink-secondary);
+  }
+
   .gh-summary {
     display: inline-flex;
     align-items: center;
@@ -1132,9 +1191,9 @@
     text-overflow: ellipsis;
   }
 
-  .gh-tune-btn:hover + .gh-summary,
-  .gh-tune-btn:focus-visible + .gh-summary,
-  .gh-tune-btn.open + .gh-summary,
+  .gh-tune-btn:hover ~ .gh-summary,
+  .gh-tune-btn:focus-visible ~ .gh-summary,
+  .gh-tune-btn.open ~ .gh-summary,
   .gh-summary.flash {
     opacity: 1;
     transform: none;
@@ -1393,6 +1452,47 @@
       var(--shadow-xs);
   }
 
+  :global(.gh-settings-panel .gs-archive-wrap) {
+    border-top: 1px solid var(--border-hairline);
+    padding: 4px;
+  }
+
+  :global(.gh-settings-panel .gs-archive-item) {
+    width: 100%;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 7px 10px;
+    text-align: left;
+    border-radius: 5px;
+    transition: background var(--dur-fast) ease;
+  }
+
+  :global(.gh-settings-panel .gs-archive-item:hover:not(:disabled)) {
+    background: var(--bg-hover);
+  }
+
+  :global(.gh-settings-panel .gs-archive-item:focus-visible) {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  :global(.gh-settings-panel .gs-archive-item:disabled) {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  :global(.gh-settings-panel .gs-archive-ic) {
+    margin-top: 1px;
+    color: var(--ink-secondary);
+  }
+
+  :global(.gh-settings-panel .gs-archive-copy) {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
   /* Members popover */
   :global(.gh-panel .members-list) {
     max-height: 260px;
@@ -1557,6 +1657,15 @@
       height: 44px;
     }
 
+    :global(.gh-panel .gs-archive-wrap) {
+      padding: 8px 0 0;
+    }
+
+    :global(.gh-panel .gs-archive-item) {
+      min-height: 44px;
+      padding: 8px 0;
+    }
+
     :global(.gh-panel .members-list) {
       max-height: none;
       padding: 0;
@@ -1613,6 +1722,10 @@
       width: 44px;
       height: 44px;
       margin-left: 0;
+    }
+
+    .gh-state-chip {
+      margin-left: 2px;
     }
 
     .gh-title-btn {

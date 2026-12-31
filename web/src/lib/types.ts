@@ -3,6 +3,7 @@ export type SplitType = DefaultSplitType | 'itemized';
 export type SplitScope = 'all_group' | 'selected_members';
 export type MemberAccessScope = 'group' | 'expense_only';
 export type MemberRole = 'owner' | 'member';
+export type GroupStatus = 'active' | 'archived';
 export type FxSource = 'manual' | 'auto' | null;
 export type PaymentMethod = '' | 'etransfer' | 'venmo' | 'zelle' | 'cashapp' | 'cash';
 
@@ -55,6 +56,8 @@ export interface Group {
   default_currency: string;
   available_currencies: string[];
   default_split_type: DefaultSplitType;
+  status: GroupStatus;
+  last_activity_at: string;
   invite_token?: string;
   created_by: string;
   created_at: string;
