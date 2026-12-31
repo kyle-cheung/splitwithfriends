@@ -489,7 +489,7 @@ export function getTokyoMapData(): TokyoMapData {
       rotateDeg,
       cx,
       cy,
-      fill: '#e3e8e5',
+      fill: 'rgba(17, 24, 39, 0.045)',
       strokeOpacity: 0.08,
     };
   };
@@ -698,7 +698,7 @@ export function getDowntownMapData(): DowntownMapData {
     rotateDeg: (angleUpper * 180) / Math.PI,
     cx: p[0],
     cy: p[1],
-    fill: '#e8eae5',
+    fill: 'rgba(17, 24, 39, 0.045)',
     strokeOpacity: 0.09,
   });
 

@@ -161,13 +161,17 @@
       if (!ctx) throw new Error('No 2D canvas');
       ctx.drawImage(source, 0, 0, width, height);
       const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!png) throw new Error('Canvas export failed');
+      if (!png || destroyed) throw new Error('Canvas export cancelled');
       const url = URL.createObjectURL(png);
       rasterUrls.push(url);
       // Decode before swapping, so the map never blinks while the bitmap loads
       const ready = new Image();
       ready.src = url;
       await ready.decode();
+      if (destroyed) {
+        URL.revokeObjectURL(url);
+        throw new Error('Destroyed during decode');
+      }
       return url;
     } finally {
       URL.revokeObjectURL(svgUrl);
@@ -297,33 +301,51 @@
               <image href={tokyoRaster} x="-700" y="-550" width="1400" height="1100" />
             {:else}
               <g bind:this={tokyoBaseEl}>
-                <path
-                  d={tokyoMap.fabric.baseD}
-                  fill="#ffffff"
-                  fill-opacity="0.42"
-                  stroke="#111827"
-                  stroke-opacity="0.085"
-                  stroke-width="0.6"
-                />
-                <path d={tokyoMap.fabric.solidD} fill="#111827" fill-opacity="0.03" />
+                <mask id="tokyo-parks-cutout">
+                  <rect x="-700" y="-550" width="1400" height="1100" fill="#ffffff" />
+                  {#each tokyoMap.parks as park, i (i)}
+                    <rect
+                      x={park.x.toFixed(1)}
+                      y={park.y.toFixed(1)}
+                      width={park.width}
+                      height={park.height}
+                      rx={park.rx}
+                      transform="rotate({park.rotateDeg.toFixed(1)} {park.cx.toFixed(1)} {park.cy.toFixed(1)})"
+                      fill="#000000"
+                    />
+                  {/each}
+                </mask>
 
-                <path
-                  d={tokyoMap.roadsD}
-                  fill="none"
-                  stroke="#eef0f3"
-                  stroke-width="4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d={tokyoMap.roadsD}
-                  fill="none"
-                  stroke="#111827"
-                  stroke-opacity="0.07"
-                  stroke-width="0.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
+                <g mask="url(#tokyo-parks-cutout)">
+                  <path
+                    d={tokyoMap.fabric.baseD}
+                    fill="#ffffff"
+                    fill-opacity="0.42"
+                    stroke="#111827"
+                    stroke-opacity="0.085"
+                    stroke-width="0.6"
+                  />
+                  <path d={tokyoMap.fabric.solidD} fill="#111827" fill-opacity="0.03" />
+
+                  <path
+                    d={tokyoMap.roadsD}
+                    fill="none"
+                    stroke="#ffffff"
+                    stroke-opacity="0.58"
+                    stroke-width="4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d={tokyoMap.roadsD}
+                    fill="none"
+                    stroke="#111827"
+                    stroke-opacity="0.07"
+                    stroke-width="0.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </g>
 
                 {#each tokyoMap.parks as park, i (i)}
                   <rect
@@ -343,12 +365,13 @@
                 <path
                   d={tokyoMap.riverD}
                   fill="none"
-                  stroke="#dfe4ea"
+                  stroke="#111827"
+                  stroke-opacity="0.055"
                   stroke-width="17"
                   stroke-linecap="round"
                   stroke-linejoin="round"
                 />
-                <path d={tokyoMap.bayD} fill="#e1e6eb" />
+                <path d={tokyoMap.bayD} fill="#111827" fill-opacity="0.055" />
                 <clipPath id={tokyoMap.bayClipId}>
                   <path d={tokyoMap.bayD} />
                 </clipPath>
@@ -375,7 +398,8 @@
                 <path
                   d={tokyoMap.railLinesD}
                   fill="none"
-                  stroke="#eef0f3"
+                  stroke="#ffffff"
+                  stroke-opacity="0.62"
                   stroke-width="3.4"
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -393,7 +417,8 @@
                 <path
                   d={tokyoMap.loopD}
                   fill="none"
-                  stroke="#f6f7f9"
+                  stroke="#ffffff"
+                  stroke-opacity="0.78"
                   stroke-width="7"
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -410,7 +435,8 @@
                 <path
                   d={tokyoMap.loopD}
                   fill="none"
-                  stroke="#f6f7f9"
+                  stroke="#ffffff"
+                  stroke-opacity="0.86"
                   stroke-width="1.5"
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -457,48 +483,65 @@
                 <clipPath id={downtownMap.lowerClipId}>
                   <path d={downtownMap.lowerClipD} />
                 </clipPath>
+                <mask id="downtown-squares-cutout">
+                  <rect x="-700" y="-550" width="1400" height="1100" fill="#ffffff" />
+                  {#each downtownMap.squares as sq, i (i)}
+                    <rect
+                      x={sq.x.toFixed(1)}
+                      y={sq.y.toFixed(1)}
+                      width={sq.width}
+                      height={sq.height}
+                      rx={sq.rx}
+                      transform="rotate({sq.rotateDeg.toFixed(1)} {sq.cx.toFixed(1)} {sq.cy.toFixed(1)})"
+                      fill="#000000"
+                    />
+                  {/each}
+                </mask>
 
-                <g clip-path="url(#{downtownMap.upperClipId})">
+                <g mask="url(#downtown-squares-cutout)">
+                  <g clip-path="url(#{downtownMap.upperClipId})">
+                    <path
+                      d={downtownMap.upperFabric.baseD}
+                      fill="#ffffff"
+                      fill-opacity="0.42"
+                      stroke="#111827"
+                      stroke-opacity="0.085"
+                      stroke-width="0.6"
+                    />
+                    <path d={downtownMap.upperFabric.solidD} fill="#111827" fill-opacity="0.03" />
+                  </g>
+
+                  <g clip-path="url(#{downtownMap.lowerClipId})">
+                    <path
+                      d={downtownMap.lowerFabric.baseD}
+                      fill="#ffffff"
+                      fill-opacity="0.42"
+                      stroke="#111827"
+                      stroke-opacity="0.085"
+                      stroke-width="0.6"
+                    />
+                    <path d={downtownMap.lowerFabric.solidD} fill="#111827" fill-opacity="0.03" />
+                  </g>
+
                   <path
-                    d={downtownMap.upperFabric.baseD}
-                    fill="#ffffff"
-                    fill-opacity="0.42"
-                    stroke="#111827"
-                    stroke-opacity="0.085"
-                    stroke-width="0.6"
+                    d={downtownMap.avenueD}
+                    fill="none"
+                    stroke="#ffffff"
+                    stroke-opacity="0.58"
+                    stroke-width="9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
                   />
-                  <path d={downtownMap.upperFabric.solidD} fill="#111827" fill-opacity="0.03" />
-                </g>
-
-                <g clip-path="url(#{downtownMap.lowerClipId})">
                   <path
-                    d={downtownMap.lowerFabric.baseD}
-                    fill="#ffffff"
-                    fill-opacity="0.42"
+                    d={downtownMap.avenueD}
+                    fill="none"
                     stroke="#111827"
-                    stroke-opacity="0.085"
-                    stroke-width="0.6"
+                    stroke-opacity="0.1"
+                    stroke-width="0.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
                   />
-                  <path d={downtownMap.lowerFabric.solidD} fill="#111827" fill-opacity="0.03" />
                 </g>
-
-                <path
-                  d={downtownMap.avenueD}
-                  fill="none"
-                  stroke="#f1f0f0"
-                  stroke-width="9"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d={downtownMap.avenueD}
-                  fill="none"
-                  stroke="#111827"
-                  stroke-opacity="0.1"
-                  stroke-width="0.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
 
                 {#each downtownMap.squares as sq, i (i)}
                   <rect
@@ -515,10 +558,11 @@
                   />
                 {/each}
 
-                <path d={downtownMap.waterFillD} fill="#e4e7ee" />
+                <path d={downtownMap.waterFillD} fill="#111827" fill-opacity="0.055" />
                 <path
                   d={downtownMap.piersD}
-                  fill="#f1f1f2"
+                  fill="#ffffff"
+                  fill-opacity="0.52"
                   stroke="#111827"
                   stroke-opacity="0.16"
                   stroke-width="0.6"
@@ -544,7 +588,8 @@
             <path
               d={downtownMap.routeD}
               fill="none"
-              stroke="#f8f7f6"
+              stroke="#ffffff"
+              stroke-opacity="0.72"
               stroke-width="7"
               stroke-linecap="round"
               stroke-linejoin="round"
@@ -704,15 +749,15 @@
 
   /* Each scene's paper colour, so map label halos blend into its tint */
   .landing-root[data-scene='dinner'] {
-    --paper: #f6f3ef;
+    --paper: #f6eee4;
   }
 
   .landing-root[data-scene='tokyo'] {
-    --paper: #eef0f3;
+    --paper: #eaf0f6;
   }
 
   .landing-root[data-scene='night'] {
-    --paper: #eceef6;
+    --paper: #e8e5f5;
   }
 
   .paper-tint,
@@ -727,7 +772,7 @@
   /* Crossfading whole layers is an opacity change the compositor handles, not a gradient repaint */
   .paper-tint {
     opacity: 0;
-    transition: opacity 1.1s ease;
+    transition: opacity 0.65s ease;
   }
 
   .landing-root[data-scene='dinner'] .tint-dinner,
@@ -736,27 +781,28 @@
     opacity: 1;
   }
 
-  /* Warm candlelight around the phone, on ivory paper */
+  /* Warm amber candlelight around the phone, on toasted parchment paper */
   .tint-dinner {
     background:
-      radial-gradient(46% 62% at var(--cx) 52%, #f6e6d5 0%, rgba(246, 230, 213, 0) 72%),
-      radial-gradient(70% 90% at 92% 100%, #f8ede2 0%, rgba(248, 237, 226, 0) 70%),
-      radial-gradient(90% 110% at 24% 40%, #faf8f5 0%, #f6f3ef 58%, #f0ebe5 100%);
+      radial-gradient(54% 68% at var(--cx) 50%, #f4d3b0 0%, rgba(244, 211, 176, 0) 72%),
+      radial-gradient(75% 92% at 96% 100%, #f6dec2 0%, rgba(246, 222, 194, 0) 72%),
+      radial-gradient(95% 110% at 18% 36%, #fdf9f3 0%, #f6eee4 54%, #ecdcc9 100%);
   }
 
-  /* Crisp, cool daylight with a faint blue wash behind the Yamanote loop */
+  /* Crisp sky-blue Tokyo daylight behind the Yamanote loop */
   .tint-tokyo {
     background:
-      radial-gradient(44% 60% at var(--cx) 50%, #e3ecf7 0%, rgba(227, 236, 247, 0) 70%),
-      radial-gradient(90% 110% at 24% 40%, #f8f9fb 0%, #eff1f4 52%, #e6e9ed 100%);
+      radial-gradient(52% 66% at var(--cx) 48%, #c5dcf7 0%, rgba(197, 220, 247, 0) 72%),
+      radial-gradient(70% 88% at 94% 8%, #d6e7fa 0%, rgba(214, 231, 250, 0) 70%),
+      radial-gradient(95% 110% at 18% 36%, #f6f9fd 0%, #eaf1f8 54%, #dce6f2 100%);
   }
 
-  /* Twilight indigo and violet, like a cocktail lounge, on slate-lavender paper */
+  /* Twilight periwinkle and violet cocktail lounge on lavender-slate paper */
   .tint-night {
     background:
-      radial-gradient(50% 64% at var(--cx) 46%, #dde2f8 0%, rgba(221, 226, 248, 0) 72%),
-      radial-gradient(70% 90% at 100% 0%, #e8ddf6 0%, rgba(232, 221, 246, 0) 70%),
-      radial-gradient(90% 110% at 24% 40%, #f2f2f9 0%, #eaeaf6 56%, #e3e5f1 100%);
+      radial-gradient(56% 70% at var(--cx) 46%, #c8c5f2 0%, rgba(200, 197, 242, 0) 72%),
+      radial-gradient(75% 92% at 100% 0%, #dec4f0 0%, rgba(222, 196, 240, 0) 70%),
+      radial-gradient(95% 110% at 18% 36%, #f2effa 0%, #e7e3f5 54%, #d6d1ec 100%);
   }
 
   .paper-grain {

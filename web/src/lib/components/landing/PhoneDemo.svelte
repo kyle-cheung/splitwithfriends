@@ -450,6 +450,11 @@
     else if (receiptExpenseId !== null) closeReceipt();
     else if (panelOpen) closePanel();
     else if (!quickAddRef?.handleEscape?.()) return;
+    if (e.isTrusted) {
+      awaitingFirstRun = false;
+      if (playing || choreo.isPaused) stopForTakeover();
+      else looping = false;
+    }
     e.preventDefault();
   }
 

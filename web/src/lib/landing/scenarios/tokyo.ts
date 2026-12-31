@@ -49,6 +49,8 @@ function seed(): ScenarioState {
     default_currency: 'USD',
     available_currencies: ['JPY', 'USD'],
     default_split_type: 'equal',
+    status: 'active',
+    last_activity_at: createdAt,
     created_by: 'u-demo-m-you',
     created_at: createdAt,
     members,

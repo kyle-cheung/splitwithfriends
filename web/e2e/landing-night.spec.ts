@@ -8,7 +8,7 @@ const rows = (page: Page) => phoneScreen(page).locator('.phone-list [data-demo^=
 const composer = (page: Page) => sheet(page, 'New expense');
 const member = (page: Page, id: string) => composer(page).locator(`[data-demo="split-member-${id}"]`);
 const EVERYONE = ['m-julian', 'm-joe', 'm-jay', 'm-eric', 'm-sal', 'm-sandi'] as const;
-const STAYED = EVERYONE.filter((id) => id !== 'm-sandi');
+const STAYED = EVERYONE.filter((id) => id !== 'm-eric');
 /** The member's whole row, which holds the checkbox and the share beside it. */
 const memberRow = (page: Page, id: string) => member(page, id).locator('..');
 
@@ -32,7 +32,7 @@ async function pickNightOut(page: Page): Promise<void> {
     .getByRole('radiogroup', { name: 'Live phone demo scenario' })
     .getByRole('radio', { name: 'Night out' })
     .click();
-  await expect(phoneScreen(page).locator('.phone-gh-name')).toHaveText('Night Out');
+  await expect(phoneScreen(page).locator('.phone-gh-name')).toHaveText('Brewskis');
 }
 
 async function expectInside(inner: Locator, outer: Locator): Promise<void> {
@@ -49,7 +49,7 @@ const VIEWPORTS = [
 ] as const;
 
 for (const vp of VIEWPORTS) {
-  test(`Night out plays through at ${vp.name}: Sandi leaves the split, without calling the API`, async ({ page }) => {
+  test(`Night out plays through at ${vp.name}: Eric leaves the split, without calling the API`, async ({ page }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.goto('/');
@@ -57,22 +57,22 @@ for (const vp of VIEWPORTS) {
     await phoneScreen(page).scrollIntoViewIfNeeded();
     await pickNightOut(page);
 
-    // The resting list already says Sandi went home without Julian, who is holding the phone
+    // The resting list already says Eric left early without Julian, who is holding the phone
     await expect(phoneScreen(page).locator('.phone-gh')).toContainText('Julian, Joe, Jay, Eric, Sal, Sandi');
-    await expect(rows(page).first()).toContainText('Sandi’s ride home');
+    await expect(rows(page).first()).toContainText('Eric’s ride home');
     await expect(rows(page).first()).toContainText('You weren’t in this split');
 
     // Six people at $15.00, all of them on screen
-    await expect(member(page, 'm-sandi')).toBeVisible({ timeout: 20_000 });
+    await expect(member(page, 'm-eric')).toBeVisible({ timeout: 20_000 });
     await expect(composer(page).locator('[data-demo="qa-payer"]')).toHaveAccessibleName('Paid by Joe');
     for (const id of EVERYONE) {
       await expect(memberRow(page, id)).toContainText('$15.00');
     }
 
-    // Sandi comes out and the other five become $18.00. The tap scrolled her row into view.
-    await expect(member(page, 'm-sandi')).toHaveAttribute('aria-checked', 'false', { timeout: 5_000 });
-    await expectInside(member(page, 'm-sandi'), phoneScreen(page));
-    await expect(memberRow(page, 'm-sandi')).toContainText('–');
+    // Eric comes out and the other five become $18.00
+    await expect(member(page, 'm-eric')).toHaveAttribute('aria-checked', 'false', { timeout: 5_000 });
+    await expectInside(member(page, 'm-eric'), phoneScreen(page));
+    await expect(memberRow(page, 'm-eric')).toContainText('–');
     for (const id of STAYED) {
       await expect(memberRow(page, id)).toContainText('$18.00');
     }
@@ -81,7 +81,7 @@ for (const vp of VIEWPORTS) {
 
     // Added: the new row sits on top, the ride just below it
     await expect(composer(page)).toBeHidden({ timeout: 5_000 });
-    await expect(rows(page).first()).toContainText('Nightcap');
+    await expect(rows(page).first()).toContainText('Sapporo pitchers');
     await expect(rows(page).first()).toContainText('$90.00');
     await expect(rows(page).first()).toContainText('Joe lent you $18.00');
     await expect(rows(page).nth(1)).toContainText('You weren’t in this split');
@@ -94,23 +94,23 @@ for (const vp of VIEWPORTS) {
   });
 }
 
-test('tapping the split while Night out plays hands it over with Sandi still in', async ({ page }) => {
+test('tapping the split while Night out plays hands it over with Eric still in', async ({ page }) => {
   await page.goto('/');
   await phoneScreen(page).scrollIntoViewIfNeeded();
   await pickNightOut(page);
 
-  // The script holds on the six-way split before it reaches Sandi, so this tap lands first
-  await expect(member(page, 'm-sandi')).toBeVisible({ timeout: 20_000 });
+  // The script holds on the six-way split before it reaches Eric, so this tap lands first
+  await expect(member(page, 'm-eric')).toBeVisible({ timeout: 20_000 });
   await member(page, 'm-jay').click();
   await expect(playing(page)).toHaveCount(0);
   await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
 
   await page.waitForTimeout(3_000);
-  await expect(member(page, 'm-sandi')).toHaveAttribute('aria-checked', 'true');
+  await expect(member(page, 'm-eric')).toHaveAttribute('aria-checked', 'true');
   await expect(member(page, 'm-jay')).toHaveAttribute('aria-checked', 'false');
-  await expect(memberRow(page, 'm-sandi')).toContainText('$18.00');
+  await expect(memberRow(page, 'm-eric')).toContainText('$18.00');
   await expect(composer(page)).toBeVisible();
-  await expect(rows(page).first()).toContainText('Sandi’s ride home');
+  await expect(rows(page).first()).toContainText('Eric’s ride home');
 });
 
 test('under reduced motion, Night out rests on a list that tells the story by itself', async ({ page }) => {
@@ -123,7 +123,7 @@ test('under reduced motion, Night out rests on a list that tells the story by it
   await expect(playing(page)).toHaveCount(0);
   await expect(composer(page)).toHaveCount(0);
   await expect(rows(page)).toHaveCount(4);
-  await expect(rows(page).first()).toContainText('Sandi’s ride home');
+  await expect(rows(page).first()).toContainText('Eric’s ride home');
   await expect(rows(page).first()).toContainText('You weren’t in this split');
   await expect(rows(page).nth(1)).toContainText('Joe lent you $20.00');
   await expect(rows(page).nth(2)).toContainText('Sandi lent you $18.00');

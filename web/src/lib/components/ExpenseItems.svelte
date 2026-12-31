@@ -324,6 +324,7 @@
   const menuOverlay = useOverlay(() => ({
     open: menuOpen && showOverflowMenu,
     onClose: closeMenu,
+    back: usesHistory(rootEl),
     dirty: mobileViewport.current && addingPerson && newPersonName.trim() !== '',
     busy: submittingPerson || resettingLink || deletingExpense,
   }));

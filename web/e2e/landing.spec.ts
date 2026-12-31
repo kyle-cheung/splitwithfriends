@@ -68,8 +68,8 @@ test('each scenario plays its own script, in order, then loops, without calling 
   await expect(groupName(page)).toHaveText('Tokyo Trip', { timeout: 20_000 });
   await expect(listRow(page, 'Ramen in Ebisu')).toBeAttached({ timeout: 30_000 });
 
-  await expect(groupName(page)).toHaveText('Night Out', { timeout: 30_000 });
-  await expect(listRow(page, 'Nightcap')).toBeAttached({ timeout: 30_000 });
+  await expect(groupName(page)).toHaveText('Brewskis', { timeout: 30_000 });
+  await expect(listRow(page, 'Sapporo pitchers')).toBeAttached({ timeout: 30_000 });
 
   await expect(groupName(page)).toHaveText('Friday dinner', { timeout: 30_000 });
   expect(calls).toEqual([]);
@@ -213,10 +213,10 @@ test('under reduced motion nothing plays and the first scenario rests on its lis
 test('tapping the phone while it plays hands it over where it was', async ({ page }) => {
   await page.goto('/');
   await phoneScreen(page).scrollIntoViewIfNeeded();
-  await pickScenario(page, 'Night out', 'Night Out');
+  await pickScenario(page, 'Night out', 'Brewskis');
   const composer = sheet(page, 'New expense');
   const title = composer.locator('[data-demo="qa-title"]');
-  await expect(title).toHaveValue(/N/, { timeout: 20_000 });
+  await expect(title).toHaveValue(/S/, { timeout: 20_000 });
   await title.click();
   await expect(playing(page)).toHaveCount(0);
   await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
@@ -267,7 +267,7 @@ test("the demo's expense form opens, cancels and closes inside its phone", async
   await page.goto('/');
   const phone = phoneScreen(page);
   await phone.scrollIntoViewIfNeeded();
-  await pickScenario(page, 'Night out', 'Night Out');
+  await pickScenario(page, 'Night out', 'Brewskis');
   await phone.locator('.phone-list .et-mobile [role="button"], .phone-list .et-m-row').first().click();
   const detail = phone.getByRole('dialog', { name: 'Expense details' });
   await detail.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -286,7 +286,7 @@ test("a finger on the composer's top stops the demo; one on the list doesn't", a
   await page.goto('/');
   const phone = phoneScreen(page);
   await phone.scrollIntoViewIfNeeded();
-  await pickScenario(page, 'Night out', 'Night Out');
+  await pickScenario(page, 'Night out', 'Brewskis');
   await expect(sheet(page, 'New expense')).toBeVisible({ timeout: 20_000 });
   // Playwright's WebKit can't drag with touch. A drag is a touch that never becomes a click, so drop the click.
   await page.evaluate(() => window.addEventListener('click', (e) => e.stopImmediatePropagation(), true));
@@ -305,12 +305,12 @@ test('pausing and pressing play resumes from where it stopped, unless the visito
   await page.goto('/');
   const phone = phoneScreen(page);
   await phone.scrollIntoViewIfNeeded();
-  await pickScenario(page, 'Night out', 'Night Out');
+  await pickScenario(page, 'Night out', 'Brewskis');
 
   const composer = sheet(page, 'New expense');
   const title = composer.locator('[data-demo="qa-title"]');
-  // Let the script type at least a few characters of "Nightcap", then pause
-  await expect(title).toHaveValue(/^Ni/, { timeout: 20_000 });
+  // Let the script type at least a few characters of "Sapporo pitchers", then pause
+  await expect(title).toHaveValue(/^Sa/, { timeout: 20_000 });
   await page.getByRole('button', { name: 'Pause demo' }).click();
   await expect(playing(page)).toHaveCount(0);
   await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
@@ -325,8 +325,8 @@ test('pausing and pressing play resumes from where it stopped, unless the visito
   await page.getByRole('button', { name: 'Play demo' }).click();
   await expect(playing(page)).toHaveCount(1);
   await expect(composer).toBeVisible();
-  await expect(title).toHaveValue('Nightcap', { timeout: 10_000 });
-  await expect(listRow(page, 'Nightcap')).toBeAttached({ timeout: 20_000 });
+  await expect(title).toHaveValue('Sapporo pitchers', { timeout: 10_000 });
+  await expect(listRow(page, 'Sapporo pitchers')).toBeAttached({ timeout: 20_000 });
 
   // Pausing and then tapping inside the phone takes over, so Play restarts cleanly
   await pickScenario(page, 'Dinner', 'Friday dinner');
