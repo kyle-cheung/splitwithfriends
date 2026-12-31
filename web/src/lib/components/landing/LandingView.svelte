@@ -728,6 +728,7 @@
     --capsule-natural: 300px;
     --u: min(calc(100vw / 1280), calc(100vh / 720));
     --cx: 76.5%;
+    --foot-h: 44px; /* FOOTER_BAR_HEIGHT */
     position: relative;
     min-height: 100dvh;
     width: 100%;
@@ -828,10 +829,10 @@
     width: 100%;
   }
 
-  /* Map backdrop */
+  /* Map backdrop: runs under the footer bar so the map has no seam where the bar starts */
   .map-backdrop {
     position: absolute;
-    inset: 0;
+    inset: 0 0 calc(-1 * var(--foot-h));
     overflow: hidden;
     pointer-events: none;
     -webkit-mask-image: linear-gradient(
@@ -852,7 +853,8 @@
   .map-pulse {
     position: absolute;
     left: var(--cx);
-    top: 50%;
+    /* Centred on the stage area, which excludes the footer bar the backdrop runs under */
+    top: calc(50% - var(--foot-h) / 2);
     width: 1400px;
     height: 1100px;
     margin: -550px 0 0 -700px;
@@ -1218,12 +1220,10 @@
     position: relative;
     z-index: 4;
     flex-shrink: 0;
-    height: 44px;
+    height: var(--foot-h);
     display: flex;
     align-items: center;
     justify-content: center;
-    border-top: 1px solid rgba(17, 24, 39, 0.06);
-    background: rgba(255, 255, 255, 0.34);
   }
 
   /* Matches LegalLinks' footer links */
@@ -1247,12 +1247,13 @@
   /* ── Stacked / Mobile & Portrait Layout ────────────────────────────── */
   .landing-root.is-stacked {
     --cx: 50%;
+    --stack-pad: 20px; /* the hero's side padding, which the map and footer bleed back out through */
   }
 
   .landing-root.is-stacked .landing-hero {
     height: auto;
     min-height: 100dvh;
-    padding: 0 20px;
+    padding: 0 var(--stack-pad);
     overflow: visible;
   }
 
@@ -1282,8 +1283,8 @@
     height: auto;
     min-height: 44px;
     flex-wrap: wrap;
-    margin: auto -20px 0;
-    padding: 0 20px env(safe-area-inset-bottom, 0px);
+    margin: auto calc(-1 * var(--stack-pad)) 0;
+    padding: 0 var(--stack-pad) env(safe-area-inset-bottom, 0px);
   }
 
 
@@ -1371,20 +1372,27 @@
     top: auto;
   }
 
+  /* Full-bleed past the hero's side padding, so the map has no edge beside the phone. It ends at the stage, above
+     the in-flow footer, so it fades out over its last 72px instead of stopping in a line */
   .landing-root.is-stacked .map-backdrop {
+    inset: 0 calc(-1 * var(--stack-pad));
     -webkit-mask-image: linear-gradient(
       180deg,
       transparent 0%,
       transparent 20%,
       rgba(0, 0, 0, 0.45) 31%,
-      #000000 44%
+      #000000 44%,
+      #000000 calc(100% - 72px),
+      transparent 100%
     );
     mask-image: linear-gradient(
       180deg,
       transparent 0%,
       transparent 20%,
       rgba(0, 0, 0, 0.45) 31%,
-      #000000 44%
+      #000000 44%,
+      #000000 calc(100% - 72px),
+      transparent 100%
     );
   }
 
