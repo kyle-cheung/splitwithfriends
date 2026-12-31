@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -6,10 +7,13 @@
   import { api, APIError } from '../api/client';
   import {
     CURRENCY_LIST,
+    MAX_AMOUNT_MINOR,
     formatMinor,
     getCurrencyInfo,
+    isSupportedCurrency,
     minorToInputString,
-    parseToMinor,
+    normalizeAmountInputForCurrency,
+    parseAmountInput,
     amountPlaceholder,
   } from '../currency';
   import { compressReceiptImage } from '../imageCompress';
@@ -70,7 +74,14 @@
   }
 
   const NEW_GROUP_VALUE = '__new__';
-  const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
+  const MATH_DISCREPANCY_CODES = new Set([
+    'SUBTOTAL_MISMATCH',
+    'TOTAL_MISMATCH',
+    'ITEM_PRICE_MISMATCH',
+    'INVALID_AMOUNT_FIELD',
+    'NEGATIVE_COMPUTED_TOTAL',
+    'NO_ITEMS_EXTRACTED',
+  ]);
 
   function generateIdempotencyKey(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -139,8 +150,8 @@
   let title = $state('');
   let expenseDate = $state('');
   let currency = $state('USD');
+  let scanCurrency = $state<string | null>(null);
   let detectedCurrency = $state<string | null>(null);
-  let mismatchAcknowledged = $state(false);
   let paidByMemberId = $state('');
   let taxInput = $state('');
   let tipInput = $state('');
@@ -180,7 +191,6 @@
   let scanSeq = 0;
   let scanAbortController: AbortController | null = null;
   let draftIdempotencyKey = '';
-  let lastDestinationGroupId = '';
 
   function abortPendingScan(): void {
     scanSeq += 1;
@@ -362,22 +372,47 @@
     void processImageFile(file);
   }
 
+  function normalizeAllowedCurrencies(group: Group): string[] {
+    const raw =
+      group.available_currencies && group.available_currencies.length > 0
+        ? group.available_currencies
+        : [group.default_currency];
+    const unique = Array.from(new Set(raw.map((c) => c.trim().toUpperCase()).filter(Boolean)));
+    return unique.length > 0 ? unique : ['USD'];
+  }
+
+  function defaultCurrencyForGroup(group: Group, allowed = normalizeAllowedCurrencies(group)): string {
+    const def = (group.default_currency || '').trim().toUpperCase();
+    return (def && allowed.includes(def) ? def : allowed[0]) || 'USD';
+  }
+
   function resolveInitialCurrency(): string {
     const requested = initialCurrency?.trim().toUpperCase();
     if (activeGroup) {
-      const allowed =
-        activeGroup.available_currencies && activeGroup.available_currencies.length > 0
-          ? activeGroup.available_currencies
-          : [activeGroup.default_currency];
+      const allowed = normalizeAllowedCurrencies(activeGroup);
       if (requested && allowed.includes(requested)) {
         return requested;
       }
-      return activeGroup.default_currency || allowed[0] || 'USD';
+      return defaultCurrencyForGroup(activeGroup, allowed);
     }
-    if (requested && CURRENCY_LIST.some((c) => c.code === requested)) {
+    if (requested && isSupportedCurrency(requested)) {
       return requested;
     }
     return 'USD';
+  }
+
+  function handleCurrencyChange(nextCurrency: string): void {
+    const normalizedCode = nextCurrency.trim().toUpperCase();
+    if (!normalizedCode || normalizedCode === currency) return;
+    currency = normalizedCode;
+    items = items.map((row) => {
+      const nextAmount = normalizeAmountInputForCurrency(row.amount, normalizedCode);
+      return nextAmount === row.amount ? row : { ...row, amount: nextAmount };
+    });
+    taxInput = normalizeAmountInputForCurrency(taxInput, normalizedCode);
+    tipInput = normalizeAmountInputForCurrency(tipInput, normalizedCode);
+    feeInput = normalizeAmountInputForCurrency(feeInput, normalizedCode);
+    discountInput = normalizeAmountInputForCurrency(discountInput, normalizedCode);
   }
 
   function resolveInitialPaidByMemberId(): string {
@@ -414,7 +449,6 @@
     extractedSubtotalMinor = null;
 
     destinationGroupId = activeGroup ? activeGroup.id : NEW_GROUP_VALUE;
-    lastDestinationGroupId = destinationGroupId;
     const today = todayISO();
     expenseDate = today;
     title = initialTitle?.trim() ?? '';
@@ -424,8 +458,8 @@
     pendingFriends = [];
     friendDraftInput = '';
     currency = resolveInitialCurrency();
+    scanCurrency = null;
     detectedCurrency = null;
-    mismatchAcknowledged = false;
     paidByMemberId = resolveInitialPaidByMemberId();
     taxInput = '';
     tipInput = '';
@@ -532,37 +566,14 @@
       });
   });
 
-  // Re-check currency compatibility whenever destination group changes
+  // Keep currency compatible whenever destination group changes
   $effect(() => {
-    if (!open) return;
-    const destId = destinationGroupId;
-    const groupChanged = destId !== lastDestinationGroupId;
-    if (groupChanged) {
-      lastDestinationGroupId = destId;
-      mismatchAcknowledged = false;
-    }
+    if (!open || !selectedGroup) return;
 
-    if (!selectedGroup) {
-      if (groupChanged && detectedCurrency) {
-        currency = detectedCurrency;
-      }
-      return;
-    }
-
-    const allowed =
-      selectedGroup.available_currencies && selectedGroup.available_currencies.length > 0
-        ? selectedGroup.available_currencies
-        : [selectedGroup.default_currency];
-
-    if (detectedCurrency && allowed.includes(detectedCurrency)) {
-      if (groupChanged || !allowed.includes(currency)) {
-        currency = detectedCurrency;
-      }
-      return;
-    }
-
+    const allowed = normalizeAllowedCurrencies(selectedGroup);
     if (!allowed.includes(currency)) {
-      currency = selectedGroup.default_currency || allowed[0] || 'USD';
+      const nextCurrency = defaultCurrencyForGroup(selectedGroup, allowed);
+      untrack(() => handleCurrencyChange(nextCurrency));
     }
   });
 
@@ -593,12 +604,7 @@
 
   let allowedCurrencyCodes = $derived.by(() => {
     if (selectedGroup) {
-      const raw =
-        selectedGroup.available_currencies && selectedGroup.available_currencies.length > 0
-          ? selectedGroup.available_currencies
-          : [selectedGroup.default_currency];
-      const unique = Array.from(new Set(raw.map((c) => c.trim().toUpperCase()).filter(Boolean)));
-      return unique.length > 0 ? unique : ['USD'];
+      return normalizeAllowedCurrencies(selectedGroup);
     }
     return CURRENCY_LIST.map((c) => c.code);
   });
@@ -606,11 +612,12 @@
   let currencyOptions = $derived<PopoverSelectOption[]>(
     allowedCurrencyCodes.map((code) => {
       const info = getCurrencyInfo(code);
+      const sym = info.symbol.trim();
       return {
         value: info.code,
         label: info.code,
         sublabel: info.name,
-        badge: info.symbol.trim(),
+        badge: sym !== info.code ? sym : undefined,
       };
     }),
   );
@@ -623,96 +630,110 @@
     })),
   );
 
-  let currencyMismatch = $derived(
-    Boolean(
-      detectedCurrency &&
-        selectedGroup &&
-        !allowedCurrencyCodes.includes(detectedCurrency),
-    ),
-  );
-
-  let currencyMismatchBlocking = $derived(
-    currencyMismatch && !mismatchAcknowledged,
-  );
-
   let compatibleGroupsForDetected = $derived.by(() => {
     if (!detectedCurrency) return [];
     const target = detectedCurrency;
-    return groups.filter((g) => {
-      const allowed =
-        g.available_currencies && g.available_currencies.length > 0
-          ? g.available_currencies
-          : [g.default_currency];
-      return allowed.map((c) => c.trim().toUpperCase()).includes(target);
-    });
+    return groups.filter(
+      (g) =>
+        g.status !== 'archived' &&
+        g.id !== selectedGroup?.id &&
+        normalizeAllowedCurrencies(g).includes(target),
+    );
   });
 
-  // When a foreign-currency mismatch is unresolved, display and parse amounts
-  // in detectedCurrency so scanned values (e.g. JPY 1500) are never misinterpreted as USD 15.00.
-  let formCurrency = $derived(
-    currencyMismatchBlocking && detectedCurrency ? detectedCurrency : currency,
+  let currencyInfo = $derived(getCurrencyInfo(currency));
+  let currencySymbol = $derived(currencyInfo.symbol.trim());
+  let currencyDecimals = $derived(currencyInfo.decimals);
+  let amountInputMode = $derived<'numeric' | 'decimal'>(
+    currencyDecimals === 0 ? 'numeric' : 'decimal',
   );
 
-  let currencySymbol = $derived(getCurrencyInfo(formCurrency).symbol.trim());
+  let showDetectedCurrencyNote = $derived(
+    Boolean(detectedCurrency && detectedCurrency !== currency),
+  );
+  let detectedCurrencyDecimalsDiffer = $derived(
+    Boolean(detectedCurrency && getCurrencyInfo(detectedCurrency).decimals !== currencyDecimals),
+  );
+  let scanSameDecimals = $derived(
+    !scanCurrency || getCurrencyInfo(scanCurrency).decimals === currencyDecimals,
+  );
+  let discrepancyFooterCurrency = $derived(scanCurrency ?? currency);
+  let discrepancyFooterDiffers = $derived(Boolean(scanCurrency && scanCurrency !== currency));
 
-  // Live exact-integer totals
+  // Live exact-integer totals & per-row validation
   let parsedItems = $derived.by(() => {
     const valid: ExpenseItemInput[] = [];
+    const rowErrors: Array<{
+      qtyError: string | null;
+      amountError: string | null;
+      message: string | null;
+    }> = [];
     let subtotal = 0;
     let invalidRowCount = 0;
+    let firstDecimalError: string | null = null;
 
     for (const row of items) {
       const desc = row.description.trim();
-      const hasAny = desc !== '' || row.amount.trim() !== '';
-      if (!hasAny) continue;
+      const rawAmount = row.amount.trim();
+      const hasAny = desc !== '' || rawAmount !== '';
 
       const qty = parseDiscreteQuantity(row.qty);
-      const amtMinor =
-        row.amount.trim() === '' ? null : parseToMinor(row.amount, formCurrency);
-      if (
-        !desc ||
-        qty === null ||
-        amtMinor === null ||
-        amtMinor < 0 ||
-        amtMinor > MAX_AMOUNT_MINOR
-      ) {
+      const qtyError =
+        hasAny && qty === null ? `Quantity must be 1–${MAX_ITEM_QUANTITY}` : null;
+      const amountParsed =
+        rawAmount !== '' ? parseAmountInput(row.amount, currency) : null;
+      const amountError = amountParsed?.errorMessage ?? null;
+
+      rowErrors.push({ qtyError, amountError, message: amountError ?? qtyError });
+
+      if (!hasAny) continue;
+
+      if (!firstDecimalError && amountParsed?.errorCode === 'excess_decimals') {
+        firstDecimalError = amountParsed.errorMessage;
+      }
+
+      if (!desc || qty === null || amountParsed === null || amountParsed.minor === null) {
         invalidRowCount++;
         continue;
       }
-      subtotal += amtMinor;
+      subtotal += amountParsed.minor;
       valid.push({
         description: desc,
         quantity: qty,
-        amount_minor: amtMinor,
+        amount_minor: amountParsed.minor,
       });
     }
 
-    return { valid, subtotal, invalidRowCount };
+    return { valid, subtotal, invalidRowCount, rowErrors, firstDecimalError };
   });
 
-  let parsedTaxMinor = $derived(
-    taxInput.trim() === '' ? 0 : (parseToMinor(taxInput, formCurrency) ?? -1),
-  );
-  let parsedTipMinor = $derived(
-    tipInput.trim() === '' ? 0 : (parseToMinor(tipInput, formCurrency) ?? -1),
-  );
-  let parsedFeeMinor = $derived(
-    feeInput.trim() === '' ? 0 : (parseToMinor(feeInput, formCurrency) ?? -1),
-  );
-  let parsedDiscountMinor = $derived(
-    discountInput.trim() === '' ? 0 : (parseToMinor(discountInput, formCurrency) ?? -1),
+  let parsedTax = $derived(parseAmountInput(taxInput, currency, { allowBlank: true }));
+  let parsedTip = $derived(parseAmountInput(tipInput, currency, { allowBlank: true }));
+  let parsedFee = $derived(parseAmountInput(feeInput, currency, { allowBlank: true }));
+  let parsedDiscount = $derived(parseAmountInput(discountInput, currency, { allowBlank: true }));
+
+  let taxError = $derived(parsedTax.errorMessage);
+  let tipError = $derived(parsedTip.errorMessage);
+  let feeError = $derived(parsedFee.errorMessage);
+  let discountError = $derived(parsedDiscount.errorMessage);
+
+  let firstExtraDecimalError = $derived(
+    [parsedTax, parsedTip, parsedFee, parsedDiscount].find(
+      (r) => r.errorCode === 'excess_decimals',
+    )?.errorMessage ?? null,
   );
 
   let extrasValid = $derived(
-    parsedTaxMinor >= 0 &&
-      parsedTaxMinor <= MAX_AMOUNT_MINOR &&
-      parsedTipMinor >= 0 &&
-      parsedTipMinor <= MAX_AMOUNT_MINOR &&
-      parsedFeeMinor >= 0 &&
-      parsedFeeMinor <= MAX_AMOUNT_MINOR &&
-      parsedDiscountMinor >= 0 &&
-      parsedDiscountMinor <= MAX_AMOUNT_MINOR,
+    parsedTax.minor !== null &&
+      parsedTip.minor !== null &&
+      parsedFee.minor !== null &&
+      parsedDiscount.minor !== null,
   );
+
+  let parsedTaxMinor = $derived(parsedTax.minor ?? 0);
+  let parsedTipMinor = $derived(parsedTip.minor ?? 0);
+  let parsedFeeMinor = $derived(parsedFee.minor ?? 0);
+  let parsedDiscountMinor = $derived(parsedDiscount.minor ?? 0);
 
   let computedTotalMinor = $derived(
     extrasValid
@@ -724,15 +745,45 @@
       : 0,
   );
 
+  let visibleDiscrepancies = $derived.by(() =>
+    discrepancies.filter((disc) => {
+      if (disc.code === 'MISSING_CURRENCY' && selectedGroup !== null) {
+        return false;
+      }
+      if (
+        disc.code === 'SUBTOTAL_MISMATCH' &&
+        scanSameDecimals &&
+        parsedItems.invalidRowCount === 0 &&
+        extractedSubtotalMinor !== null &&
+        parsedItems.subtotal === extractedSubtotalMinor
+      ) {
+        return false;
+      }
+      if (
+        disc.code === 'TOTAL_MISMATCH' &&
+        scanSameDecimals &&
+        parsedItems.invalidRowCount === 0 &&
+        extrasValid &&
+        extractedTotalMinor !== null &&
+        (computedTotalMinor === extractedTotalMinor ||
+          (parsedTipMinor > 0 && computedTotalMinor - parsedTipMinor === extractedTotalMinor))
+      ) {
+        return false;
+      }
+      return true;
+    }),
+  );
+
+  let hasMathDiscrepancy = $derived(
+    visibleDiscrepancies.some((d) => MATH_DISCREPANCY_CODES.has(d.code)),
+  );
+
   let showReviewForm = $derived(tab === 'manual' || scanComplete);
 
   let tooManyItems = $derived(parsedItems.valid.length > MAX_ITEMS_PER_EXPENSE);
 
   let saveDisabledReason = $derived.by<string | null>(() => {
     if (!showReviewForm || scanning || submitting) return null;
-    if (currencyMismatchBlocking && detectedCurrency) {
-      return `Resolve the ${detectedCurrency} currency mismatch above.`;
-    }
     if (destinationGroupId === NEW_GROUP_VALUE && newGroupName.trim().length === 0) {
       return 'Enter a name for the new group.';
     }
@@ -746,16 +797,22 @@
       return `Maximum ${MAX_ITEMS_PER_EXPENSE} line items per expense.`;
     }
     if (parsedItems.invalidRowCount > 0) {
+      if (parsedItems.firstDecimalError) {
+        return `${parsedItems.firstDecimalError} on highlighted line items.`;
+      }
       return `Each line item needs a description, quantity (1–${MAX_ITEM_QUANTITY}), and valid amount.`;
     }
     if (parsedItems.valid.length === 0) {
       return 'Add at least one line item.';
     }
     if (!extrasValid) {
+      if (firstExtraDecimalError) {
+        return `${firstExtraDecimalError} in tax, tip, fees, or discount.`;
+      }
       return 'Enter valid amounts for tax, tip, fees, and discount.';
     }
     if (computedTotalMinor <= 0) {
-      return `Total must be greater than ${formatMinor(0, formCurrency)}.`;
+      return `Total must be greater than ${formatMinor(0, currency)}.`;
     }
     if (computedTotalMinor > MAX_AMOUNT_MINOR) {
       return 'Total amount exceeds the maximum supported value.';
@@ -816,37 +873,50 @@
         previewUrl = nextPreviewUrl;
       }
 
-      receiptId = scanRes.receipt_id;
+      receiptId = scanRes.receipt_id || null;
       scanProvider = scanRes.provider || null;
-      discrepancies = scanRes.discrepancies ?? scanRes.extraction?.discrepancies ?? [];
+      const nextDiscrepancies = scanRes.discrepancies ?? scanRes.extraction?.discrepancies ?? [];
+      discrepancies = nextDiscrepancies;
 
       const ext = scanRes.extraction;
       if (ext) {
-        const extCurrency = (ext.currency || '').trim().toUpperCase();
-        const validDetected =
-          extCurrency && CURRENCY_LIST.some((c) => c.code === extCurrency)
-            ? extCurrency
-            : null;
-        detectedCurrency = validDetected;
-        mismatchAcknowledged = false;
+        const rawExtCurrency = (ext.currency || '').trim().toUpperCase();
+        const validScanCurrency = isSupportedCurrency(rawExtCurrency) ? rawExtCurrency : null;
+        scanCurrency = validScanCurrency;
 
-        if (validDetected) {
-          if (!selectedGroup) {
-            currency = validDetected;
-          } else {
-            const allowed =
-              selectedGroup.available_currencies && selectedGroup.available_currencies.length > 0
-                ? selectedGroup.available_currencies
-                : [selectedGroup.default_currency];
-            if (allowed.includes(validDetected)) {
-              currency = validDetected;
-            }
+        let validDetected: string | null = null;
+        if (ext.detected_currency !== undefined) {
+          const rawDetected = (ext.detected_currency || '').trim().toUpperCase();
+          if (isSupportedCurrency(rawDetected)) {
+            validDetected = rawDetected;
           }
+        } else if (
+          validScanCurrency &&
+          !nextDiscrepancies.some(
+            (d) => d.code === 'MISSING_CURRENCY' || d.code === 'UNSUPPORTED_CURRENCY',
+          )
+        ) {
+          validDetected = validScanCurrency;
         }
+        detectedCurrency = validDetected;
 
-        // Always format scanned minor units in detectedCurrency when valid,
-        // never silently formatting e.g. JPY 1500 minor units as USD 15.00.
-        const scanFormatCurrency = validDetected ?? currency;
+        // Format scanned minor units using the backend's parse currency FIRST so we
+        // preserve the exact printed face-value strings (never re-scaling by 100x).
+        const scanFormatCurrency = validScanCurrency ?? currency;
+
+        // Choose the modal's single receipt currency:
+        // - Existing group: always keep/default to the group's currency (never auto-switch).
+        // - New group (Receipt-First): default to detectedCurrency when explicitly detected.
+        let targetCurrency = currency;
+        if (selectedGroup) {
+          const allowed = normalizeAllowedCurrencies(selectedGroup);
+          if (!allowed.includes(targetCurrency)) {
+            targetCurrency = defaultCurrencyForGroup(selectedGroup, allowed);
+          }
+        } else if (validDetected) {
+          targetCurrency = validDetected;
+        }
+        currency = targetCurrency;
 
         if (!title.trim() || isRescan) {
           const nextTitle = (ext.merchant || ext.description || '').trim();
@@ -861,16 +931,16 @@
         extractedSubtotalMinor = ext.extracted_subtotal_minor ?? null;
         extractedTotalMinor = ext.extracted_total_minor ?? null;
 
-        taxInput =
-          ext.tax_minor > 0 ? minorToInputString(ext.tax_minor, scanFormatCurrency) : '';
-        tipInput =
-          ext.tip_minor > 0 ? minorToInputString(ext.tip_minor, scanFormatCurrency) : '';
-        feeInput =
-          ext.fee_minor > 0 ? minorToInputString(ext.fee_minor, scanFormatCurrency) : '';
-        discountInput =
-          ext.discount_minor > 0
-            ? minorToInputString(ext.discount_minor, scanFormatCurrency)
-            : '';
+        const formatAndNormalize = (minor: number): string =>
+          normalizeAmountInputForCurrency(
+            minorToInputString(minor, scanFormatCurrency),
+            targetCurrency,
+          );
+
+        taxInput = ext.tax_minor > 0 ? formatAndNormalize(ext.tax_minor) : '';
+        tipInput = ext.tip_minor > 0 ? formatAndNormalize(ext.tip_minor) : '';
+        feeInput = ext.fee_minor > 0 ? formatAndNormalize(ext.fee_minor) : '';
+        discountInput = ext.discount_minor > 0 ? formatAndNormalize(ext.discount_minor) : '';
 
         if (ext.items && ext.items.length > 0) {
           items = ext.items.map((it) => {
@@ -886,7 +956,7 @@
             return makeItem(
               it.description,
               String(discreteQty),
-              minorToInputString(it.amount_minor, scanFormatCurrency),
+              formatAndNormalize(it.amount_minor),
             );
           });
         } else {
@@ -1374,74 +1444,68 @@
         </div>
       {/if}
 
-      <!-- Foreign-Currency Mismatch Banner -->
-      {#if currencyMismatch && detectedCurrency && selectedGroup}
-        {#if !mismatchAcknowledged}
-          <div class="srm-alert warn" role="alert">
-            <div class="srm-alert-head">
-              <Icon name="alert-triangle" size={14} />
-              <span>Receipt is in {detectedCurrency}, not accepted by {selectedGroup.name}</span>
-            </div>
-            <p class="srm-alert-msg">
-              Group accepts {allowedCurrencyCodes.join(', ')}. Amounts below are in {detectedCurrency}.
-            </p>
+      <!-- Subtle Non-Blocking Currency Info Note (when explicit receipt currency differs from active currency) -->
+      {#if showDetectedCurrencyNote && detectedCurrency}
+        <div class="srm-alert info" role="status">
+          <div class="srm-alert-head">
+            <Icon name="info" size={14} />
+            <span>
+              Receipt looks like {detectedCurrency} — using {currency}.{#if detectedCurrencyDecimalsDiffer}{' '}Double-check amounts for {currency}.{/if}
+            </span>
+          </div>
+          {#if allowedCurrencyCodes.includes(detectedCurrency) || compatibleGroupsForDetected.length > 0 || selectedGroup !== null}
             <div class="srm-alert-actions">
-              {#if compatibleGroupsForDetected.length > 0}
+              {#if allowedCurrencyCodes.includes(detectedCurrency)}
                 <button
                   type="button"
-                  class="btn btn-sm btn-primary"
-                  onclick={() => {
-                    const target = compatibleGroupsForDetected[0];
-                    destinationGroupId = target.id;
-                  }}
+                  class="btn btn-sm"
+                  onclick={() => handleCurrencyChange(detectedCurrency!)}
                 >
-                  Use "{compatibleGroupsForDetected[0].name}"
+                  Switch to {detectedCurrency}
                 </button>
+              {:else}
+                {#if compatibleGroupsForDetected.length > 0}
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => {
+                      const target = compatibleGroupsForDetected[0];
+                      destinationGroupId = target.id;
+                      handleCurrencyChange(detectedCurrency!);
+                    }}
+                  >
+                    Use "{compatibleGroupsForDetected[0].name}"
+                  </button>
+                {/if}
+                {#if selectedGroup !== null}
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => {
+                      destinationGroupId = NEW_GROUP_VALUE;
+                      handleCurrencyChange(detectedCurrency!);
+                    }}
+                  >
+                    New {detectedCurrency} group
+                  </button>
+                {/if}
               {/if}
-              <button
-                type="button"
-                class="btn btn-sm {compatibleGroupsForDetected.length === 0 ? 'btn-primary' : ''}"
-                onclick={() => {
-                  destinationGroupId = NEW_GROUP_VALUE;
-                }}
-              >
-                Create new {detectedCurrency} group
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onclick={() => {
-                  mismatchAcknowledged = true;
-                }}
-              >
-                Edit amounts in {currency} instead
-              </button>
             </div>
-          </div>
-        {:else}
-          <div class="srm-alert warn" role="status">
-            <div class="srm-alert-head">
-              <Icon name="info" size={14} />
-              <span>Converting from {detectedCurrency} to {currency}</span>
-            </div>
-            <p class="srm-alert-msg">
-              Convert every amount to {currency} before saving.
-            </p>
-          </div>
-        {/if}
+          {/if}
+        </div>
       {/if}
 
       <!-- Discrepancy Banner (never hide or silently adjust numbers) -->
-      {#if discrepancies.length > 0}
+      {#if visibleDiscrepancies.length > 0}
         <div class="srm-alert warn" role="alert">
           <div class="srm-alert-head">
             <Icon name="alert-triangle" size={14} />
             <span>
-              Check receipt math ({discrepancies.length} {discrepancies.length === 1 ? 'note' : 'notes'})
+              {hasMathDiscrepancy ? 'Check receipt math' : 'Review receipt details'} ({visibleDiscrepancies.length} {visibleDiscrepancies.length === 1 ? 'note' : 'notes'})
             </span>
           </div>
           <ul class="srm-disc-list">
-            {#each discrepancies as disc, i (`${disc.code}-${i}`)}
+            {#each visibleDiscrepancies as disc, i (`${disc.code}-${i}`)}
               <li class="srm-disc-item {disc.severity === 'error' ? 'severe' : ''}">
                 {disc.message}
               </li>
@@ -1450,10 +1514,20 @@
           {#if extractedSubtotalMinor !== null || extractedTotalMinor !== null}
             <div class="srm-disc-meta mono-num">
               {#if extractedSubtotalMinor !== null}
-                <span>Receipt subtotal: {formatMinor(extractedSubtotalMinor, detectedCurrency ?? formCurrency)}</span>
+                <span>
+                  {discrepancyFooterDiffers
+                    ? `Printed subtotal (${discrepancyFooterCurrency})`
+                    : 'Receipt subtotal'}:
+                  {formatMinor(extractedSubtotalMinor, discrepancyFooterCurrency)}
+                </span>
               {/if}
               {#if extractedTotalMinor !== null}
-                <span>Receipt total: {formatMinor(extractedTotalMinor, detectedCurrency ?? formCurrency)}</span>
+                <span>
+                  {discrepancyFooterDiffers
+                    ? `Printed total (${discrepancyFooterCurrency})`
+                    : 'Receipt total'}:
+                  {formatMinor(extractedTotalMinor, discrepancyFooterCurrency)}
+                </span>
               {/if}
             </div>
           {/if}
@@ -1532,13 +1606,7 @@
             <PopoverSelect
               options={currencyOptions}
               value={currency}
-              disabled={currencyMismatchBlocking}
-              title={currencyMismatchBlocking
-                ? 'Resolve the receipt currency mismatch above first'
-                : undefined}
-              onSelect={(val) => {
-                currency = val;
-              }}
+              onSelect={handleCurrencyChange}
               ariaLabel="Receipt currency"
               minWidth={150}
               class="srm-currency"
@@ -1670,44 +1738,59 @@
 
         <div class="srm-items-list">
           {#each items as row, idx (row.key)}
-            <div class="srm-item-row">
-              <input
-                type="text"
-                class="input srm-item-desc"
-                bind:value={row.description}
-                placeholder="Item description"
-                aria-label="Item {idx + 1} description"
-                autocomplete="off"
-              />
-              <input
-                type="text"
-                inputmode="numeric"
-                class="input mono-num srm-item-qty"
-                bind:value={row.qty}
-                placeholder="1"
-                title="Quantity (whole number, e.g. 1, 2, 4)"
-                aria-label="Item {idx + 1} quantity"
-              />
-              <div class="srm-money-cell">
-                <span class="srm-sym">{currencySymbol}</span>
+            <div class="srm-item-entry">
+              <div class="srm-item-row">
                 <input
                   type="text"
-                  inputmode="decimal"
-                  class="srm-money-input mono-num"
-                  bind:value={row.amount}
-                  placeholder={amountPlaceholder(formCurrency)}
-                  aria-label="Item {idx + 1} total price"
+                  class="input srm-item-desc"
+                  bind:value={row.description}
+                  placeholder="Item description"
+                  aria-label="Item {idx + 1} description"
+                  autocomplete="off"
                 />
+                <input
+                  type="text"
+                  inputmode="numeric"
+                  class="input mono-num srm-item-qty {parsedItems.rowErrors[idx]?.qtyError ? 'invalid' : ''}"
+                  bind:value={row.qty}
+                  placeholder="1"
+                  title="Quantity (whole number, e.g. 1, 2, 4)"
+                  aria-label="Item {idx + 1} quantity"
+                  aria-invalid={parsedItems.rowErrors[idx]?.qtyError ? 'true' : undefined}
+                  aria-describedby={parsedItems.rowErrors[idx]?.qtyError
+                    ? `srm-item-err-${row.key}`
+                    : undefined}
+                />
+                <div class="srm-money-cell {parsedItems.rowErrors[idx]?.amountError ? 'invalid' : ''}">
+                  <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
+                  <input
+                    type="text"
+                    inputmode={amountInputMode}
+                    class="srm-money-input mono-num"
+                    bind:value={row.amount}
+                    placeholder={amountPlaceholder(currency)}
+                    aria-label="Item {idx + 1} total price"
+                    aria-invalid={parsedItems.rowErrors[idx]?.amountError ? 'true' : undefined}
+                    aria-describedby={parsedItems.rowErrors[idx]?.amountError
+                      ? `srm-item-err-${row.key}`
+                      : undefined}
+                  />
+                </div>
+                <button
+                  type="button"
+                  class="btn-icon srm-del-row"
+                  title="Remove row"
+                  aria-label="Remove line item {idx + 1}"
+                  onclick={() => removeItemRow(row.key)}
+                >
+                  <Icon name="x" size={13} />
+                </button>
               </div>
-              <button
-                type="button"
-                class="btn-icon srm-del-row"
-                title="Remove row"
-                aria-label="Remove line item {idx + 1}"
-                onclick={() => removeItemRow(row.key)}
-              >
-                <Icon name="x" size={13} />
-              </button>
+              {#if parsedItems.rowErrors[idx]?.message}
+                <p id="srm-item-err-{row.key}" class="srm-field-error srm-row-error">
+                  {parsedItems.rowErrors[idx].message}
+                </p>
+              {/if}
             </div>
           {/each}
         </div>
@@ -1720,75 +1803,99 @@
 
       <!-- Tax, Tip, Fee & Discount -->
       <div class="srm-extras-grid">
-        <label class="srm-field">
-          <span class="srm-label">Tax</span>
-          <div class="srm-money-cell">
-            <span class="srm-sym">{currencySymbol}</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-tax">Tax</label>
+          <div class="srm-money-cell {taxError ? 'invalid' : ''}">
+            <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
             <input
+              id="srm-tax"
               type="text"
-              inputmode="decimal"
+              inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={taxInput}
-              placeholder={amountPlaceholder(formCurrency)}
+              placeholder={amountPlaceholder(currency)}
+              aria-invalid={taxError ? 'true' : undefined}
+              aria-describedby={taxError ? 'srm-tax-err' : undefined}
             />
           </div>
-        </label>
+          {#if taxError}
+            <span id="srm-tax-err" class="srm-field-error">{taxError}</span>
+          {/if}
+        </div>
 
-        <label class="srm-field">
-          <span class="srm-label">Tip</span>
-          <div class="srm-money-cell">
-            <span class="srm-sym">{currencySymbol}</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-tip">Tip</label>
+          <div class="srm-money-cell {tipError ? 'invalid' : ''}">
+            <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
             <input
+              id="srm-tip"
               type="text"
-              inputmode="decimal"
+              inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={tipInput}
-              placeholder={amountPlaceholder(formCurrency)}
+              placeholder={amountPlaceholder(currency)}
+              aria-invalid={tipError ? 'true' : undefined}
+              aria-describedby={tipError ? 'srm-tip-err' : undefined}
             />
           </div>
-        </label>
+          {#if tipError}
+            <span id="srm-tip-err" class="srm-field-error">{tipError}</span>
+          {/if}
+        </div>
 
-        <label class="srm-field">
-          <span class="srm-label">Fees</span>
-          <div class="srm-money-cell">
-            <span class="srm-sym">{currencySymbol}</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-fee">Fees</label>
+          <div class="srm-money-cell {feeError ? 'invalid' : ''}">
+            <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
             <input
+              id="srm-fee"
               type="text"
-              inputmode="decimal"
+              inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={feeInput}
-              placeholder={amountPlaceholder(formCurrency)}
+              placeholder={amountPlaceholder(currency)}
+              aria-invalid={feeError ? 'true' : undefined}
+              aria-describedby={feeError ? 'srm-fee-err' : undefined}
             />
           </div>
-        </label>
+          {#if feeError}
+            <span id="srm-fee-err" class="srm-field-error">{feeError}</span>
+          {/if}
+        </div>
 
-        <label class="srm-field">
-          <span class="srm-label">Discount</span>
-          <div class="srm-money-cell">
-            <span class="srm-sym">-{currencySymbol}</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-discount">Discount</label>
+          <div class="srm-money-cell {discountError ? 'invalid' : ''}">
+            <span class="srm-sym" aria-hidden="true">-{currencySymbol}</span>
             <input
+              id="srm-discount"
               type="text"
-              inputmode="decimal"
+              inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={discountInput}
-              placeholder={amountPlaceholder(formCurrency)}
+              placeholder={amountPlaceholder(currency)}
+              aria-invalid={discountError ? 'true' : undefined}
+              aria-describedby={discountError ? 'srm-discount-err' : undefined}
             />
           </div>
-        </label>
+          {#if discountError}
+            <span id="srm-discount-err" class="srm-field-error">{discountError}</span>
+          {/if}
+        </div>
       </div>
 
       <!-- Live Computed Total Bar -->
       <div class="srm-summary-bar">
         <div class="srm-total-row">
           <span class="srm-total-formula mono-num">
-            Subtotal {formatMinor(parsedItems.subtotal, formCurrency)}
-            {#if parsedTaxMinor > 0} + Tax {formatMinor(parsedTaxMinor, formCurrency)}{/if}
-            {#if parsedTipMinor > 0} + Tip {formatMinor(parsedTipMinor, formCurrency)}{/if}
-            {#if parsedFeeMinor > 0} + Fee {formatMinor(parsedFeeMinor, formCurrency)}{/if}
-            {#if parsedDiscountMinor > 0} - Disc {formatMinor(parsedDiscountMinor, formCurrency)}{/if}
+            Subtotal {formatMinor(parsedItems.subtotal, currency)}
+            {#if parsedTaxMinor > 0} + Tax {formatMinor(parsedTaxMinor, currency)}{/if}
+            {#if parsedTipMinor > 0} + Tip {formatMinor(parsedTipMinor, currency)}{/if}
+            {#if parsedFeeMinor > 0} + Fee {formatMinor(parsedFeeMinor, currency)}{/if}
+            {#if parsedDiscountMinor > 0} - Disc {formatMinor(parsedDiscountMinor, currency)}{/if}
           </span>
           <span class="srm-total-amount mono-num">
-            {formatMinor(Math.max(0, computedTotalMinor), formCurrency)}
+            {formatMinor(Math.max(0, computedTotalMinor), currency)}
           </span>
         </div>
       </div>
@@ -2045,6 +2152,12 @@
     font-size: 12px;
   }
 
+  .srm-alert.info {
+    background: var(--bg-selected);
+    border: 1px solid var(--border-selected);
+    color: var(--ink-primary);
+  }
+
   .srm-alert.warn {
     background: var(--warn-bg);
     border: 1px solid var(--warn-border);
@@ -2063,6 +2176,16 @@
     gap: 6px;
     font-weight: 600;
     color: var(--warn-ink);
+  }
+
+  .srm-alert.info .srm-alert-head {
+    color: var(--ink-primary);
+    font-weight: 500;
+  }
+
+  .srm-alert.info .srm-alert-head :global(svg) {
+    color: var(--focus-ring);
+    flex-shrink: 0;
   }
 
   .srm-alert.error .srm-alert-head {
@@ -2360,6 +2483,12 @@
     gap: 6px;
   }
 
+  .srm-item-entry {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
   .srm-item-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 58px 98px 28px;
@@ -2371,6 +2500,10 @@
     text-align: center;
     padding: 0 5px;
     font-size: 12px;
+  }
+
+  .srm-item-qty.invalid {
+    border-color: var(--neg-ink);
   }
 
   .srm-money-cell {
@@ -2388,6 +2521,28 @@
   .srm-money-cell:focus-within {
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  }
+
+  .srm-money-cell.invalid {
+    border-color: var(--neg-ink);
+    background: var(--neg-bg);
+  }
+
+  .srm-money-cell.invalid:focus-within {
+    border-color: var(--neg-ink);
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14);
+  }
+
+  .srm-field-error {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--neg-ink);
+  }
+
+  .srm-row-error {
+    text-align: right;
+    padding-right: 34px;
   }
 
   .srm-sym {
@@ -2656,13 +2811,20 @@
       height: 100%;
     }
 
+    .srm-item-entry {
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
     .srm-item-row {
       grid-template-columns: 72px minmax(0, 1fr) 44px;
       grid-template-areas:
         'desc desc del'
         'qty money money';
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .srm-row-error {
+      padding-right: 0;
     }
 
     .srm-item-desc {
