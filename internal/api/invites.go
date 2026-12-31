@@ -254,7 +254,7 @@ func (h *GroupHandlers) JoinByToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	groupResp, err := h.buildGroupDTO(r.Context(), *group)
+	groupResp, err := h.buildGroupDTO(r.Context(), *group, p.User.ID)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load joined group details", nil)
 		return

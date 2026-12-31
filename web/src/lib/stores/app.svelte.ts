@@ -214,7 +214,30 @@ export class AppStore {
   lastGroupSyncAt = $state(0);
 
   private refreshSeq = 0;
+  private groupsSyncSeq = 0;
+  private sessionEpoch = 0;
   private silentSyncInFlight = false;
+  private archiveToastIds = new Map<string, string>();
+  private archiveMutationSeq = new Map<string, number>();
+
+  get activeGroups(): Group[] {
+    return this.groups.filter((g) => g.status !== 'archived');
+  }
+
+  get archivedGroups(): Group[] {
+    return this.groups
+      .filter((g) => g.status === 'archived')
+      .sort(
+        (a, b) =>
+          (Date.parse(b.last_activity_at || b.created_at) || 0) -
+            (Date.parse(a.last_activity_at || a.created_at) || 0) ||
+          b.id.localeCompare(a.id),
+      );
+  }
+
+  get orderedGroups(): Group[] {
+    return [...this.activeGroups, ...this.archivedGroups];
+  }
 
   get activeGroup(): Group | null {
     if (!this.activeGroupId) return null;
@@ -248,12 +271,54 @@ export class AppStore {
     }
   }
 
+  private mergeGroupFields(updated: Group, prev?: Group): Group {
+    if (!prev) return updated;
+    return {
+      ...prev,
+      ...updated,
+      members: updated.members ?? prev.members,
+      total_spend_by_currency:
+        updated.total_spend_by_currency ?? prev.total_spend_by_currency,
+    };
+  }
+
+  private upsertGroupInList(updated: Group): void {
+    this.groupsSyncSeq++;
+    const idx = this.groups.findIndex((g) => g.id === updated.id);
+    if (idx >= 0) {
+      const next = [...this.groups];
+      next[idx] = this.mergeGroupFields(updated, this.groups[idx]);
+      this.groups = next;
+    } else {
+      this.groups = [...this.groups, updated];
+    }
+  }
+
   private async syncGroupsQuietly(): Promise<void> {
+    if (!this.user) return;
+    const epoch = this.sessionEpoch;
+    const seq = ++this.groupsSyncSeq;
     try {
       const res = await api.groups.list();
-      this.groups = res.groups;
+      if (!this.user || epoch !== this.sessionEpoch || seq !== this.groupsSyncSeq) return;
+      const existingById = new Map(this.groups.map((g) => [g.id, g]));
+      this.groups = res.groups.map((g) =>
+        this.mergeGroupFields(g, existingById.get(g.id)),
+      );
+
+      // Reconcile selection if the open group was deleted or the user's seat was released.
+      if (this.activeGroupId && !this.groups.some((g) => g.id === this.activeGroupId)) {
+        const fallbackId = this.activeGroups[0]?.id ?? this.archivedGroups[0]?.id ?? null;
+        if (fallbackId) {
+          void this.selectGroup(fallbackId, { force: true });
+        } else {
+          this.activeGroupId = null;
+          writeSavedGroupId(null);
+          this.resetGroupData();
+        }
+      }
     } catch {
-      // Best-effort sidebar spend sync.
+      // Best-effort sidebar spend & status sync.
     }
   }
 
@@ -276,6 +341,7 @@ export class AppStore {
       await this.loadGroups();
     } catch {
       await providersPromise;
+      this.sessionEpoch++;
       this.user = null;
       this.groups = [];
       this.activeGroupId = null;
@@ -287,6 +353,7 @@ export class AppStore {
 
   async login(payload: LoginPayload): Promise<User> {
     const res = await api.auth.login(payload);
+    this.sessionEpoch++;
     this.user = res.user;
     this.authChecked = true;
     await this.loadGroups();
@@ -296,6 +363,7 @@ export class AppStore {
 
   async register(payload: RegisterPayload): Promise<User> {
     const res = await api.auth.register(payload);
+    this.sessionEpoch++;
     this.user = res.user;
     this.authChecked = true;
     await this.loadGroups();
@@ -309,6 +377,14 @@ export class AppStore {
     } catch {
       // Clear local session state even if server session already expired.
     }
+    this.sessionEpoch++;
+    this.refreshSeq++;
+    this.groupsSyncSeq++;
+    for (const toastId of this.archiveToastIds.values()) {
+      toast.dismiss(toastId);
+    }
+    this.archiveToastIds.clear();
+    this.archiveMutationSeq.clear();
     this.user = null;
     this.groups = [];
     this.groupsLoaded = false;
@@ -329,19 +405,23 @@ export class AppStore {
   }
 
   async loadGroups(preferredGroupId?: string | null): Promise<Group[]> {
+    const seq = ++this.groupsSyncSeq;
     const res = await api.groups.list();
-    this.groups = res.groups;
+    if (seq === this.groupsSyncSeq) {
+      this.groups = res.groups;
+    }
     this.groupsLoaded = true;
 
     const candidates = [
       preferredGroupId ?? null,
       this.activeGroupId,
       readSavedGroupId(),
-      res.groups[0]?.id ?? null,
+      this.activeGroups[0]?.id ?? null,
+      this.archivedGroups[0]?.id ?? null,
     ];
 
     const targetId =
-      candidates.find((id) => id !== null && res.groups.some((g) => g.id === id)) ?? null;
+      candidates.find((id) => id !== null && this.groups.some((g) => g.id === id)) ?? null;
 
     if (targetId) {
       await this.selectGroup(targetId, { force: true });
@@ -377,7 +457,9 @@ export class AppStore {
     const silent = Boolean(options?.silent);
     if (silent && this.loadingGroup) return;
 
+    const epoch = this.sessionEpoch;
     const seq = ++this.refreshSeq;
+    const archiveSeqAtStart = this.archiveMutationSeq.get(groupId) ?? 0;
     if (!silent) {
       this.loadingGroup = true;
     }
@@ -391,16 +473,24 @@ export class AppStore {
         api.settlements.list(groupId),
       ]);
 
-      // Discard stale responses if the user switched groups or a newer refresh started mid-flight.
-      if (seq !== this.refreshSeq || this.activeGroupId !== groupId) return;
+      // Discard stale responses if the user switched groups, signed out, or a newer refresh started mid-flight.
+      if (epoch !== this.sessionEpoch || seq !== this.refreshSeq || this.activeGroupId !== groupId) {
+        return;
+      }
 
       const spendByCurrency: Record<string, number> = {};
       for (const cur of balancesRes.currencies) {
         spendByCurrency[cur.currency] = cur.total_spend_minor;
       }
 
+      // Preserve a newer archive/unarchive status if the user toggled archiving while this load was in flight.
+      const currentEntry = this.groups.find((g) => g.id === groupId);
+      const statusChangedMidFlight =
+        (this.archiveMutationSeq.get(groupId) ?? 0) !== archiveSeqAtStart;
+
       const mergedGroup: Group = {
         ...group,
+        status: statusChangedMidFlight && currentEntry ? currentEntry.status : group.status,
         members: membersRes.members,
         total_spend_by_currency:
           group.total_spend_by_currency && Object.keys(group.total_spend_by_currency).length > 0
@@ -408,14 +498,7 @@ export class AppStore {
             : spendByCurrency,
       };
 
-      const existingIdx = this.groups.findIndex((g) => g.id === groupId);
-      if (existingIdx >= 0) {
-        const next = [...this.groups];
-        next[existingIdx] = mergedGroup;
-        this.groups = next;
-      } else {
-        this.groups = [...this.groups, mergedGroup];
-      }
+      this.upsertGroupInList(mergedGroup);
 
       this.members = membersRes.members;
       this.expenses = sortExpensesChronologically(expensesRes.expenses);
@@ -458,6 +541,7 @@ export class AppStore {
     this.silentSyncInFlight = true;
     try {
       await this.refreshActiveGroup({ silent: true });
+      await this.syncGroupsQuietly();
     } finally {
       this.silentSyncInFlight = false;
     }
@@ -465,7 +549,7 @@ export class AppStore {
 
   async createGroup(payload: CreateGroupPayload): Promise<Group> {
     const group = await api.groups.create(payload);
-    this.groups = [...this.groups, group];
+    this.upsertGroupInList(group);
     await this.selectGroup(group.id, { force: true });
     await this.syncGroupsQuietly();
     toast.success(`Created "${group.name}"`);
@@ -478,7 +562,7 @@ export class AppStore {
     options?: { silent?: boolean },
   ): Promise<Group> {
     const updated = await api.groups.update(groupId, payload);
-    this.groups = this.groups.map((g) => (g.id === groupId ? { ...g, ...updated } : g));
+    this.upsertGroupInList(updated);
     if (groupId === this.activeGroupId) {
       const affectsLedger =
         payload.default_currency !== undefined ||
@@ -491,6 +575,75 @@ export class AppStore {
     if (!options?.silent) {
       toast.success('Group defaults saved');
     }
+    return updated;
+  }
+
+  async archiveGroup(groupId: string): Promise<Group> {
+    const epoch = this.sessionEpoch;
+    const from = this.groups.findIndex((g) => g.id === groupId);
+    const orderedRest =
+      from >= 0
+        ? [...this.groups.slice(from + 1), ...this.groups.slice(0, from)]
+        : this.groups;
+    const nextActive = orderedRest.find(
+      (g) => g.id !== groupId && g.status !== 'archived',
+    );
+
+    const updated = await api.groups.setArchived(groupId, true);
+    if (epoch !== this.sessionEpoch) return updated;
+
+    this.archiveMutationSeq.set(groupId, (this.archiveMutationSeq.get(groupId) ?? 0) + 1);
+    this.upsertGroupInList(updated);
+
+    const existingToastId = this.archiveToastIds.get(groupId);
+    if (existingToastId) {
+      toast.dismiss(existingToastId);
+    }
+
+    const toastId = toast.success(`${updated.name} archived`, {
+      durationMs: 7000,
+      action: {
+        label: 'Undo',
+        onClick: async () => {
+          if (epoch !== this.sessionEpoch) return;
+          try {
+            await this.unarchiveGroup(groupId, { open: true });
+          } catch (err) {
+            toast.error(extractErrorMessage(err, 'Could not undo archive'));
+          }
+        },
+      },
+    });
+    this.archiveToastIds.set(groupId, toastId);
+
+    if (this.activeGroupId === groupId && nextActive) {
+      await this.selectGroup(nextActive.id);
+    }
+
+    return updated;
+  }
+
+  async unarchiveGroup(
+    groupId: string,
+    opts?: { open?: boolean },
+  ): Promise<Group> {
+    const epoch = this.sessionEpoch;
+    const updated = await api.groups.setArchived(groupId, false);
+    if (epoch !== this.sessionEpoch) return updated;
+
+    this.archiveMutationSeq.set(groupId, (this.archiveMutationSeq.get(groupId) ?? 0) + 1);
+    this.upsertGroupInList(updated);
+
+    const toastId = this.archiveToastIds.get(groupId);
+    if (toastId) {
+      toast.dismiss(toastId);
+      this.archiveToastIds.delete(groupId);
+    }
+
+    if (opts?.open && this.activeGroupId !== groupId) {
+      await this.selectGroup(groupId);
+    }
+
     return updated;
   }
 
@@ -580,10 +733,7 @@ export class AppStore {
 
   async handleReceiptExpenseCreated(result: CreateReceiptFirstResponse): Promise<void> {
     if (result.created_group) {
-      const exists = this.groups.some((g) => g.id === result.group.id);
-      if (!exists) {
-        this.groups = [...this.groups, result.group];
-      }
+      this.upsertGroupInList(result.group);
       await this.selectGroup(result.group.id, { force: true });
       await this.syncGroupsQuietly();
     } else if (this.activeGroupId === result.group.id) {

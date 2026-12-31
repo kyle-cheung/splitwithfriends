@@ -25,13 +25,14 @@ export class Api {
     private origin: string,
   ) {}
 
-  async call<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH', path: string, data?: unknown): Promise<T> {
+  async call<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, data?: unknown): Promise<T> {
     const res = await this.request.fetch(`/api/v1${path}`, {
       method,
       data,
       headers: { Origin: this.origin, 'X-CSRF-Token': this.csrf },
     });
     if (!res.ok()) throw new Error(`${method} ${path}: ${res.status()} ${await res.text()}`);
+    if (res.status() === 204) return undefined as T;
     const body = await res.json();
     if (typeof body.csrf_token === 'string') this.csrf = body.csrf_token;
     return body as T;

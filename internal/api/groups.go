@@ -35,6 +35,7 @@ func (h *GroupHandlers) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/groups/{id}", RequireAuth(auth.ScopeReadGroups, h.GetGroup))
 	mux.HandleFunc("PATCH /api/v1/groups/{id}", RequireAuth(auth.ScopeManageGroups, h.UpdateGroup))
 	mux.HandleFunc("DELETE /api/v1/groups/{id}", RequireAuth(auth.ScopeManageGroups, h.DeleteGroup))
+	mux.HandleFunc("PUT /api/v1/groups/{id}/archive", RequireAuth(auth.ScopeManageGroups, h.SetGroupArchive))
 
 	// Members
 	mux.HandleFunc("GET /api/v1/groups/{id}/members", RequireAuth(auth.ScopeReadGroups, h.ListMembers))
@@ -61,16 +62,18 @@ type groupMemberDTO struct {
 }
 
 type groupDTO struct {
-	ID                   string           `json:"id"`
-	Name                 string           `json:"name"`
-	Emoji                string           `json:"emoji"`
-	DefaultCurrency      string           `json:"default_currency"`
-	AvailableCurrencies  []string         `json:"available_currencies"`
-	DefaultSplitType     domain.SplitType `json:"default_split_type"`
-	CreatedBy            string           `json:"created_by"`
-	CreatedAt            time.Time        `json:"created_at"`
-	Members              []groupMemberDTO `json:"members"`
-	TotalSpendByCurrency map[string]int64 `json:"total_spend_by_currency"`
+	ID                   string             `json:"id"`
+	Name                 string             `json:"name"`
+	Emoji                string             `json:"emoji"`
+	DefaultCurrency      string             `json:"default_currency"`
+	AvailableCurrencies  []string           `json:"available_currencies"`
+	DefaultSplitType     domain.SplitType   `json:"default_split_type"`
+	CreatedBy            string             `json:"created_by"`
+	CreatedAt            time.Time          `json:"created_at"`
+	Status               domain.GroupStatus `json:"status"`
+	LastActivityAt       time.Time          `json:"last_activity_at"`
+	Members              []groupMemberDTO   `json:"members"`
+	TotalSpendByCurrency map[string]int64   `json:"total_spend_by_currency"`
 }
 
 type createGroupRequest struct {
@@ -89,6 +92,10 @@ type updateGroupRequest struct {
 	DefaultCurrency     *string           `json:"default_currency"`
 	AvailableCurrencies *[]string         `json:"available_currencies"`
 	DefaultSplitType    *domain.SplitType `json:"default_split_type"`
+}
+
+type setGroupArchiveRequest struct {
+	Archived *bool `json:"archived"`
 }
 
 type addMemberRequest struct {
@@ -134,7 +141,7 @@ func toGroupMemberDTOs(members []domain.GroupMember) []groupMemberDTO {
 	return out
 }
 
-func toGroupDTO(g domain.Group, members []domain.GroupMember, totalSpend map[string]int64) groupDTO {
+func toGroupDTO(g domain.Group, members []domain.GroupMember, totalSpend map[string]int64, status domain.GroupStatus, lastActivityAt time.Time) groupDTO {
 	avail := g.AvailableCurrencies
 	if avail == nil {
 		avail = []string{g.DefaultCurrency}
@@ -151,21 +158,42 @@ func toGroupDTO(g domain.Group, members []domain.GroupMember, totalSpend map[str
 		DefaultSplitType:     g.DefaultSplitType,
 		CreatedBy:            g.CreatedBy,
 		CreatedAt:            g.CreatedAt,
+		Status:               status,
+		LastActivityAt:       lastActivityAt,
 		Members:              toGroupMemberDTOs(members),
 		TotalSpendByCurrency: totalSpend,
 	}
 }
 
-func (h *GroupHandlers) buildGroupDTO(ctx context.Context, g domain.Group) (groupDTO, error) {
-	members, err := h.store.ListGroupMembers(ctx, g.ID)
+func buildGroupDTO(ctx context.Context, st *store.Store, g domain.Group, viewerUserID string) (groupDTO, error) {
+	members, err := st.ListGroupMembers(ctx, g.ID)
 	if err != nil {
 		return groupDTO{}, err
 	}
-	spend, err := h.store.GetTotalSpendByCurrency(ctx, g.ID)
+	spend, err := st.GetTotalSpendByCurrency(ctx, g.ID)
 	if err != nil {
 		return groupDTO{}, err
 	}
-	return toGroupDTO(g, members, spend), nil
+	archiveState, err := st.GetGroupArchiveState(ctx, g.ID, viewerUserID)
+	if err != nil {
+		return groupDTO{}, err
+	}
+
+	lastActivityAt := g.CreatedAt
+	if archiveState.LastExpenseAt != nil {
+		lastActivityAt = *archiveState.LastExpenseAt
+	}
+
+	status := domain.GroupStatusActive
+	if domain.GroupArchived(archiveState.Choice, archiveState.LastExpenseAt, archiveState.MemberSince, time.Now().UTC()) {
+		status = domain.GroupStatusArchived
+	}
+
+	return toGroupDTO(g, members, spend, status, lastActivityAt), nil
+}
+
+func (h *GroupHandlers) buildGroupDTO(ctx context.Context, g domain.Group, viewerUserID string) (groupDTO, error) {
+	return buildGroupDTO(ctx, h.store, g, viewerUserID)
 }
 
 // requireGroupMember verifies the group exists and the caller is a member of it.
@@ -205,7 +233,7 @@ func (h *GroupHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 
 	dtos := make([]groupDTO, 0, len(groups))
 	for _, g := range groups {
-		dto, err := h.buildGroupDTO(r.Context(), g)
+		dto, err := h.buildGroupDTO(r.Context(), g, p.User.ID)
 		if err != nil {
 			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group details", nil)
 			return
@@ -259,7 +287,13 @@ func (h *GroupHandlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusCreated, toGroupDTO(*group, members, map[string]int64{}))
+	dto, err := h.buildGroupDTO(r.Context(), *group, p.User.ID)
+	if err != nil {
+		// Commit already succeeded; fall back so idempotent retries never duplicate the group.
+		dto = toGroupDTO(*group, members, map[string]int64{}, domain.GroupStatusActive, group.CreatedAt)
+	}
+
+	WriteJSON(w, http.StatusCreated, dto)
 }
 
 // GetGroup handles GET /api/v1/groups/{id}.
@@ -272,7 +306,7 @@ func (h *GroupHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dto, err := h.buildGroupDTO(r.Context(), *group)
+	dto, err := h.buildGroupDTO(r.Context(), *group, p.User.ID)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group details", nil)
 		return
@@ -310,9 +344,43 @@ func (h *GroupHandlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dto, err := h.buildGroupDTO(r.Context(), *updated)
+	dto, err := h.buildGroupDTO(r.Context(), *updated, p.User.ID)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load updated group", nil)
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, dto)
+}
+
+// SetGroupArchive handles PUT /api/v1/groups/{id}/archive.
+func (h *GroupHandlers) SetGroupArchive(w http.ResponseWriter, r *http.Request) {
+	p := PrincipalFromContext(r.Context())
+	groupID := strings.TrimSpace(r.PathValue("id"))
+
+	group, _, ok := h.requireGroupMember(w, r, groupID, p.User.ID)
+	if !ok {
+		return
+	}
+
+	var req setGroupArchiveRequest
+	if err := DecodeJSON(r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if req.Archived == nil {
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "archived boolean is required", map[string]any{"field": "archived"})
+		return
+	}
+
+	if err := h.store.SetMemberArchived(r.Context(), group.ID, p.User.ID, *req.Archived); err != nil {
+		writeGroupStoreError(w, err)
+		return
+	}
+
+	dto, err := h.buildGroupDTO(r.Context(), *group, p.User.ID)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group details", nil)
 		return
 	}
 

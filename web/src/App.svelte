@@ -59,6 +59,7 @@
     CreateReceiptFirstResponse,
     CreateSettlementPayload,
     Expense,
+    Group,
     Settlement,
     SuggestedTransfer,
     UpdateExpensePayload,
@@ -158,7 +159,10 @@
     clearDraft: () => void;
     startDraft: (draft: { title: string; amount: string }) => Promise<void>;
   } | null>(null);
-  let sidebarRef = $state<{ focusGroup: (groupId?: string | null) => Promise<boolean> } | null>(null);
+  let sidebarRef = $state<{
+    focusGroup: (groupId?: string | null) => Promise<boolean>;
+    getVisibleGroups: () => Group[];
+  } | null>(null);
   let expenseTableRef = $state<{
     getActiveTargetExpense: () => Expense | null;
     triggerRowHotkey: (key: 'e' | 'd' | 'p' | 't' | 'a') => boolean;
@@ -485,10 +489,15 @@
   }
 
   async function focusSidebarActiveGroup(groupId?: string | null): Promise<void> {
-    if (isMobileViewport() || appState.groups.length === 0 || !sidebarRef) return;
+    if (isMobileViewport() || !sidebarRef) return;
+    const visible = sidebarRef.getVisibleGroups();
+    if (visible.length === 0) return;
     pendingFocusFirstExpense = false;
+    const preferred = groupId ?? sidebarPreviewGroupId ?? appState.activeGroupId;
     const targetId =
-      groupId ?? sidebarPreviewGroupId ?? appState.activeGroupId ?? appState.groups[0]?.id ?? null;
+      preferred && visible.some((g) => g.id === preferred)
+        ? preferred
+        : (visible[0]?.id ?? null);
     if (!targetId) return;
     focusPane = 'sidebar';
     const focused = await sidebarRef.focusGroup(targetId);
@@ -499,7 +508,7 @@
   }
 
   function navigateSidebarGroups(delta: -1 | 1): void {
-    const groups = appState.groups;
+    const groups = sidebarRef?.getVisibleGroups() ?? appState.activeGroups;
     if (groups.length === 0) return;
 
     const activeEl = document.activeElement as HTMLElement | null;
@@ -1287,7 +1296,7 @@
           autoCollapsedForCompact = false;
           return;
         }
-        if (!isMobileViewport() && appState.groups.length > 0) {
+        if (!isMobileViewport() && (sidebarRef?.getVisibleGroups().length ?? 0) > 0) {
           e.preventDefault();
           void focusSidebarActiveGroup();
           return;
@@ -1650,6 +1659,9 @@
         exitSidebarFocus();
         pendingFocusFirstExpense = false;
       }}
+      onTabChange={() => {
+        clearPendingSidebarSwitch();
+      }}
     />
 
     <!-- Center Workspace Canvas -->
@@ -1896,7 +1908,7 @@
     initialTitle={scanReceiptInitialTitle}
     initialCurrency={scanReceiptInitialCurrency}
     initialPaidByMemberId={scanReceiptInitialPaidByMemberId}
-    groups={appState.groups}
+    groups={appState.orderedGroups}
     {activeGroup}
     activeMembers={appState.members}
     currentUserId={appState.user?.id ?? null}
@@ -1950,7 +1962,7 @@
 
   <CommandPalette
     open={commandPaletteOpen}
-    groups={appState.groups}
+    groups={appState.orderedGroups}
     activeGroupId={appState.activeGroupId}
     expenses={appState.expenses}
     members={appState.members}

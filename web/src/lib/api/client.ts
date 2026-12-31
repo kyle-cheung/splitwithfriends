@@ -251,6 +251,12 @@ export const api = {
         body: payload,
       });
     },
+    setArchived(groupId: string, archived: boolean): Promise<Group> {
+      return request<Group>(`/groups/${encodeURIComponent(groupId)}/archive`, {
+        method: 'PUT',
+        body: { archived },
+      });
+    },
     delete(groupId: string): Promise<void> {
       return request<void>(`/groups/${encodeURIComponent(groupId)}`, {
         method: 'DELETE',

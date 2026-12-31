@@ -933,7 +933,7 @@ func (s *Store) ReleaseSeat(ctx context.Context, groupID, targetMemberID string)
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE group_members
-		 SET user_id = NULL, claimed_at = NULL, role = 'member', access_scope = ?
+		 SET user_id = NULL, claimed_at = NULL, role = 'member', access_scope = ?, archived = NULL
 		 WHERE id = ? AND group_id = ?`,
 		nextScope,
 		targetMemberID,
@@ -944,6 +944,101 @@ func (s *Store) ReleaseSeat(ctx context.Context, groupID, targetMemberID string)
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit release seat tx: %w", err)
+	}
+	return nil
+}
+
+// GroupArchiveState holds the inputs needed to compute a member's group archive status.
+type GroupArchiveState struct {
+	Choice        *bool
+	MemberSince   time.Time
+	LastExpenseAt *time.Time
+}
+
+// GetGroupArchiveState loads a full group member's personal archive choice, membership start time
+// (COALESCE(claimed_at, joined_at)), and the newest expense creation time in the group (including
+// soft-deleted expenses). Returns ErrNotFound if the user is not a full member of the group.
+func (s *Store) GetGroupArchiveState(ctx context.Context, groupID, userID string) (*GroupArchiveState, error) {
+	groupID = strings.TrimSpace(groupID)
+	userID = strings.TrimSpace(userID)
+	if groupID == "" || userID == "" {
+		return nil, ErrNotFound
+	}
+
+	var (
+		archivedRaw    sql.NullInt64
+		memberSinceRaw any
+		lastExpenseRaw any
+	)
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT gm.archived,
+		        COALESCE(gm.claimed_at, gm.joined_at),
+		        (SELECT MAX(datetime(e.created_at)) FROM expenses e WHERE e.group_id = gm.group_id)
+		 FROM group_members gm
+		 WHERE gm.group_id = ? AND gm.user_id = ? AND gm.access_scope = 'group'`,
+		groupID,
+		userID,
+	).Scan(&archivedRaw, &memberSinceRaw, &lastExpenseRaw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get group archive state: %w", err)
+	}
+
+	memberSince, err := parseGroupTime(memberSinceRaw)
+	if err != nil {
+		return nil, fmt.Errorf("parse member since time: %w", err)
+	}
+	lastExpenseAt, err := parseNullableGroupTime(lastExpenseRaw)
+	if err != nil {
+		return nil, fmt.Errorf("parse last expense time: %w", err)
+	}
+
+	state := &GroupArchiveState{
+		MemberSince:   memberSince,
+		LastExpenseAt: lastExpenseAt,
+	}
+	if archivedRaw.Valid {
+		v := archivedRaw.Int64 != 0
+		state.Choice = &v
+	}
+	return state, nil
+}
+
+// SetMemberArchived stores a full group member's personal archive preference (true = archived, false = active).
+// Returns ErrNotFound if the user is not a full member of the group.
+func (s *Store) SetMemberArchived(ctx context.Context, groupID, userID string, archived bool) error {
+	groupID = strings.TrimSpace(groupID)
+	userID = strings.TrimSpace(userID)
+	if groupID == "" || userID == "" {
+		return ErrNotFound
+	}
+
+	val := 0
+	if archived {
+		val = 1
+	}
+
+	res, err := s.db.ExecContext(
+		ctx,
+		`UPDATE group_members
+		 SET archived = ?
+		 WHERE group_id = ? AND user_id = ? AND access_scope = 'group'`,
+		val,
+		groupID,
+		userID,
+	)
+	if err != nil {
+		return fmt.Errorf("set member archived: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check updated archive rows: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

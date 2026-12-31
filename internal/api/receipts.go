@@ -505,22 +505,22 @@ func (h *ItemizedHandlers) CreateReceiptFirstExpense(w http.ResponseWriter, r *h
 		return
 	}
 
-	groupMembers, err := h.store.ListGroupMembers(r.Context(), res.Group.ID)
+	groupResp, err := buildGroupDTO(r.Context(), h.store, *res.Group, p.User.ID)
 	if err != nil {
-		groupMembers = res.Members
-	}
-	spend, err := h.store.GetTotalSpendByCurrency(r.Context(), res.Group.ID)
-	if err != nil {
-		spend = map[string]int64{}
+		// Commit already succeeded; fall back so idempotent retries never duplicate the expense or group.
+		lastActivityAt := res.Group.CreatedAt
+		if res.Detail != nil && res.Detail.Expense != nil && !res.Detail.Expense.CreatedAt.IsZero() {
+			lastActivityAt = res.Detail.Expense.CreatedAt
+		}
+		groupResp = toGroupDTO(*res.Group, res.Members, map[string]int64{}, domain.GroupStatusActive, lastActivityAt)
 	}
 
 	var viewerMemberID *string
-	memberDTOs := make([]groupMemberDTO, len(groupMembers))
-	for i, m := range groupMembers {
-		memberDTOs[i] = toGroupMemberDTO(m)
+	for _, m := range groupResp.Members {
 		if m.UserID != nil && *m.UserID == p.User.ID {
 			id := m.ID
 			viewerMemberID = &id
+			break
 		}
 	}
 
@@ -533,9 +533,9 @@ func (h *ItemizedHandlers) CreateReceiptFirstExpense(w http.ResponseWriter, r *h
 	}
 
 	WriteJSON(w, http.StatusCreated, createReceiptFirstExpenseResponse{
-		Group:        toGroupDTO(*res.Group, groupMembers, spend),
+		Group:        groupResp,
 		CreatedGroup: createdGroup,
-		Members:      memberDTOs,
+		Members:      groupResp.Members,
 		Detail:       detailResp,
 		ShareToken:   res.ShareToken,
 		SharePath:    sharePath,

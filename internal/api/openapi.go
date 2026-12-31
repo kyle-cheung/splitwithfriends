@@ -311,7 +311,22 @@ func buildOpenAPISpec() map[string]any {
 					"operationId": "listGroups",
 					"security":    scopedSecurity(auth.ScopeReadGroups),
 					"responses": map[string]any{
-						"200": map[string]any{"description": "List of groups"},
+						"200": map[string]any{
+							"description": "List of groups",
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{
+										"type": "object",
+										"properties": map[string]any{
+											"groups": map[string]any{
+												"type":  "array",
+												"items": map[string]any{"$ref": "#/components/schemas/Group"},
+											},
+										},
+									},
+								},
+							},
+						},
 					},
 				},
 				"post": map[string]any{
@@ -366,6 +381,25 @@ func buildOpenAPISpec() map[string]any {
 					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
 					"responses": map[string]any{
 						"204": map[string]any{"description": "Group deleted"},
+					},
+				},
+			},
+			"/api/v1/groups/{id}/archive": map[string]any{
+				"put": map[string]any{
+					"tags":        []string{"Groups"},
+					"summary":     "Archive or unarchive a group for the authenticated member only",
+					"operationId": "setGroupArchive",
+					"security":    scopedSecurity(auth.ScopeManageGroups),
+					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"requestBody": map[string]any{
+						"required": true,
+						"content":  jsonContent("SetGroupArchiveRequest"),
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Updated group details for the caller", "content": jsonContent("Group")},
+						"400": errorResponse("Validation error"),
+						"403": errorResponse("Forbidden"),
+						"404": errorResponse("Group not found"),
 					},
 				},
 			},
@@ -505,7 +539,21 @@ func buildOpenAPISpec() map[string]any {
 					"security":    scopedSecurity(""),
 					"parameters":  []map[string]any{{"name": "token", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
 					"responses": map[string]any{
-						"200": map[string]any{"description": "Joined group"},
+						"200": map[string]any{
+							"description": "Joined group",
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{
+										"type": "object",
+										"properties": map[string]any{
+											"group":                    map[string]any{"$ref": "#/components/schemas/Group"},
+											"member":                   map[string]any{"$ref": "#/components/schemas/GroupMember"},
+											"backfilled_expense_count": map[string]any{"type": "integer"},
+										},
+									},
+								},
+							},
+						},
 						"404": errorResponse("Invite token invalid"),
 					},
 				},
@@ -1199,6 +1247,8 @@ func buildOpenAPISpec() map[string]any {
 						"default_split_type":      map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}},
 						"created_by":              map[string]any{"type": "string"},
 						"created_at":              map[string]any{"type": "string", "format": "date-time"},
+						"status":                  map[string]any{"type": "string", "enum": []string{"active", "archived"}, "description": "Caller's personal group status (explicit choice wins; otherwise archived after 45 quiet days)"},
+						"last_activity_at":        map[string]any{"type": "string", "format": "date-time", "description": "Timestamp of the newest expense added (including soft-deleted expenses), or group creation if none"},
 						"members":                 map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/GroupMember"}},
 						"total_spend_by_currency": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer", "format": "int64"}},
 					},
@@ -1224,6 +1274,13 @@ func buildOpenAPISpec() map[string]any {
 						"default_currency":     map[string]any{"type": "string"},
 						"available_currencies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"default_split_type":   map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}},
+					},
+				},
+				"SetGroupArchiveRequest": map[string]any{
+					"type":     "object",
+					"required": []string{"archived"},
+					"properties": map[string]any{
+						"archived": map[string]any{"type": "boolean", "description": "Personal archive preference for the authenticated member"},
 					},
 				},
 				"InvitePreview": map[string]any{

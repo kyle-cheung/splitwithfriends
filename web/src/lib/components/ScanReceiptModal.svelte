@@ -572,6 +572,7 @@
     ...groups.map((g) => ({
       value: g.id,
       label: g.name,
+      sublabel: g.status === 'archived' ? 'Archived' : undefined,
       badge: g.default_currency,
       emoji: resolveGroupEmoji(g),
     })),
