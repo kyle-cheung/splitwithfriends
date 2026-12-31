@@ -308,6 +308,8 @@
   export async function startDraft(draft: { title: string; amount: string }): Promise<void> {
     title = draft.title;
     amountInput = draft.amount;
+    // Called from an effect, where focusTitle's flushSync would run inside Svelte's own flush and break it
+    await tick();
     await focusTitle();
   }
 

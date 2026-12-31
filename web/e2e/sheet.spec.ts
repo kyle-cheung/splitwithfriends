@@ -175,6 +175,7 @@ test.describe('layout', () => {
     await fakeViewport.install(page);
     await openHarness(page);
     await page.getByRole('button', { name: 'Open first' }).click();
+    await settled(first(page));
     await page.getByLabel('Last field').focus();
     await fakeViewport.set(page, { height: 320, offsetTop: 90 });
 

@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, expectBackLeaves, fakeViewport, openApp, settled, sheet, test } from './fixtures';
+import { expect, expectBackLeaves, fakeViewport, openApp, historyDepth, settled, sheet, test } from './fixtures';
 
 /** Settle, invite, create group, settings, scan, payout setup, group settings and members as mobile sheets. */
 
@@ -133,6 +133,7 @@ test.describe('payout setup', () => {
     await dialog.getByRole('button', { name: 'Default payment method' }).click();
     await menu(page).getByRole('option', { name: 'Venmo' }).click();
     await dialog.locator('#ob-payment-handle').fill('@alex');
+    await historyDepth(page, 1);
     await page.goBack();
     await expect(prompt(page)).toBeVisible();
   });
@@ -223,6 +224,7 @@ test.describe('in the app', () => {
     await expect(picker).toBeHidden();
     await expect(dialog).toBeVisible();
     // Choosing an emoji counts as filling the form in.
+    await historyDepth(page, 1);
     await page.goBack();
     await expect(prompt(page)).toBeVisible();
   });

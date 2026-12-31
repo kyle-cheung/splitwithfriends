@@ -167,6 +167,11 @@ export async function settled(target: Locator): Promise<void> {
   });
 }
 
+/** Resolves once this many open overlays own a history entry. A closed overlay gives its entry up a moment later. */
+export async function historyDepth(page: Page, depth: number): Promise<void> {
+  await expect.poll(() => page.evaluate(() => window.history.state?.rcOverlay?.depth ?? 0)).toBe(depth);
+}
+
 /** Presses on an element, pulls it down slowly and holds before letting go, so it never counts as a flick. */
 export async function drag(page: Page, target: Locator, distance: number): Promise<void> {
   await settled(target);
