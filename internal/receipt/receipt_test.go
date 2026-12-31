@@ -614,6 +614,63 @@ func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("invalid quantity with unit_price and valid total_price does not emit cascading ITEM_PRICE_MISMATCH", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Garbled POS",
+			ExpenseDate: "2026-04-15",
+			Currency:    "USD",
+			Items: []RawLineItem{
+				{Description: "Cocktail", Quantity: "abc", UnitPrice: "15.00", TotalPrice: "30.00"},
+			},
+			Subtotal:   "30.00",
+			Total:      "30.00",
+			Confidence: "medium",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "USD")
+		if res.Items[0].AmountMinor != 3000 {
+			t.Fatalf("expected total_price 3000 preserved, got %d", res.Items[0].AmountMinor)
+		}
+		foundInvalidQty := false
+		for _, d := range res.Discrepancies {
+			if d.Code == DiscrepancyInvalidAmountField && d.Field == "items[0].quantity" && d.Severity == SeverityWarning {
+				foundInvalidQty = true
+			}
+			if d.Code == DiscrepancyItemPriceMismatch {
+				t.Fatalf("unexpected cascading ITEM_PRICE_MISMATCH for invalid quantity: %+v", res.Discrepancies)
+			}
+		}
+		if !foundInvalidQty {
+			t.Fatalf("expected SeverityWarning INVALID_AMOUNT_FIELD on items[0].quantity, got %+v", res.Discrepancies)
+		}
+	})
+
+	t.Run("non-empty invalid total_price with valid quantity and unit_price does not derive amount", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Blurry POS",
+			ExpenseDate: "2026-04-15",
+			Currency:    "USD",
+			Items: []RawLineItem{
+				{Description: "Cocktail", Quantity: "2", UnitPrice: "15.00", TotalPrice: "bad"},
+			},
+			Subtotal:   "30.00",
+			Total:      "30.00",
+			Confidence: "low",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "USD")
+		if res.Items[0].AmountMinor != 0 {
+			t.Fatalf("expected non-empty invalid total_price not to derive amount, got %d", res.Items[0].AmountMinor)
+		}
+		foundInvalidTotal := false
+		for _, d := range res.Discrepancies {
+			if d.Code == DiscrepancyInvalidAmountField && d.Field == "items[0].total_price" && d.Severity == SeverityError {
+				foundInvalidTotal = true
+			}
+		}
+		if !foundInvalidTotal {
+			t.Fatalf("expected SeverityError INVALID_AMOUNT_FIELD on items[0].total_price, got %+v", res.Discrepancies)
+		}
+	})
+
 	t.Run("Umi Sushi multi-quantity omakase receipt reconciles cleanly", func(t *testing.T) {
 		raw := &RawExtraction{
 			Merchant:    "Umi Sushi",
@@ -717,7 +774,7 @@ func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
 	})
 
 	t.Run("leading plus and parenthesized discount cleaning", func(t *testing.T) {
-		plusCases := []string{"+2.00", "+$2.00", "$+2.00", "USD +2.00", "+USD 2.00"}
+		plusCases := []string{"+2.00", "+$2.00", "$+2.00", "USD +2.00", "+USD 2.00", "USD+2.00"}
 		for _, price := range plusCases {
 			raw := &RawExtraction{
 				Merchant:    "Upcharge Cafe",
@@ -736,7 +793,7 @@ func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
 			}
 		}
 
-		parenDiscountCases := []string{"(5.00)", "($5.00)", "$(5.00)", "( 5.00 )", "USD (5.00)", "(5.00)€"}
+		parenDiscountCases := []string{"(5.00)", "($5.00)", "$(5.00)", "( 5.00 )", "USD (5.00)", "USD(5.00)", "(5.00)€", "(5.00€)"}
 		for _, discStr := range parenDiscountCases {
 			raw := &RawExtraction{
 				Merchant:    "Discount Bistro",
@@ -756,8 +813,23 @@ func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
 			}
 		}
 
+		// Zero-decimal trailing currency symbol inside accounting parens.
+		vndParen := ValidateAndReconcile(&RawExtraction{
+			Merchant:    "Pho Hoa",
+			ExpenseDate: "2026-04-16",
+			Currency:    "VND",
+			Items:       []RawLineItem{{Description: "Pho", Quantity: "1", TotalPrice: "200,000₫"}},
+			Subtotal:    "200,000",
+			Discount:    "(150,000₫)",
+			Total:       "50,000",
+			Confidence:  "high",
+		}, "gemini", "VND")
+		if len(vndParen.Discrepancies) != 0 || vndParen.DiscountMinor != 150000 || vndParen.ComputedTotalMinor != 50000 {
+			t.Errorf("VND paren discount: expected discount=150000 total=50000 with 0 discrepancies, got discount=%d total=%d disc=%+v", vndParen.DiscountMinor, vndParen.ComputedTotalMinor, vndParen.Discrepancies)
+		}
+
 		// Parentheses are rejected on non-discount amounts; double signs are rejected everywhere.
-		invalidItemPrices := []string{"(5.00)", "++2.00", "+-2.00", "-2.00", "14,50"}
+		invalidItemPrices := []string{"(5.00)", "($5.00)", "++2.00", "+-2.00", "-2.00", "14,50"}
 		for _, bad := range invalidItemPrices {
 			raw := &RawExtraction{
 				Merchant:    "Strict Cafe",
@@ -772,7 +844,7 @@ func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
 			}
 		}
 
-		invalidDiscounts := []string{"(-5.00)", "--5.00", "(5.00", "5.00)"}
+		invalidDiscounts := []string{"(-5.00)", "--5.00", "(5.00", "5.00)", "((5.00))", "(+5.00)", "($-5.00)", "(14,50)"}
 		for _, bad := range invalidDiscounts {
 			raw := &RawExtraction{
 				Merchant:    "Strict Cafe",

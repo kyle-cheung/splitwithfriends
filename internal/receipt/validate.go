@@ -431,7 +431,7 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 			}
 		}
 
-		if unitPriceMinor != nil && totalValid && !derivedTotal {
+		if qtyValid && unitPriceMinor != nil && totalValid && !derivedTotal {
 			expected, ok := roundMulDiv1000(qtyMilli, *unitPriceMinor)
 			if !ok || expected != amountMinor {
 				details := map[string]any{

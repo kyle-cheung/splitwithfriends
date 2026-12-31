@@ -57,7 +57,7 @@ async function openAndScan(page: Page, mockBody: Record<string, unknown>): Promi
 
 async function selectReceiptCurrency(page: Page, code: string): Promise<void> {
   await scanDialog(page).getByLabel('Receipt currency').click();
-  await page.getByRole('option', { name: code }).click();
+  await page.getByRole('option', { name: new RegExp(`^${code}\\b`) }).click();
 }
 
 test('bare $ receipt in a CAD group defaults silently to CAD with Save enabled', async ({
@@ -234,7 +234,10 @@ test('switching between CAD and JPY preserves face value and flags non-zero deci
   await expect(item1Price).toHaveValue('12');
   await expect(item2Price).toHaveValue('12.50');
   await expect(item1Price).toHaveAttribute('inputmode', 'numeric');
-  await expect(dialog.getByText('Remove decimals for JPY', { exact: true })).toBeVisible();
+  await expect(item2Price).toHaveAttribute('aria-invalid', 'true');
+  const errId = await item2Price.getAttribute('aria-describedby');
+  expect(errId).toBeTruthy();
+  await expect(dialog.locator(`#${errId}`)).toHaveText('Remove decimals for JPY');
   await expect(saveBtn).toBeDisabled();
 
   // Fix item 2 and set item 1 to 1500 JPY.

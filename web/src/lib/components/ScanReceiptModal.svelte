@@ -612,11 +612,12 @@
   let currencyOptions = $derived<PopoverSelectOption[]>(
     allowedCurrencyCodes.map((code) => {
       const info = getCurrencyInfo(code);
+      const sym = info.symbol.trim();
       return {
         value: info.code,
         label: info.code,
         sublabel: info.name,
-        badge: info.symbol.trim(),
+        badge: sym !== info.code ? sym : undefined,
       };
     }),
   );
@@ -1756,9 +1757,12 @@
                   title="Quantity (whole number, e.g. 1, 2, 4)"
                   aria-label="Item {idx + 1} quantity"
                   aria-invalid={parsedItems.rowErrors[idx]?.qtyError ? 'true' : undefined}
+                  aria-describedby={parsedItems.rowErrors[idx]?.qtyError
+                    ? `srm-item-err-${row.key}`
+                    : undefined}
                 />
                 <div class="srm-money-cell {parsedItems.rowErrors[idx]?.amountError ? 'invalid' : ''}">
-                  <span class="srm-sym">{currencySymbol}</span>
+                  <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
                   <input
                     type="text"
                     inputmode={amountInputMode}
@@ -1767,6 +1771,9 @@
                     placeholder={amountPlaceholder(currency)}
                     aria-label="Item {idx + 1} total price"
                     aria-invalid={parsedItems.rowErrors[idx]?.amountError ? 'true' : undefined}
+                    aria-describedby={parsedItems.rowErrors[idx]?.amountError
+                      ? `srm-item-err-${row.key}`
+                      : undefined}
                   />
                 </div>
                 <button
@@ -1780,7 +1787,7 @@
                 </button>
               </div>
               {#if parsedItems.rowErrors[idx]?.message}
-                <p class="srm-field-error srm-row-error" role="alert">
+                <p id="srm-item-err-{row.key}" class="srm-field-error srm-row-error">
                   {parsedItems.rowErrors[idx].message}
                 </p>
               {/if}
@@ -1796,77 +1803,85 @@
 
       <!-- Tax, Tip, Fee & Discount -->
       <div class="srm-extras-grid">
-        <label class="srm-field">
-          <span class="srm-label">Tax</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-tax">Tax</label>
           <div class="srm-money-cell {taxError ? 'invalid' : ''}">
-            <span class="srm-sym">{currencySymbol}</span>
+            <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
             <input
+              id="srm-tax"
               type="text"
               inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={taxInput}
               placeholder={amountPlaceholder(currency)}
               aria-invalid={taxError ? 'true' : undefined}
+              aria-describedby={taxError ? 'srm-tax-err' : undefined}
             />
           </div>
           {#if taxError}
-            <span class="srm-field-error" role="alert">{taxError}</span>
+            <span id="srm-tax-err" class="srm-field-error">{taxError}</span>
           {/if}
-        </label>
+        </div>
 
-        <label class="srm-field">
-          <span class="srm-label">Tip</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-tip">Tip</label>
           <div class="srm-money-cell {tipError ? 'invalid' : ''}">
-            <span class="srm-sym">{currencySymbol}</span>
+            <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
             <input
+              id="srm-tip"
               type="text"
               inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={tipInput}
               placeholder={amountPlaceholder(currency)}
               aria-invalid={tipError ? 'true' : undefined}
+              aria-describedby={tipError ? 'srm-tip-err' : undefined}
             />
           </div>
           {#if tipError}
-            <span class="srm-field-error" role="alert">{tipError}</span>
+            <span id="srm-tip-err" class="srm-field-error">{tipError}</span>
           {/if}
-        </label>
+        </div>
 
-        <label class="srm-field">
-          <span class="srm-label">Fees</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-fee">Fees</label>
           <div class="srm-money-cell {feeError ? 'invalid' : ''}">
-            <span class="srm-sym">{currencySymbol}</span>
+            <span class="srm-sym" aria-hidden="true">{currencySymbol}</span>
             <input
+              id="srm-fee"
               type="text"
               inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={feeInput}
               placeholder={amountPlaceholder(currency)}
               aria-invalid={feeError ? 'true' : undefined}
+              aria-describedby={feeError ? 'srm-fee-err' : undefined}
             />
           </div>
           {#if feeError}
-            <span class="srm-field-error" role="alert">{feeError}</span>
+            <span id="srm-fee-err" class="srm-field-error">{feeError}</span>
           {/if}
-        </label>
+        </div>
 
-        <label class="srm-field">
-          <span class="srm-label">Discount</span>
+        <div class="srm-field">
+          <label class="srm-label" for="srm-discount">Discount</label>
           <div class="srm-money-cell {discountError ? 'invalid' : ''}">
-            <span class="srm-sym">-{currencySymbol}</span>
+            <span class="srm-sym" aria-hidden="true">-{currencySymbol}</span>
             <input
+              id="srm-discount"
               type="text"
               inputmode={amountInputMode}
               class="srm-money-input mono-num"
               bind:value={discountInput}
               placeholder={amountPlaceholder(currency)}
               aria-invalid={discountError ? 'true' : undefined}
+              aria-describedby={discountError ? 'srm-discount-err' : undefined}
             />
           </div>
           {#if discountError}
-            <span class="srm-field-error" role="alert">{discountError}</span>
+            <span id="srm-discount-err" class="srm-field-error">{discountError}</span>
           {/if}
-        </label>
+        </div>
       </div>
 
       <!-- Live Computed Total Bar -->
