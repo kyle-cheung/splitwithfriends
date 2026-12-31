@@ -712,6 +712,9 @@
     margin: -550px 0 0 -700px;
     transform: scale(var(--map-scale, 0.95));
     overflow: visible;
+    /* Dissolve the map's own top and bottom edges, so a viewport taller than the map never shows a hard line */
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000000 12%, #000000 88%, transparent 100%);
+    mask-image: linear-gradient(180deg, transparent 0%, #000000 12%, #000000 88%, transparent 100%);
   }
 
   .map-scene {
