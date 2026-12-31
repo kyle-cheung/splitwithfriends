@@ -173,6 +173,122 @@ func (h *ItemizedHandlers) registerReceiptRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/receipts/create-expense", RequireAuth(auth.ScopeWriteExpenses, WithIdempotency(h.store, h.CreateReceiptFirstExpense)))
 }
 
+// readUploadedImage parses a multipart/form-data request containing an "image" file field
+// and enforces maxUploadBytes before returning the raw bytes.
+func readUploadedImage(w http.ResponseWriter, r *http.Request, maxUploadBytes int64) ([]byte, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+multipartOverheadBytes)
+
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
+				"max_upload_bytes": maxUploadBytes,
+			})
+			return nil, false
+		}
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Request must be multipart/form-data containing an image file", nil)
+		return nil, false
+	}
+	if r.MultipartForm != nil {
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
+	}
+
+	file, _, err := r.FormFile("image")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "image file field is required", map[string]any{"field": "image"})
+		return nil, false
+	}
+	defer file.Close()
+
+	imageBytes, err := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
+				"max_upload_bytes": maxUploadBytes,
+			})
+			return nil, false
+		}
+		WriteError(w, http.StatusBadRequest, "INVALID_IMAGE", "Failed to read uploaded image", nil)
+		return nil, false
+	}
+	if int64(len(imageBytes)) > maxUploadBytes {
+		WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
+			"max_upload_bytes": maxUploadBytes,
+		})
+		return nil, false
+	}
+	return imageBytes, true
+}
+
+type rescanReceiptRequest struct {
+	GroupID  string `json:"group_id"`
+	Currency string `json:"currency"`
+}
+
+func (h *ItemizedHandlers) resolveScanGroupContext(w http.ResponseWriter, r *http.Request, p *Principal, rawGroupID, rawCurrency string) (*string, string, bool) {
+	groupID := strings.TrimSpace(rawGroupID)
+	fallbackCurrency := strings.ToUpper(strings.TrimSpace(rawCurrency))
+
+	if groupID == "" {
+		return nil, fallbackCurrency, true
+	}
+
+	if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID); !ok {
+		return nil, "", false
+	}
+	group, err := h.store.LoadGroupSummary(r.Context(), groupID)
+	if err != nil {
+		if errors.Is(err, store.ErrExpenseGroupNotFound) {
+			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Group not found", nil)
+			return nil, "", false
+		}
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group", nil)
+		return nil, "", false
+	}
+	gid := group.ID
+	if fallbackCurrency == "" {
+		fallbackCurrency = group.DefaultCurrency
+	}
+	return &gid, fallbackCurrency, true
+}
+
+func (h *ItemizedHandlers) chargeScanQuotas(w http.ResponseWriter, userID string) bool {
+	if h.scanUserLimiter != nil {
+		if allowed, retryAfter := h.scanUserLimiter.allow(userID); !allowed {
+			writeRateLimited(w, retryAfter)
+			return false
+		}
+	}
+	if h.scanGlobalLimiter != nil {
+		if allowed, retryAfter := h.scanGlobalLimiter.allow("global"); !allowed {
+			writeRateLimited(w, retryAfter)
+			return false
+		}
+	}
+	return true
+}
+
+func (h *ItemizedHandlers) writeReceiptScanError(w http.ResponseWriter, err error, maxUploadBytes int64) {
+	switch {
+	case errors.Is(err, receipt.ErrUnavailable):
+		WriteError(w, http.StatusServiceUnavailable, "RECEIPT_SCAN_UNAVAILABLE", "Receipt scanning is not configured on this server", nil)
+	case errors.Is(err, receipt.ErrImageTooLarge):
+		WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
+			"max_upload_bytes": maxUploadBytes,
+		})
+	case errors.Is(err, receipt.ErrInvalidImage):
+		WriteError(w, http.StatusBadRequest, "INVALID_IMAGE", "Uploaded file must be a valid JPEG, PNG, or WebP image", nil)
+	case errors.Is(err, receipt.ErrProviderFailed), errors.Is(err, receipt.ErrInvalidExtraction):
+		slog.Default().Warn("receipt scan failed", "provider", h.receiptSvc.ProviderName(), "error", sanitizeProviderErrorForLog(err))
+		WriteError(w, http.StatusBadGateway, "RECEIPT_SCAN_FAILED", classifyReceiptScanClientMessage(err), map[string]any{
+			"provider": h.receiptSvc.ProviderName(),
+		})
+	default:
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to scan receipt", nil)
+	}
+}
+
 type scanReceiptResponse struct {
 	ReceiptID     string                       `json:"receipt_id"`
 	ImageURL      string                       `json:"image_url"`
@@ -216,106 +332,24 @@ func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 	p := PrincipalFromContext(r.Context())
 
 	maxUploadBytes := h.receiptSvc.MaxUploadBytes()
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+multipartOverheadBytes)
-
-	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
-				"max_upload_bytes": maxUploadBytes,
-			})
-			return
-		}
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Request must be multipart/form-data containing an image file", nil)
-		return
-	}
-	if r.MultipartForm != nil {
-		defer func() { _ = r.MultipartForm.RemoveAll() }()
-	}
-
-	file, _, err := r.FormFile("image")
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "image file field is required", map[string]any{"field": "image"})
-		return
-	}
-	defer file.Close()
-
-	imageBytes, err := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
-				"max_upload_bytes": maxUploadBytes,
-			})
-			return
-		}
-		WriteError(w, http.StatusBadRequest, "INVALID_IMAGE", "Failed to read uploaded image", nil)
-		return
-	}
-	if int64(len(imageBytes)) > maxUploadBytes {
-		WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
-			"max_upload_bytes": maxUploadBytes,
-		})
+	imageBytes, ok := readUploadedImage(w, r, maxUploadBytes)
+	if !ok {
 		return
 	}
 
-	groupID := strings.TrimSpace(r.FormValue("group_id"))
-	fallbackCurrency := strings.ToUpper(strings.TrimSpace(r.FormValue("currency")))
-
-	var groupIDPtr *string
-	if groupID != "" {
-		if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID); !ok {
-			return
-		}
-		group, err := h.store.LoadGroupSummary(r.Context(), groupID)
-		if err != nil {
-			if errors.Is(err, store.ErrExpenseGroupNotFound) {
-				WriteError(w, http.StatusNotFound, "NOT_FOUND", "Group not found", nil)
-				return
-			}
-			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group", nil)
-			return
-		}
-		gid := group.ID
-		groupIDPtr = &gid
-		if fallbackCurrency == "" {
-			fallbackCurrency = group.DefaultCurrency
-		}
+	groupIDPtr, fallbackCurrency, ok := h.resolveScanGroupContext(w, r, p, r.FormValue("group_id"), r.FormValue("currency"))
+	if !ok {
+		return
 	}
 
 	// Charge per-user and global scan quotas only after upload validation and group authorization succeed.
-	if h.scanUserLimiter != nil {
-		if allowed, retryAfter := h.scanUserLimiter.allow(p.User.ID); !allowed {
-			writeRateLimited(w, retryAfter)
-			return
-		}
-	}
-	if h.scanGlobalLimiter != nil {
-		if allowed, retryAfter := h.scanGlobalLimiter.allow("global"); !allowed {
-			writeRateLimited(w, retryAfter)
-			return
-		}
+	if !h.chargeScanQuotas(w, p.User.ID) {
+		return
 	}
 
 	contentType, validated, err := h.receiptSvc.Scan(r.Context(), imageBytes, fallbackCurrency)
 	if err != nil {
-		switch {
-		case errors.Is(err, receipt.ErrUnavailable):
-			WriteError(w, http.StatusServiceUnavailable, "RECEIPT_SCAN_UNAVAILABLE", "Receipt scanning is not configured on this server", nil)
-		case errors.Is(err, receipt.ErrImageTooLarge):
-			WriteError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Receipt image exceeds maximum allowed upload size", map[string]any{
-				"max_upload_bytes": maxUploadBytes,
-			})
-		case errors.Is(err, receipt.ErrInvalidImage):
-			WriteError(w, http.StatusBadRequest, "INVALID_IMAGE", "Uploaded file must be a valid JPEG, PNG, or WebP image", nil)
-		case errors.Is(err, receipt.ErrProviderFailed), errors.Is(err, receipt.ErrInvalidExtraction):
-			slog.Default().Warn("receipt scan failed", "provider", h.receiptSvc.ProviderName(), "error", sanitizeProviderErrorForLog(err))
-			WriteError(w, http.StatusBadGateway, "RECEIPT_SCAN_FAILED", classifyReceiptScanClientMessage(err), map[string]any{
-				"provider": h.receiptSvc.ProviderName(),
-			})
-		default:
-			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to scan receipt", nil)
-		}
+		h.writeReceiptScanError(w, err, maxUploadBytes)
 		return
 	}
 

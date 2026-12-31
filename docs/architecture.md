@@ -47,11 +47,13 @@ Incoming HTTP Request
   2. accessLogMiddleware         # JSON slog access log (method, canonicalized & redacted path, status, bytes, duration_ms);
                                  # skips healthy GET /healthz (<400);
                                  # canonicalizes path before redacting /join/<tok>, /api/v1/join/<tok>,
-                                 # /claim/<tok>, /api/v1/claim/<tok>, /e/<tok>, /api/v1/shared/<tok>
+                                 # /claim/<tok>, /api/v1/claim/<tok>, /e/<tok>, /api/v1/shared/<tok>,
+                                 # /scan/<tok>, /api/v1/scan-handoff/<tok>
   3. RecoverMiddleware           # Catches panics -> logs stack with redacted path -> 500 JSON on /api/* & /healthz
   4. routeRateLimitMiddleware    # Per-IP token bucket (proxy-safe clientIP via TRUST_PROXY_HEADERS):
                                  #   /api/v1/auth/{login,signup,register,google/start,google/callback}: 20/min, burst 30
-                                 #   /api/v1/join/*, /api/v1/claim/*, /api/v1/shared/*:                 30/min, burst 40
+                                 #   /api/v1/join/*, /api/v1/claim/*, /api/v1/shared/*,
+                                 #   /api/v1/scan-handoff/*, /api/v1/receipt-handoffs:                  30/min, burst 40
                                  #   /api/v1/receipts/scan:                                             15/min, burst 20
                                  #   /api/v1/* (general fallback):                                      120/min, burst 240
   5. Authenticate                # Checks Authorization: Bearer first (401 immediately if invalid/revoked);
@@ -67,8 +69,8 @@ Incoming HTTP Request
 - Returns JSON `404` for any unmatched `/api` or `/api/*` path (never serves `index.html` for missing API routes).
 - Serves `/assets/*` with `Cache-Control: public, max-age=31536000, immutable`.
 - Serves `manifest.webmanifest` as `application/manifest+json` (set explicitly: the runtime image has no MIME table, and `nosniff` is on). The CSP's `default-src 'self'` covers the manifest and `img-src 'self'` the icons.
-- Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, etc.), setting `X-Robots-Tag: noindex, nofollow` on secret-token routes (`/join/*`, `/e/*`, `/claim/*`).
-- When `CLOUDFLARE_WEB_ANALYTICS_TOKEN` is configured, injects the external Cloudflare Web Analytics `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" ...>` before `</body>` on non-secret routes only (always omitted on `/join/*`, `/e/*`, `/claim/*`).
+- Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, `/scan/...`, etc.), setting `X-Robots-Tag: noindex, nofollow` on secret-token routes (`/join/*`, `/e/*`, `/claim/*`, `/scan/*`).
+- When `CLOUDFLARE_WEB_ANALYTICS_TOKEN` is configured, injects the external Cloudflare Web Analytics `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" ...>` before `</body>` on non-secret routes only (always omitted on `/join/*`, `/e/*`, `/claim/*`, `/scan/*`).
 
 Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout: 30s`, `WriteTimeout: 60s` (sized for multimodal AI receipt scans), `IdleTimeout: 120s`, graceful shutdown `10s` on `SIGINT`/`SIGTERM`.
 

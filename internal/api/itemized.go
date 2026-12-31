@@ -23,6 +23,7 @@ type ItemizedHandlers struct {
 	store               *store.Store
 	cfg                 config.Config
 	receiptSvc          *receipt.Service
+	handoffs            *handoffStore
 	scanUserLimiter     *userDailyRateLimiter
 	scanGlobalLimiter   *userDailyRateLimiter
 	lastOrphanPurgeUnix atomic.Int64
@@ -45,6 +46,7 @@ func NewItemizedHandlers(st *store.Store, cfg config.Config, receiptSvc *receipt
 		store:             st,
 		cfg:               cfg,
 		receiptSvc:        receiptSvc,
+		handoffs:          newHandoffStore(),
 		scanUserLimiter:   newUserDailyRateLimiter(userDailyLimit, defaultUserDailyScanWindow),
 		scanGlobalLimiter: globalLimiter,
 	}
@@ -64,6 +66,9 @@ func (h *ItemizedHandlers) RegisterRoutes(mux *http.ServeMux) {
 
 	// Receipt scanning, image download & receipt-first workflow
 	h.registerReceiptRoutes(mux)
+
+	// Desktop-to-phone camera handoff routes
+	h.registerHandoffRoutes(mux)
 
 	// Shared expense preview & session-only join
 	h.registerSharedExpenseRoutes(mux)

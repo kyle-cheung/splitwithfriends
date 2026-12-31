@@ -89,9 +89,9 @@ func setCanonical(w http.ResponseWriter, baseURL, canonicalPath string) {
 }
 
 // secretSharePrefixes are SPA routes whose final path segment is a bearer secret
-// (group invite tokens and expense share tokens). Keep in sync with the joinToken and
-// sharedToken route matchers in web/src/App.svelte and with web/public/robots.txt.
-var secretSharePrefixes = []string{"/join/", "/e/", "/claim/"}
+// (group invite tokens, expense share tokens, and phone-camera handoff tokens). Keep in
+// sync with route matchers in web/src/App.svelte and with web/public/robots.txt.
+var secretSharePrefixes = []string{"/join/", "/e/", "/claim/", "/scan/"}
 
 func isSecretShareRoute(cleanPath string) bool {
 	lower := strings.ToLower(cleanPath)

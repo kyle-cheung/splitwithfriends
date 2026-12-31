@@ -49,7 +49,9 @@
     | 'sparkles'
     | 'alert-triangle'
     | 'archive'
-    | 'unarchive';
+    | 'unarchive'
+    | 'smartphone'
+    | 'qr-code';
 
   interface Props {
     name: IconName;
@@ -267,6 +269,17 @@
     <path d="M20 8v11a2 2 0 0 1-2 2h-2" />
     <path d="m9 15 3-3 3 3" />
     <path d="M12 12v9" />
+  {:else if name === 'smartphone'}
+    <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
+    <line x1="12" y1="18" x2="12.01" y2="18" />
+  {:else if name === 'qr-code'}
+    <rect x="3" y="3" width="6" height="6" rx="1" />
+    <rect x="15" y="3" width="6" height="6" rx="1" />
+    <rect x="3" y="15" width="6" height="6" rx="1" />
+    <path d="M15 15h2v2h-2z" />
+    <path d="M19 15h2v2h-2z" />
+    <path d="M15 19h2v2h-2z" />
+    <path d="M19 19h2v2h-2z" />
   {/if}
 </svg>
 

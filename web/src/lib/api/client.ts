@@ -16,6 +16,7 @@ import type {
   CreateItemizedExpenseInput,
   CreateReceiptFirstExpenseInput,
   CreateReceiptFirstResponse,
+  CreateReceiptHandoffResponse,
   CreateSettlementPayload,
   Expense,
   ExpenseHistoryResponse,
@@ -33,6 +34,8 @@ import type {
   JoinSharedExpenseInput,
   ListExpensesParams,
   LoginPayload,
+  PublicScanHandoffStatus,
+  ReceiptHandoffSnapshot,
   ReceiptScanResponse,
   RegisterPayload,
   SetItemClaimsInput,
@@ -511,6 +514,72 @@ export const api = {
         body: input,
         idempotencyKey,
       });
+    },
+    handoff: {
+      create(): Promise<CreateReceiptHandoffResponse> {
+        return request<CreateReceiptHandoffResponse>('/receipt-handoffs', {
+          method: 'POST',
+        });
+      },
+      get(id: string, signal?: AbortSignal): Promise<ReceiptHandoffSnapshot> {
+        return request<ReceiptHandoffSnapshot>(
+          `/receipt-handoffs/${encodeURIComponent(id)}`,
+          { signal },
+        );
+      },
+      async fetchFile(id: string, signal?: AbortSignal): Promise<File> {
+        const res = await fetch(
+          `${API_BASE}/receipt-handoffs/${encodeURIComponent(id)}/image`,
+          {
+            method: 'GET',
+            credentials: 'same-origin',
+            signal,
+          },
+        );
+        if (!res.ok) {
+          let code = 'HTTP_ERROR';
+          let message = `Request failed with status ${res.status}`;
+          try {
+            const data = (await res.json()) as { error?: { code?: string; message?: string } };
+            if (data?.error?.code) code = data.error.code;
+            if (data?.error?.message) message = data.error.message;
+          } catch {
+            // Non-JSON error body
+          }
+          throw new APIError(res.status, code, message);
+        }
+        const blob = await res.blob();
+        const type = blob.type || res.headers.get('Content-Type') || 'image/jpeg';
+        const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg';
+        return new File([blob], `phone-receipt-${Date.now()}.${ext}`, { type });
+      },
+      cancel(id: string): Promise<void> {
+        return request<void>(`/receipt-handoffs/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+      },
+      publicStatus(token: string, signal?: AbortSignal): Promise<PublicScanHandoffStatus> {
+        return request<PublicScanHandoffStatus>(
+          `/scan-handoff/${encodeURIComponent(token)}`,
+          { signal },
+        );
+      },
+      publicUpload(
+        token: string,
+        file: File,
+        signal?: AbortSignal,
+      ): Promise<{ status: string }> {
+        const formData = new FormData();
+        formData.append('image', file);
+        return request<{ status: string }>(
+          `/scan-handoff/${encodeURIComponent(token)}/upload`,
+          {
+            method: 'POST',
+            body: formData,
+            signal,
+          },
+        );
+      },
     },
   },
 

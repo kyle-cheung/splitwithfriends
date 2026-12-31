@@ -3,7 +3,9 @@
   import { MediaQuery } from 'svelte/reactivity';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import PhoneHandoffPanel from './PhoneHandoffPanel.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
+  import WebcamCapture, { requestWebcamStream } from './WebcamCapture.svelte';
   import { api, APIError } from '../api/client';
   import {
     CURRENCY_LIST,
@@ -119,11 +121,13 @@
 
   let tab = $state<'scan' | 'manual'>('scan');
   let scanComplete = $state(false);
+  let rescanningView = $state(false);
   let scanning = $state(false);
   let dragActive = $state(false);
   let scanError = $state<string | null>(null);
   let scanUnavailable = $state(false);
   let scanProvider = $state<string | null>(null);
+  let pendingAttempt = $state<{ file: File; skipCompression: boolean } | null>(null);
 
   let receiptId = $state<string | null>(null);
   let previewUrl = $state<string | null>(null);
@@ -177,13 +181,11 @@
 
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let cameraInputEl = $state<HTMLInputElement | null>(null);
-  let videoEl = $state<HTMLVideoElement | null>(null);
 
-  let cameraActive = $state(false);
+  let captureMode = $state<'none' | 'phone' | 'webcam'>('none');
+  let webcamStream = $state<MediaStream | null>(null);
   let cameraStarting = $state(false);
-  let cameraReady = $state(false);
   let cameraError = $state<string | null>(null);
-  let activeMediaStream: MediaStream | null = null;
   let cameraRequestSeq = 0;
 
   let nextItemKey = 1;
@@ -246,20 +248,16 @@
     previewUrl = null;
   }
 
-  function stopCamera(): void {
+  function stopCapture(): void {
     cameraRequestSeq++;
-    if (activeMediaStream) {
-      for (const track of activeMediaStream.getTracks()) {
+    if (webcamStream) {
+      for (const track of webcamStream.getTracks()) {
         track.stop();
       }
-      activeMediaStream = null;
+      webcamStream = null;
     }
-    if (videoEl) {
-      videoEl.srcObject = null;
-    }
-    cameraActive = false;
+    captureMode = 'none';
     cameraStarting = false;
-    cameraReady = false;
   }
 
   function isMobileCameraDevice(): boolean {
@@ -278,98 +276,49 @@
     }
   }
 
-  async function handleTakePhotoClick(): Promise<void> {
+  function handleTakePhotoClick(): void {
     cameraError = null;
     scanError = null;
-    if (isMobileCameraDevice()) {
+    if (isMobileCameraDevice() || phoneLayout.current) {
       cameraInputEl?.click();
       return;
     }
+    captureMode = 'phone';
+  }
 
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function'
-    ) {
-      cameraError = 'Camera unavailable or permission denied — choose a photo instead';
-      return;
-    }
-
-    stopCamera();
+  async function startDesktopWebcam(): Promise<void> {
+    cameraError = null;
+    scanError = null;
     const seq = ++cameraRequestSeq;
     cameraStarting = true;
 
     try {
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: 'environment',
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          },
-          audio: false,
-        });
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'OverconstrainedError') {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false,
-          });
-        } else {
-          throw err;
-        }
-      }
-
-      if (!open || seq !== cameraRequestSeq || tab !== 'scan') {
+      const stream = await requestWebcamStream();
+      if (!open || seq !== cameraRequestSeq || (tab !== 'scan' && !rescanningView)) {
         for (const track of stream.getTracks()) {
           track.stop();
         }
         return;
       }
-
-      activeMediaStream = stream;
-      cameraReady = false;
-      cameraActive = true;
-    } catch {
+      if (webcamStream) {
+        for (const track of webcamStream.getTracks()) {
+          track.stop();
+        }
+      }
+      webcamStream = stream;
+      captureMode = 'webcam';
+    } catch (err) {
       if (seq === cameraRequestSeq) {
-        cameraError = 'Camera unavailable or permission denied — choose a photo instead';
+        cameraError =
+          err instanceof Error
+            ? err.message
+            : 'Camera unavailable or permission denied — try your phone or choose a photo instead';
       }
     } finally {
       if (seq === cameraRequestSeq) {
         cameraStarting = false;
       }
     }
-  }
-
-  async function snapCameraPhoto(): Promise<void> {
-    if (!videoEl || !cameraActive) return;
-    const width = videoEl.videoWidth;
-    const height = videoEl.videoHeight;
-    if (!width || !height) return;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(videoEl, 0, 0, width, height);
-
-    const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob(resolve, 'image/jpeg', 0.92);
-    });
-
-    stopCamera();
-
-    if (!blob) {
-      cameraError = 'Camera unavailable or permission denied — choose a photo instead';
-      return;
-    }
-
-    const file = new File([blob], `receipt-${Date.now()}.jpg`, {
-      type: 'image/jpeg',
-    });
-    void processImageFile(file);
   }
 
   function normalizeAllowedCurrencies(group: Group): string[] {
@@ -385,7 +334,6 @@
     const def = (group.default_currency || '').trim().toUpperCase();
     return (def && allowed.includes(def) ? def : allowed[0]) || 'USD';
   }
-
   function resolveInitialCurrency(): string {
     const requested = initialCurrency?.trim().toUpperCase();
     if (activeGroup) {
@@ -430,16 +378,18 @@
 
   function resetModalState(): void {
     abortPendingScan();
-    stopCamera();
+    stopCapture();
     revokePreview();
     draftIdempotencyKey = generateIdempotencyKey();
     tab = initialTab;
     scanComplete = false;
+    rescanningView = false;
     scanning = false;
     dragActive = false;
     scanError = null;
     scanUnavailable = false;
     scanProvider = null;
+    pendingAttempt = null;
     cameraError = null;
     receiptId = null;
     previewExpanded = false;
@@ -478,26 +428,16 @@
     } else if (!open && wasOpen) {
       wasOpen = false;
       abortPendingScan();
-      stopCamera();
+      stopCapture();
       revokePreview();
     }
   });
 
-  // Bind live camera MediaStream to video element whenever viewfinder mounts
-  $effect(() => {
-    if (cameraActive && videoEl && activeMediaStream) {
-      if (videoEl.srcObject !== activeMediaStream) {
-        videoEl.srcObject = activeMediaStream;
-      }
-      void videoEl.play().catch(() => {});
-    }
-  });
-
-  // Guarantee camera tracks stop and pending scans abort cleanly if modal unmounts
+  // Guarantee capture sessions stop and pending scans abort cleanly if modal unmounts
   $effect(() => {
     return () => {
       abortPendingScan();
-      stopCamera();
+      stopCapture();
       revokePreview();
     };
   });
@@ -778,12 +718,14 @@
     visibleDiscrepancies.some((d) => MATH_DISCREPANCY_CODES.has(d.code)),
   );
 
-  let showReviewForm = $derived(tab === 'manual' || scanComplete);
+  let showScanStep = $derived((tab === 'scan' && !scanComplete) || rescanningView);
+
+  let showReviewForm = $derived((tab === 'manual' || scanComplete) && !rescanningView);
 
   let tooManyItems = $derived(parsedItems.valid.length > MAX_ITEMS_PER_EXPENSE);
 
   let saveDisabledReason = $derived.by<string | null>(() => {
-    if (!showReviewForm || scanning || submitting) return null;
+    if (!showReviewForm || scanning || submitting || captureMode !== 'none') return null;
     if (destinationGroupId === NEW_GROUP_VALUE && newGroupName.trim().length === 0) {
       return 'Enter a name for the new group.';
     }
@@ -824,16 +766,23 @@
     showReviewForm &&
       !scanning &&
       !submitting &&
+      captureMode === 'none' &&
       saveDisabledReason === null,
   );
 
-  async function processImageFile(rawFile: File): Promise<void> {
+  async function processImageFile(
+    rawFile: File,
+    opts?: { skipCompression?: boolean },
+  ): Promise<void> {
     if (!rawFile) return;
-    stopCamera();
+    stopCapture();
     abortPendingScan();
     const seq = ++scanSeq;
     const controller = new AbortController();
     scanAbortController = controller;
+
+    const skipCompression = Boolean(opts?.skipCompression);
+    pendingAttempt = { file: rawFile, skipCompression };
 
     cameraError = null;
     scanError = null;
@@ -849,7 +798,7 @@
     }
 
     try {
-      const compressed = await compressReceiptImage(rawFile);
+      const prepared = skipCompression ? rawFile : await compressReceiptImage(rawFile);
       if (seq !== scanSeq || !open) {
         if (isRescan) URL.revokeObjectURL(nextPreviewUrl);
         return;
@@ -857,7 +806,7 @@
 
       // Every upload starts on the scan step, where the AI note is shown.
       rememberScanPhotoSent();
-      const scanRes = await api.receipts.scan(compressed, {
+      const scanRes = await api.receipts.scan(prepared, {
         group_id: selectedGroup?.id,
         currency,
         signal: controller.signal,
@@ -964,6 +913,8 @@
         }
       }
 
+      pendingAttempt = null;
+      rescanningView = false;
       scanComplete = true;
     } catch (err) {
       if (isRescan) {
@@ -1205,7 +1156,7 @@
 >
   <div class="srm-root" data-modal-busy={submitting ? 'true' : undefined}>
     <!-- Top Mode Switcher (phones use the large buttons on the scan step instead) -->
-    {#if !(phoneLayout.current && tab === 'scan' && !scanComplete)}
+    {#if !(phoneLayout.current && showScanStep)}
       <div class="srm-tabs" role="tablist" aria-label="Entry mode">
         <button
           type="button"
@@ -1227,7 +1178,8 @@
           class="srm-tab {tab === 'manual' ? 'active' : ''}"
           disabled={scanning}
           onclick={() => {
-            stopCamera();
+            stopCapture();
+            rescanningView = false;
             cameraError = null;
             tab = 'manual';
           }}
@@ -1247,138 +1199,144 @@
       onchange={handleFileSelected}
     />
 
-    <!-- STEP 1: Scan Dropzone (when on scan tab and not yet scanned) -->
-    {#if tab === 'scan' && !scanComplete}
-      <div
-        class="srm-dropzone {phoneLayout.current ? 'phone' : ''} {dragActive ? 'drag-active' : ''} {scanning ? 'busy' : ''} {cameraActive ? 'camera-open' : ''}"
-        role="region"
-        aria-label="Upload receipt photo"
-        ondragover={(e) => {
-          e.preventDefault();
-          dragActive = true;
-        }}
-        ondragleave={() => (dragActive = false)}
-        ondrop={handleDrop}
-      >
-        {#if scanning}
-          <div class="srm-scanning">
-            <span class="srm-spin-badge">
-              <Icon name="sparkles" size={18} />
-            </span>
-            <p class="srm-scan-title">Reading receipt…</p>
-          </div>
-        {:else if cameraActive}
-          <div class="srm-camera-viewfinder">
-            <div class="srm-video-frame">
-              <video
-                bind:this={videoEl}
-                class="srm-video"
-                autoplay
-                playsinline
-                muted
-                onloadedmetadata={() => {
-                  cameraReady = true;
-                }}
-                oncanplay={() => {
-                  cameraReady = true;
-                }}
-              ></video>
-            </div>
-            <div class="srm-camera-controls">
-              <button
-                type="button"
-                class="btn"
-                onclick={stopCamera}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary"
-                disabled={!cameraReady}
-                onclick={() => void snapCameraPhoto()}
-              >
-                <Icon name="camera" size={13} />
-                <span>Snap photo</span>
-              </button>
-            </div>
-          </div>
-        {:else}
-          {#if phoneLayout.current}
-            <div class="srm-phone-actions">
-              <button
-                type="button"
-                class="btn btn-primary srm-phone-btn"
-                disabled={cameraStarting}
-                onclick={() => void handleTakePhotoClick()}
-              >
-                <Icon name="camera" size={18} />
-                <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
-              </button>
-              <button
-                type="button"
-                class="btn srm-phone-btn"
-                onclick={() => {
-                  cameraError = null;
-                  fileInputEl?.click();
-                }}
-              >
-                <Icon name="image" size={18} />
-                <span>Choose from library</span>
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost srm-phone-btn"
-                onclick={() => {
-                  cameraError = null;
-                  tab = 'manual';
-                }}
-              >
-                <Icon name="receipt" size={18} />
-                <span>Enter by hand</span>
-              </button>
+    <!-- STEP 1: Scan Dropzone (initial scan or returning via Rescan) -->
+    {#if showScanStep}
+      {#if rescanningView && scanComplete && !scanning}
+        <div class="srm-rescan-back-bar">
+          <button
+            type="button"
+            class="srm-back-to-review"
+            onclick={() => {
+              stopCapture();
+              scanError = null;
+              cameraError = null;
+              rescanningView = false;
+            }}
+          >
+            <Icon name="chevron-left" size={14} />
+            <span>Back to review</span>
+          </button>
+        </div>
+      {/if}
+
+      {#if !scanning && captureMode === 'phone'}
+        <PhoneHandoffPanel
+          onPhoto={(file) => void processImageFile(file, { skipCompression: true })}
+          onBack={() => {
+            cameraError = null;
+            captureMode = 'none';
+          }}
+          onUseComputerCamera={() => void startDesktopWebcam()}
+          {cameraError}
+          {cameraStarting}
+        />
+      {:else if !scanning && captureMode === 'webcam' && webcamStream}
+        <WebcamCapture
+          stream={webcamStream}
+          onPhoto={(file) => void processImageFile(file)}
+          onBack={stopCapture}
+          onError={(msg) => {
+            cameraError = msg;
+            stopCapture();
+          }}
+        />
+      {:else}
+        <div
+          class="srm-dropzone {phoneLayout.current ? 'phone' : ''} {dragActive ? 'drag-active' : ''} {scanning ? 'busy' : ''}"
+          role="region"
+          aria-label="Upload receipt photo"
+          ondragover={(e) => {
+            e.preventDefault();
+            dragActive = true;
+          }}
+          ondragleave={() => (dragActive = false)}
+          ondrop={handleDrop}
+        >
+          {#if scanning}
+            <div class="srm-scanning">
+              <span class="srm-spin-badge">
+                <Icon name="sparkles" size={18} />
+              </span>
+              <p class="srm-scan-title">Reading receipt…</p>
             </div>
           {:else}
-            <span class="srm-upload-icon">
-              <Icon name="upload" size={19} />
-            </span>
-            <p class="srm-drop-title">Drop a receipt</p>
-            <p class="srm-drop-sub">JPEG, PNG, WebP</p>
-            <div class="srm-upload-actions">
-              <button
-                type="button"
-                class="btn btn-primary"
-                onclick={() => {
-                  cameraError = null;
-                  fileInputEl?.click();
-                }}
-              >
-                <Icon name="image" size={13} />
-                <span>Choose photo</span>
-              </button>
-              <button
-                type="button"
-                class="btn srm-camera-btn"
-                disabled={cameraStarting}
-                onclick={() => void handleTakePhotoClick()}
-              >
-                <Icon name="camera" size={13} />
-                <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
-              </button>
-            </div>
-          {/if}
-          {#if cameraError}
-            <p class="srm-camera-error" role="alert">
-              <Icon name="alert-circle" size={13} />
-              <span>{cameraError}</span>
+            {#if phoneLayout.current}
+              <div class="srm-phone-actions">
+                <button
+                  type="button"
+                  class="btn btn-primary srm-phone-btn"
+                  disabled={cameraStarting}
+                  onclick={handleTakePhotoClick}
+                >
+                  <Icon name="camera" size={18} />
+                  <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn srm-phone-btn"
+                  onclick={() => {
+                    cameraError = null;
+                    fileInputEl?.click();
+                  }}
+                >
+                  <Icon name="image" size={18} />
+                  <span>Choose from library</span>
+                </button>
+                {#if !rescanningView}
+                  <button
+                    type="button"
+                    class="btn btn-ghost srm-phone-btn"
+                    onclick={() => {
+                      cameraError = null;
+                      tab = 'manual';
+                    }}
+                  >
+                    <Icon name="receipt" size={18} />
+                    <span>Enter by hand</span>
+                  </button>
+                {/if}
+              </div>
+            {:else}
+              <span class="srm-upload-icon">
+                <Icon name="upload" size={19} />
+              </span>
+              <p class="srm-drop-title">Drop a receipt</p>
+              <p class="srm-drop-sub">JPEG, PNG, WebP</p>
+              <div class="srm-upload-actions">
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  onclick={() => {
+                    cameraError = null;
+                    fileInputEl?.click();
+                  }}
+                >
+                  <Icon name="image" size={13} />
+                  <span>Choose photo</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn srm-camera-btn"
+                  onclick={handleTakePhotoClick}
+                >
+                  <Icon name="smartphone" size={13} />
+                  <span>Take photo</span>
+                </button>
+              </div>
+            {/if}
+            {#if cameraError}
+              <p class="srm-camera-error" role="alert">
+                <Icon name="alert-circle" size={13} />
+                <span>{cameraError}</span>
+              </p>
+            {/if}
+            <p class="srm-privacy-note">
+              Photos are sent to an AI provider to read items. Cover card numbers and private details.
+              <a href="/privacy#receipt-scanning" target="_blank" rel="noopener noreferrer">Learn more</a>
             </p>
           {/if}
-          <p class="srm-privacy-note">
-            Photos are sent to an AI provider to read items. Cover card numbers and private details.
-            <a href="/privacy#receipt-scanning" target="_blank" rel="noopener noreferrer">Learn more</a>
-          </p>
-        {/if}
-      </div>
+        </div>
+      {/if}
 
       {#if scanError}
         <div class="srm-alert {scanUnavailable ? 'warn' : 'error'}" role="alert">
@@ -1388,16 +1346,46 @@
           </div>
           <p class="srm-alert-msg">{scanError}</p>
           <div class="srm-alert-actions">
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              onclick={() => {
-                tab = 'manual';
-                previewExpanded = Boolean(previewUrl);
-              }}
-            >
-              Enter manually
-            </button>
+            {#if !scanUnavailable && pendingAttempt}
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                disabled={scanning}
+                onclick={() => {
+                  if (pendingAttempt) {
+                    void processImageFile(pendingAttempt.file, {
+                      skipCompression: pendingAttempt.skipCompression,
+                    });
+                  }
+                }}
+              >
+                Retry scan
+              </button>
+            {/if}
+            {#if rescanningView && scanComplete}
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => {
+                  scanError = null;
+                  rescanningView = false;
+                }}
+              >
+                Back to review
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="btn btn-sm {scanUnavailable || !pendingAttempt ? 'btn-primary' : ''}"
+                onclick={() => {
+                  rescanningView = false;
+                  tab = 'manual';
+                  previewExpanded = Boolean(previewUrl);
+                }}
+              >
+                Enter manually
+              </button>
+            {/if}
             {#if !scanUnavailable}
               <button
                 type="button"
@@ -1563,7 +1551,13 @@
                 type="button"
                 class="btn btn-sm btn-ghost"
                 disabled={scanning || submitting}
-                onclick={() => fileInputEl?.click()}
+                onclick={() => {
+                  scanError = null;
+                  cameraError = null;
+                  stopCapture();
+                  tab = 'scan';
+                  rescanningView = true;
+                }}
               >
                 {scanning ? 'Rescanning…' : 'Rescan'}
               </button>
@@ -2026,46 +2020,35 @@
     background: var(--bg-selected);
   }
 
-  .srm-dropzone.camera-open {
-    padding: 14px;
-    border-style: solid;
-    border-color: var(--border-hairline);
-    background: var(--bg-sidebar);
-  }
-
-  .srm-camera-viewfinder {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .srm-video-frame {
-    width: 100%;
-    max-height: 320px;
-    aspect-ratio: 16 / 10;
-    border-radius: var(--radius-md);
-    overflow: hidden;
-    background: #111827;
-    border: 1px solid var(--border-hairline);
+  .srm-rescan-back-bar {
     display: flex;
     align-items: center;
-    justify-content: center;
   }
 
-  .srm-video {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-
-  .srm-camera-controls {
-    display: flex;
+  .srm-back-to-review {
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    gap: 8px;
+    gap: 4px;
+    padding: 4px 2px;
+    border: none;
+    background: none;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-out);
+  }
+
+  .srm-back-to-review:hover {
+    color: var(--ink-primary);
+  }
+
+  @media (max-width: 767px) {
+    .srm-back-to-review {
+      min-height: 44px;
+      font-size: 14px;
+      padding: 6px 4px;
+    }
   }
 
   .srm-camera-error {
@@ -2644,7 +2627,7 @@
     padding: 7px 10px;
   }
 
-  .srm-dropzone.phone:not(.camera-open) {
+  .srm-dropzone.phone {
     border: none;
     background: transparent;
     padding: 0;
