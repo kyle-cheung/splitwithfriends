@@ -6,7 +6,7 @@ import { mobileViewport } from './viewport';
  * Every open overlay, in the order it opened. Decides what Escape and browser Back close, and asks before
  * closing something with unsaved work.
  *
- * Back closes overlays opened on, or carried over to, a phone-width screen. Desktop history is left alone.
+ * Back closes overlays opened on, or carried over to, a phone-width screen. Only explicit always-on guards use desktop history.
  */
 
 export interface OverlayOptions {
@@ -17,8 +17,8 @@ export interface OverlayOptions {
   dirty?: boolean;
   /** Saving: every close route does nothing. */
   busy?: boolean;
-  /** Whether Back closes it on a phone. Default true. */
-  back?: boolean;
+  /** Back closes it on a phone by default. 'always' also protects unsaved work on desktop. */
+  back?: boolean | 'always';
   /**
    * Going back returns somewhere instead of just closing: browser Back and `requestBack` call this, not `onClose`.
    * Must set `open` to false. Called only once going back has been allowed.
@@ -116,7 +116,7 @@ export function installOverlays(): void {
 export function useOverlay(options: () => OverlayOptions): OverlayHandle {
   const layer: Layer = { options: () => untrack(options), usesBack: false };
   const open = $derived(options().open);
-  const wantsBack = $derived(open && options().back !== false && mobileViewport.current);
+  const wantsBack = $derived(open && options().back !== false && (mobileViewport.current || options().back === 'always'));
 
   $effect(() => {
     if (!open) return;

@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 	"github.com/kyle-cheung/splitwithfriends/internal/receipt"
+	"github.com/kyle-cheung/splitwithfriends/internal/split"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
@@ -473,7 +476,8 @@ func TestItemizedV2_ClaimsModesPerUnitPitchersAndItemCRUD(t *testing.T) {
 	if err := json.Unmarshal(addRec.Body.Bytes(), &addResp); err != nil {
 		t.Fatalf("decode add item: %v", err)
 	}
-	if addResp.Item == nil || addResp.Item.Description != "Fries" || addResp.Expense.SettleAmountMinor != 6000 {
+	if addResp.Item == nil || addResp.Item.Description != "Fries" || addResp.Expense.SettleAmountMinor != 6000 ||
+		addResp.Items[len(addResp.Items)-1].ID != addResp.Item.ID {
 		t.Fatalf("unexpected add item response: %+v", addResp)
 	}
 
@@ -509,6 +513,31 @@ func TestItemizedV2_ClaimsModesPerUnitPitchersAndItemCRUD(t *testing.T) {
 	}
 	if detail.Expense.Title != "Pub Tab Updated" || detail.Expense.TipMinor != 550 || detail.Expense.SettleAmountMinor != 6050 {
 		t.Fatalf("unexpected patched expense: %+v", detail.Expense)
+	}
+
+	removed := detail.Items[0]
+	deleteFirst := doJSONReq(t, env.handler, http.MethodDelete, "/api/v1/expenses/"+expID+"/items/"+removed.ID, nil, alice.headers(), alice.cookie)
+	if deleteFirst.Code != http.StatusOK {
+		t.Fatalf("delete first item (%d): %s", deleteFirst.Code, deleteFirst.Body)
+	}
+	restoreFirst := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+expID+"/items", map[string]any{
+		"description":    removed.Description,
+		"quantity":       removed.Quantity,
+		"amount_minor":   removed.AmountMinor,
+		"position":       removed.Position,
+		"unit_claimants": split.BuildUnitClaimants(removed.Claims),
+	}, alice.headers(), alice.cookie)
+	if restoreFirst.Code != http.StatusCreated {
+		t.Fatalf("restore first item (%d): %s", restoreFirst.Code, restoreFirst.Body)
+	}
+	var restored itemizedItemMutationResponse
+	if err := json.Unmarshal(restoreFirst.Body.Bytes(), &restored); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.Items) != len(detail.Items) || restored.Item == nil ||
+		restored.Items[0].ID != restored.Item.ID || restored.Item.Position != removed.Position ||
+		!reflect.DeepEqual(split.BuildUnitClaimants(restored.Item.Claims), split.BuildUnitClaimants(removed.Claims)) {
+		t.Fatalf("item did not return to the first position: %s", restoreFirst.Body)
 	}
 }
 
@@ -1027,6 +1056,220 @@ func TestItemizedV2_GuestPayoutHandlesLimitedToPayer(t *testing.T) {
 	if !strings.Contains(aliceDetailRec.Body.String(), "bob-private@example.com") {
 		t.Fatalf("expected full group member Alice to still see Bob's payout handle")
 	}
+
+	var aliceDetail itemizedDetailResponse
+	if err := json.Unmarshal(aliceDetailRec.Body.Bytes(), &aliceDetail); err != nil {
+		t.Fatal(err)
+	}
+	var bobID string
+	for _, member := range aliceDetail.Members {
+		if member.DisplayName == "Bob" {
+			bobID = member.ID
+		}
+	}
+	if bobID == "" {
+		t.Fatal("Bob missing from itemized detail")
+	}
+	path := "/api/v1/expenses/" + expID + "/claims"
+	assignBob := map[string]any{"items": []map[string]any{{"item_id": itemID, "member_ids": []string{bobID}}}}
+	asOwner := doJSONReq(t, env.handler, http.MethodPut, path, assignBob, alice.headers(), alice.cookie)
+	if asOwner.Code != http.StatusOK {
+		t.Fatalf("owner batch (%d): %s", asOwner.Code, asOwner.Body)
+	}
+	var joined sharedExpenseResponse
+	if err := json.Unmarshal(charlieJoinRec.Body.Bytes(), &joined); err != nil || joined.ViewerMemberID == nil {
+		t.Fatalf("missing guest membership (%v): %s", err, charlieJoinRec.Body)
+	}
+	guestID := *joined.ViewerMemberID
+	headers := charlie.headers()
+	headers[IdempotencyKeyHeader] = "charlie-add-claim"
+	claimSelf := map[string]any{"items": []map[string]any{{"item_id": itemID, "member_id": guestID, "on": true}}}
+	added := doJSONReq(t, env.handler, http.MethodPut, path, claimSelf, headers, charlie.cookie)
+	if added.Code != http.StatusOK || !strings.Contains(added.Body.String(), "@alice-payer") ||
+		strings.Contains(added.Body.String(), "bob-private@example.com") {
+		t.Fatalf("guest batch (%d): %s", added.Code, added.Body)
+	}
+	touchBob := map[string]any{"items": []map[string]any{
+		{"item_id": itemID, "member_id": guestID, "on": false},
+		{"item_id": itemID, "member_id": bobID, "on": false},
+	}}
+	denied := doJSONReq(t, env.handler, http.MethodPut, path, touchBob, charlie.headers(), charlie.cookie)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("guest edit of another member (%d): %s", denied.Code, denied.Body)
+	}
+	current, err := env.st.GetItemizedExpenseDetail(context.Background(), expID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, memberID := range []string{bobID, guestID} {
+		if !slices.ContainsFunc(current.Items[0].Claims, func(claim domain.ExpenseItemClaim) bool {
+			return claim.MemberID == memberID
+		}) {
+			t.Fatalf("batch lost %s claim: %+v", memberID, current.Items[0].Claims)
+		}
+	}
+
+	reset := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+expID+"/share-link", map[string]any{"reset": true}, alice.headers(), alice.cookie)
+	if reset.Code != http.StatusOK {
+		t.Fatalf("reset share link (%d): %s", reset.Code, reset.Body)
+	}
+	revoked := doJSONReq(t, env.handler, http.MethodPut, path, claimSelf, headers, charlie.cookie)
+	if revoked.Code != http.StatusForbidden || revoked.Header().Get(IdempotentReplayHeader) != "" {
+		t.Fatalf("revoked guest replay (%d): %s", revoked.Code, revoked.Body)
+	}
+}
+
+func TestItemizedV2_BatchClaims(t *testing.T) {
+	env := newItemizedTestEnv(t, nil, 1024)
+	owner := env.registerUser(t, "Alice", "alice@example.com", "", "")
+	group := env.createGroup(t, owner, "Dinner", "USD", []string{"Bob"})
+	ownerID := memberIDByName(t, group.Members, "Alice")
+	bobID := memberIDByName(t, group.Members, "Bob")
+	created := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+group.ID+"/expenses/itemized", map[string]any{
+		"title":             "Dinner",
+		"paid_by_member_id": ownerID,
+		"items": []map[string]any{
+			{"description": "Burger", "quantity": 2, "amount_minor": 2000},
+			{"description": "Fries", "quantity": 1, "amount_minor": 500},
+		},
+	}, owner.headers(), owner.cookie)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create itemized expense (%d): %s", created.Code, created.Body)
+	}
+	var detail itemizedDetailResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	expensePath := "/api/v1/expenses/" + detail.Expense.ID
+	burgerID, friesID := detail.Items[0].ID, detail.Items[1].ID
+	ops := []map[string]any{
+		{"item_id": burgerID, "member_ids": []string{bobID}},
+		{"item_id": burgerID, "unit_index": 2, "member_ids": []string{ownerID}},
+		{"item_id": friesID, "unit_index": 2, "member_ids": []string{ownerID}},
+	}
+	body := map[string]any{"items": ops}
+	bad := doJSONReq(t, env.handler, http.MethodPut, expensePath+"/claims", body, owner.headers(), owner.cookie)
+	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "INVALID_UNIT_INDEX") {
+		t.Fatalf("invalid batch (%d): %s", bad.Code, bad.Body)
+	}
+	mixed := doJSONReq(t, env.handler, http.MethodPut, expensePath+"/claims", map[string]any{"items": []map[string]any{
+		{"item_id": burgerID, "member_ids": []string{}, "member_id": ownerID, "on": true},
+	}}, owner.headers(), owner.cookie)
+	if mixed.Code != http.StatusBadRequest {
+		t.Fatalf("mixed claim modes (%d): %s", mixed.Code, mixed.Body)
+	}
+	unchanged, err := env.st.GetItemizedExpenseDetail(context.Background(), detail.Expense.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range unchanged.Items {
+		if !slices.Equal(item.Claims, detail.Items[i].Claims) {
+			t.Fatalf("invalid batch changed item %s claims: %+v", item.Description, item.Claims)
+		}
+	}
+
+	delete(ops[2], "unit_index")
+	headers := owner.headers()
+	headers[IdempotencyKeyHeader] = "dinner-claims"
+	saved := doJSONReq(t, env.handler, http.MethodPut, expensePath+"/claims", body, headers, owner.cookie)
+	if saved.Code != http.StatusOK {
+		t.Fatalf("save batch (%d): %s", saved.Code, saved.Body)
+	}
+	replay := doJSONReq(t, env.handler, http.MethodPut, expensePath+"/claims", body, headers, owner.cookie)
+	if replay.Code != saved.Code || replay.Header().Get(IdempotentReplayHeader) != "true" || replay.Body.String() != saved.Body.String() {
+		t.Fatalf("retry batch (%d): %s", replay.Code, replay.Body)
+	}
+	noop := doJSONReq(t, env.handler, http.MethodPut, expensePath+"/claims", body, owner.headers(), owner.cookie)
+	if noop.Code != http.StatusOK {
+		t.Fatalf("no-op batch (%d): %s", noop.Code, noop.Body)
+	}
+
+	history := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+group.ID+"/expenses/"+detail.Expense.ID+"/history", nil, nil, owner.cookie)
+	var response struct {
+		Events []struct {
+			Action  string
+			Changes struct {
+				ItemClaims []struct {
+					ItemID      string `json:"item_id"`
+					Description string
+					Before      map[int][]string
+					After       map[int][]string
+				} `json:"item_claims"`
+			}
+		}
+	}
+	if history.Code != http.StatusOK {
+		t.Fatalf("read history (%d): %s", history.Code, history.Body)
+	}
+	if err := json.Unmarshal(history.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Events) != 2 || response.Events[0].Action != domain.AuditActionUpdated {
+		t.Fatalf("expected creation and one update in history: %s", history.Body)
+	}
+	changes := response.Events[0].Changes.ItemClaims
+	if len(changes) != 2 ||
+		changes[0].ItemID != burgerID || changes[0].Description != "Burger" || len(changes[0].Before) != 0 ||
+		!reflect.DeepEqual(changes[0].After, map[int][]string{1: {bobID}, 2: {ownerID}}) ||
+		changes[1].ItemID != friesID || changes[1].Description != "Fries" || len(changes[1].Before) != 0 ||
+		!reflect.DeepEqual(changes[1].After, map[int][]string{1: {ownerID}}) {
+		t.Fatalf("unexpected item changes: %+v", changes)
+	}
+}
+
+func TestItemizedV2_ExpenseListFlagsUnclaimedZeroCostUnits(t *testing.T) {
+	env := newItemizedTestEnv(t, nil, 1024)
+	owner := env.registerUser(t, "Alice", "alice@example.com", "", "")
+	group := env.createGroup(t, owner, "Dinner", "USD", nil)
+	memberID := memberIDByName(t, group.Members, "Alice")
+	expensesPath := "/api/v1/groups/" + group.ID + "/expenses"
+	created := doJSONReq(t, env.handler, http.MethodPost, expensesPath+"/itemized", map[string]any{
+		"title":             "Dinner",
+		"paid_by_member_id": memberID,
+		"items": []map[string]any{
+			{"description": "Two slices", "quantity": 2, "amount_minor": 1, "unit_claimants": map[int][]string{1: {memberID}}},
+			{"description": "Complimentary sauce", "quantity": 1, "amount_minor": 0},
+		},
+	}, owner.headers(), owner.cookie)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create itemized expense (%d): %s", created.Code, created.Body)
+	}
+	var detail itemizedDetailResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	claimsPath := "/api/v1/expenses/" + detail.Expense.ID + "/claims"
+	save := func(ops ...map[string]any) {
+		t.Helper()
+		rec := doJSONReq(t, env.handler, http.MethodPut, claimsPath, map[string]any{"items": ops}, owner.headers(), owner.cookie)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save batch (%d): %s", rec.Code, rec.Body)
+		}
+	}
+	checkList := func(count int) {
+		t.Helper()
+		rec := doJSONReq(t, env.handler, http.MethodGet, expensesPath, nil, nil, owner.cookie)
+		var response struct{ Expenses []expenseResponse }
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusOK || len(response.Expenses) != 1 {
+			t.Fatalf("list expenses (%d): %s", rec.Code, rec.Body)
+		}
+		expense := response.Expenses[0]
+		if expense.UnclaimedItemCount != count || expense.UnclaimedMinor != 0 {
+			t.Fatalf("expected %d unclaimed items and zero unclaimed total: %s", count, rec.Body)
+		}
+	}
+
+	checkList(2)
+	slicesID, sauceID := detail.Items[0].ID, detail.Items[1].ID
+	save(map[string]any{"item_id": slicesID, "all": true})
+	checkList(1) // A complimentary item remains unclaimed.
+	save(
+		map[string]any{"item_id": slicesID, "unit_index": 2, "member_id": memberID, "on": false},
+		map[string]any{"item_id": sauceID, "member_id": memberID, "on": true},
+	)
+	checkList(1) // The unclaimed second slice rounds to zero cents.
+	save(map[string]any{"item_id": slicesID, "unit_index": 2, "member_id": memberID, "on": true})
+	checkList(0)
 }
 
 func TestItemizedV2_ReceiptScanErrorCases(t *testing.T) {

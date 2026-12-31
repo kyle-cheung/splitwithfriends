@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ type ExpenseItemInput struct {
 	// - MemberIDs (shorthand when UnitClaimants is nil) applies to all units 1..Quantity.
 	UnitClaimants map[int][]string
 	MemberIDs     []string
+	Position      *int // AddExpenseItem only; nil appends the item.
 }
 
 // CreateItemizedExpenseInput carries validated parameters to create a live itemized expense.
@@ -143,6 +145,16 @@ type SetItemClaimsInput struct {
 	// Mode C: when All is true, resolves all currently eligible active members for the expense
 	// inside the write transaction so concurrently-joined guests are never wiped.
 	All bool
+}
+
+// ItemClaimUpdate is one explicit toggle, replacement, or assign-all operation in a batch.
+type ItemClaimUpdate struct {
+	ItemID    string
+	UnitIndex *int
+	MemberID  *string
+	On        *bool
+	MemberIDs []string
+	All       bool
 }
 
 // CreateItemizedExpense atomically creates a live itemized expense, inserts its items and
@@ -692,7 +704,7 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 	return detail, nil
 }
 
-// AddExpenseItem appends a new line item (with optional initial claims) to a live itemized
+// AddExpenseItem adds a new line item (with optional initial claims) to a live itemized
 // expense and recompiles expense_splits in the same transaction.
 func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in ExpenseItemInput) (*domain.ExpenseItem, *ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -726,13 +738,11 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 		}
 	}
 
-	var maxPos sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(position) FROM expense_items WHERE expense_id = ?`, exp.ID).Scan(&maxPos); err != nil {
-		return nil, nil, fmt.Errorf("query max item position: %w", err)
-	}
-	nextPos := 0
-	if maxPos.Valid {
-		nextPos = int(maxPos.Int64) + 1
+	var position int
+	if in.Position != nil {
+		position = *in.Position
+	} else if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position) + 1, 0) FROM expense_items WHERE expense_id = ?`, exp.ID).Scan(&position); err != nil {
+		return nil, nil, fmt.Errorf("query next item position: %w", err)
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -740,7 +750,7 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 	if err != nil {
 		return nil, nil, err
 	}
-	built[0].Position = nextPos
+	built[0].Position = position
 
 	if err := insertExpenseItemsTx(ctx, tx, built); err != nil {
 		return nil, nil, err
@@ -961,7 +971,136 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 	if exp.SplitType != domain.SplitTypeItemized {
 		return nil, ErrNotItemizedExpense
 	}
+	activeEligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := setItemClaimsTx(ctx, tx, exp, itemID, in, activeEligibleSet); err != nil {
+		return nil, err
+	}
 
+	now := time.Now().UTC().Truncate(time.Second)
+	detail, err := applyItemizedChangeTx(ctx, tx, exp, exp, "", now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit set item claims tx: %w", err)
+	}
+	return detail, nil
+}
+
+// SetExpenseClaims applies the ordered batch, recompiles splits, and records a single audit event.
+func (s *Store) SetExpenseClaims(ctx context.Context, expenseID string, viewer *domain.GroupMember, updates []ItemClaimUpdate) (*ItemizedExpenseDetail, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin set expense claims tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
+	if err != nil {
+		return nil, err
+	}
+	// Recheck the same seat and scope in the write transaction in case access changed after decoding.
+	if viewer == nil || viewer.UserID == nil {
+		return nil, ErrForbidden
+	}
+	currentViewer, canAssignOthers, err := canUserAccessExpenseWithExec(ctx, tx, expenseID, exp.GroupID, *viewer.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if currentViewer.ID != viewer.ID || currentViewer.AccessScope != viewer.AccessScope {
+		return nil, ErrForbidden
+	}
+	if exp.SplitType != domain.SplitTypeItemized {
+		return nil, ErrNotItemizedExpense
+	}
+	if len(updates) == 0 {
+		return nil, fmt.Errorf("%w: items must contain at least one change", ErrInvalidInput)
+	}
+
+	beforeItems, err := loadExpenseItemsWithClaims(ctx, tx, exp.ID)
+	if err != nil {
+		return nil, err
+	}
+	activeEligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, update := range updates {
+		itemID := strings.TrimSpace(update.ItemID)
+		if itemID == "" {
+			return nil, fmt.Errorf("%w: item_id is required", ErrInvalidInput)
+		}
+		var memberID string
+		if update.MemberID != nil {
+			memberID = strings.TrimSpace(*update.MemberID)
+		}
+		if !canAssignOthers && (update.All || (memberID != "" && memberID != viewer.ID) ||
+			slices.ContainsFunc(update.MemberIDs, func(id string) bool { return strings.TrimSpace(id) != viewer.ID })) {
+			return nil, ErrForbidden
+		}
+		in := SetItemClaimsInput{UnitIndex: update.UnitIndex, MemberIDs: update.MemberIDs, All: update.All}
+		switch {
+		case update.MemberID != nil || update.On != nil:
+			if memberID == "" || update.On == nil || update.All || update.MemberIDs != nil {
+				return nil, fmt.Errorf("%w: specify member_id and on by themselves for a single-member claim", ErrInvalidInput)
+			}
+			in.MemberID, in.On = memberID, update.On
+		case update.All == (update.MemberIDs != nil):
+			return nil, fmt.Errorf("%w: specify member_id and on, member_ids, or all: true for each item", ErrInvalidInput)
+		case !canAssignOthers:
+			on := len(update.MemberIDs) > 0
+			in.MemberID, in.On, in.MemberIDs = viewer.ID, &on, nil
+		}
+		if err := setItemClaimsTx(ctx, tx, exp, itemID, in, activeEligibleSet); err != nil {
+			return nil, err
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
+		return nil, err
+	}
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
+	if err != nil {
+		return nil, err
+	}
+	actor := auditActorForMutation(ctx, *viewer.UserID)
+	claims := diffItemClaims(beforeItems, detail.Items)
+	if err := auditExpenseUpdateTx(ctx, tx, exp, exp.Splits, detail.Expense, actor, domain.AuditActionUpdated, now, claims); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit set expense claims tx: %w", err)
+	}
+	return detail, nil
+}
+
+// Claim updates leave the item list and its ordering intact.
+func diffItemClaims(before, after []domain.ExpenseItem) []auditItemClaimsDiff {
+	var changes []auditItemClaimsDiff
+	for i, item := range after {
+		if slices.Equal(before[i].Claims, item.Claims) {
+			continue
+		}
+		from := split.BuildUnitClaimants(before[i].Claims)
+		if from == nil {
+			from = map[int][]string{}
+		}
+		to := split.BuildUnitClaimants(item.Claims)
+		if to == nil {
+			to = map[int][]string{}
+		}
+		changes = append(changes, auditItemClaimsDiff{
+			ItemID: item.ID, Description: item.Description, Before: from, After: to,
+		})
+	}
+	return changes
+}
+
+func setItemClaimsTx(ctx context.Context, tx *sql.Tx, exp *domain.Expense, itemID string, in SetItemClaimsInput, activeEligibleSet map[string]struct{}) error {
 	var qty int
 	if err := tx.QueryRowContext(
 		ctx,
@@ -970,12 +1109,12 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 		exp.ID,
 	).Scan(&qty); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrExpenseItemNotFound
+			return ErrExpenseItemNotFound
 		}
-		return nil, fmt.Errorf("load item quantity: %w", err)
+		return fmt.Errorf("load item quantity: %w", err)
 	}
 	if qty < 1 || qty > maxItemQuantity {
-		return nil, &split.ValidationError{
+		return &split.ValidationError{
 			Code:    split.ErrCodeInvalidQuantity,
 			Message: fmt.Sprintf("quantity must be between 1 and %d", maxItemQuantity),
 			Details: map[string]any{"quantity": qty, "max_quantity": maxItemQuantity},
@@ -986,7 +1125,7 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 	if in.UnitIndex != nil {
 		u := *in.UnitIndex
 		if u < 1 || u > qty {
-			return nil, &split.ValidationError{
+			return &split.ValidationError{
 				Code:    split.ErrCodeInvalidUnitIndex,
 				Message: fmt.Sprintf("unit_index %d out of range 1..%d", u, qty),
 				Details: map[string]any{"unit_index": u, "quantity": qty},
@@ -1000,49 +1139,11 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 		}
 	}
 
-	activeEligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
-	if err != nil {
-		return nil, err
-	}
-
 	memberID := strings.TrimSpace(in.MemberID)
-	if in.All && memberID != "" {
-		return nil, ErrInvalidInput
-	}
-
-	if in.All {
-		// Mode C: resolve all currently eligible active members inside the write transaction.
-		eligibleMembers, err := loadActiveEligibleMembersForExpenseWithExec(ctx, tx, exp.GroupID, exp.ID)
-		if err != nil {
-			return nil, err
+	if memberID != "" {
+		if in.All {
+			return ErrInvalidInput
 		}
-		allMemberIDs := make([]string, 0, len(eligibleMembers))
-		for _, m := range eligibleMembers {
-			allMemberIDs = append(allMemberIDs, m.ID)
-		}
-		sort.Strings(allMemberIDs)
-		for _, u := range targetUnits {
-			if _, err := tx.ExecContext(
-				ctx,
-				`DELETE FROM expense_item_claims WHERE item_id = ? AND unit_index = ?`,
-				itemID,
-				u,
-			); err != nil {
-				return nil, fmt.Errorf("clear unit claims for all: %w", err)
-			}
-			for _, mID := range allMemberIDs {
-				if _, err := tx.ExecContext(
-					ctx,
-					`INSERT INTO expense_item_claims (item_id, unit_index, member_id) VALUES (?, ?, ?)`,
-					itemID,
-					u,
-					mID,
-				); err != nil {
-					return nil, fmt.Errorf("insert all unit claim: %w", err)
-				}
-			}
-		}
-	} else if memberID != "" {
 		// Mode A: toggle a single member on/off.
 		turnOn := true
 		if in.On != nil {
@@ -1058,7 +1159,7 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 					*in.UnitIndex,
 					memberID,
 				).Scan(&claimedCount); err != nil {
-					return nil, fmt.Errorf("check existing unit claim: %w", err)
+					return fmt.Errorf("check existing unit claim: %w", err)
 				}
 				turnOn = claimedCount == 0
 			} else {
@@ -1068,7 +1169,7 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 					itemID,
 					memberID,
 				).Scan(&claimedCount); err != nil {
-					return nil, fmt.Errorf("check existing item claims: %w", err)
+					return fmt.Errorf("check existing item claims: %w", err)
 				}
 				turnOn = claimedCount < qty
 			}
@@ -1076,7 +1177,7 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 
 		if turnOn {
 			if _, ok := activeEligibleSet[memberID]; !ok {
-				return nil, ErrInvalidMember
+				return ErrInvalidMember
 			}
 			for _, u := range targetUnits {
 				if _, err := tx.ExecContext(
@@ -1086,16 +1187,16 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 					u,
 					memberID,
 				); err != nil {
-					return nil, fmt.Errorf("insert item claim: %w", err)
+					return fmt.Errorf("insert item claim: %w", err)
 				}
 			}
 		} else {
 			eligibleSet, err := loadEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if _, ok := eligibleSet[memberID]; !ok {
-				return nil, ErrInvalidMember
+				return ErrInvalidMember
 			}
 			for _, u := range targetUnits {
 				if _, err := tx.ExecContext(
@@ -1105,49 +1206,51 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 					u,
 					memberID,
 				); err != nil {
-					return nil, fmt.Errorf("delete item claim: %w", err)
+					return fmt.Errorf("delete item claim: %w", err)
 				}
 			}
 		}
+		return nil
+	}
+
+	// Replace the target claims with either the specified set or all active eligible members.
+	var memberIDs []string
+	if in.All {
+		memberIDs = make([]string, 0, len(activeEligibleSet))
+		for id := range activeEligibleSet {
+			memberIDs = append(memberIDs, id)
+		}
+		sort.Strings(memberIDs)
 	} else {
-		// Mode B: replace exact set of claimants on target unit(s).
 		uniqueMembers, err := validateClaimMemberIDs(in.MemberIDs, activeEligibleSet)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, u := range targetUnits {
+		memberIDs = uniqueMembers
+	}
+	for _, u := range targetUnits {
+		if _, err := tx.ExecContext(
+			ctx,
+			`DELETE FROM expense_item_claims WHERE item_id = ? AND unit_index = ?`,
+			itemID,
+			u,
+		); err != nil {
+			return fmt.Errorf("clear unit claims: %w", err)
+		}
+		for _, id := range memberIDs {
 			if _, err := tx.ExecContext(
 				ctx,
-				`DELETE FROM expense_item_claims WHERE item_id = ? AND unit_index = ?`,
+				`INSERT INTO expense_item_claims (item_id, unit_index, member_id) VALUES (?, ?, ?)`,
 				itemID,
 				u,
+				id,
 			); err != nil {
-				return nil, fmt.Errorf("clear unit claims: %w", err)
-			}
-			for _, mID := range uniqueMembers {
-				if _, err := tx.ExecContext(
-					ctx,
-					`INSERT INTO expense_item_claims (item_id, unit_index, member_id) VALUES (?, ?, ?)`,
-					itemID,
-					u,
-					mID,
-				); err != nil {
-					return nil, fmt.Errorf("insert replacement unit claim: %w", err)
-				}
+				return fmt.Errorf("insert replacement unit claim: %w", err)
 			}
 		}
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
-	detail, err := applyItemizedChangeTx(ctx, tx, exp, exp, "", now)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit set item claims tx: %w", err)
-	}
-	return detail, nil
+	return nil
 }
 
 // applyItemizedChangeTx recompiles live splits after exp or its items changed, records how the
@@ -1161,7 +1264,7 @@ func applyItemizedChangeTx(ctx context.Context, tx *sql.Tx, before, exp *domain.
 		return nil, err
 	}
 	actor := auditActorForMutation(ctx, actorUserID)
-	if err := auditExpenseUpdateTx(ctx, tx, before, before.Splits, detail.Expense, actor, domain.AuditActionUpdated, now); err != nil {
+	if err := auditExpenseUpdateTx(ctx, tx, before, before.Splits, detail.Expense, actor, domain.AuditActionUpdated, now, nil); err != nil {
 		return nil, err
 	}
 	return detail, nil

@@ -773,7 +773,7 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 	}
 
 	actor, _ := AuditActorFromContext(ctx)
-	return auditExpenseUpdateTx(ctx, tx, existing, existingMap[exp.ID], after, actor, auditAction, now)
+	return auditExpenseUpdateTx(ctx, tx, existing, existingMap[exp.ID], after, actor, auditAction, now, nil)
 }
 
 // auditExpenseUpdateTx records one history event for the difference between before and after, or
@@ -787,15 +787,17 @@ func auditExpenseUpdateTx(
 	actor domain.AuditActor,
 	action string,
 	now time.Time,
+	itemClaims []auditItemClaimsDiff,
 ) error {
 	memberNames, err := loadMemberNameMapTx(ctx, tx, before.GroupID)
 	if err != nil {
 		return err
 	}
 	changes, changed := computeExpenseUpdateChanges(before, beforeSplits, after, after.Splits, memberNames)
-	if !changed {
+	if !changed && len(itemClaims) == 0 {
 		return nil
 	}
+	changes.ItemClaims = itemClaims
 	return insertAuditEventTx(ctx, tx, before.GroupID, before.ID, actor, action, changes, now)
 }
 
@@ -1371,7 +1373,7 @@ func scanExpenseRow(scanner expenseScanner) (domain.Expense, error) {
 	return exp, nil
 }
 
-// enrichItemizedExpenseSummaries batch-populates ItemCount, UnclaimedMinor,
+// enrichItemizedExpenseSummaries batch-populates ItemCount, UnclaimedMinor, UnclaimedItemCount,
 // and ReceiptID on a slice of expenses without N+1 queries.
 func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, expenses []domain.Expense) error {
 	if len(expenses) == 0 {
@@ -1396,6 +1398,7 @@ func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, exp
 	}
 	itemCountByExp := make(map[string]int, len(itemizedIDs))
 	unclaimedByExp := make(map[string]int64, len(itemizedIDs))
+	unclaimedCountByExp := make(map[string]int, len(itemizedIDs))
 	if len(itemizedIDs) > 0 {
 		placeholders := make([]string, len(itemizedIDs))
 		args := make([]any, len(itemizedIDs))
@@ -1456,15 +1459,16 @@ func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, exp
 			_ = claimRows.Close()
 
 			for _, it := range items {
-				if it.quantity < 1 || it.amountMinor <= 0 {
+				claimed := claimedUnits[it.id]
+				if len(claimed) >= it.quantity {
 					continue
 				}
-				claimed := claimedUnits[it.id]
+				unclaimedCountByExp[it.expenseID]++
+				if it.amountMinor <= 0 {
+					continue
+				}
 				if len(claimed) == 0 {
 					unclaimedByExp[it.expenseID] += it.amountMinor
-					continue
-				}
-				if len(claimed) >= it.quantity {
 					continue
 				}
 				qty := int64(it.quantity)
@@ -1525,6 +1529,7 @@ func enrichItemizedExpenseSummaries(ctx context.Context, exec queryExecutor, exp
 		if u, ok := unclaimedByExp[expenses[i].ID]; ok {
 			expenses[i].UnclaimedMinor = u
 		}
+		expenses[i].UnclaimedItemCount = unclaimedCountByExp[expenses[i].ID]
 		if rcpID, ok := receiptByExp[expenses[i].ID]; ok {
 			v := rcpID
 			expenses[i].ReceiptID = &v

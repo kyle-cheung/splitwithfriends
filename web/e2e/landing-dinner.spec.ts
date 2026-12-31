@@ -109,7 +109,7 @@ for (const { name, use } of VIEWPORTS) {
 
       await expect(receipt(page)).toBeVisible({ timeout: 10_000 });
       await expect(camera(page)).toBeHidden();
-      await expect(share(page, 'You')).toHaveText('$117.00');
+      await expect(share(page, 'Unclaimed')).toHaveText('$117.00');
       // Still a draft: nothing in the list until Add expense
       await expect(rows(page)).toHaveCount(0);
       // First claim must visually land on Rigatoni's YO button (after the sheet finishes sliding up), never Margherita
@@ -167,13 +167,15 @@ test('after taking over, assigning items changes the totals and Add expense puts
   await expect(camera(page).getByText('Sample receipt', { exact: true })).toBeVisible();
   await camera(page).getByRole('button', { name: 'Take photo' }).click();
   await expect(receipt(page)).toBeVisible();
-  await expect(share(page, 'You')).toHaveText('$117.00');
+  await expect(share(page, 'Unclaimed')).toHaveText('$117.00');
 
+  await expect(share(page, 'You')).toHaveText('$0.00');
   await claim(page, 'Margherita pizza', 'm-carol').click();
   await expect(share(page, 'Carol')).toHaveText('$31.20');
-  await expect(share(page, 'You')).toHaveText('$85.80');
+  await expect(share(page, 'Unclaimed')).toHaveText('$85.80');
+  await expect(share(page, 'You')).toHaveText('$0.00');
   await claim(page, 'Margherita pizza', 'm-carol').click();
-  await expect(share(page, 'You')).toHaveText('$117.00');
+  await expect(share(page, 'Unclaimed')).toHaveText('$117.00');
   await expect(share(page, 'Carol')).not.toHaveText('$31.20');
 
   await finalize(page).click();
@@ -228,7 +230,7 @@ test('the camera opens the same sample receipt in every scenario', async ({ page
   await phoneScreen(page).locator('[data-demo="bar-scan"]').click();
   await camera(page).getByRole('button', { name: 'Take photo' }).click();
   await expect(receipt(page)).toBeVisible();
-  await expect(share(page, 'You')).toHaveText('$117.00');
+  await expect(share(page, 'Unclaimed')).toHaveText('$117.00');
   await expectNoLeaks(page, leaks);
 });
 
@@ -245,7 +247,7 @@ test('a tap on the items while the demo plays hands them over', async ({ page })
   await page.waitForTimeout(2_500);
   // The script stopped: nothing else got assigned, and the receipt is still a draft
   await expect(share(page, 'Kat')).toHaveText('$28.60');
-  await expect(share(page, 'You')).toHaveText('$88.40');
+  await expect(share(page, 'Unclaimed')).toHaveText('$88.40');
   await expect(finalize(page)).toBeVisible();
   await expectNoLeaks(page, leaks);
 });

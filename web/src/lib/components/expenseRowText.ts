@@ -22,7 +22,8 @@ export interface ExpenseRowText {
 export const ITEMS_UNCLAIMED = 'Some items unclaimed';
 
 export function hasUnclaimedItems(expense: Expense): boolean {
-  return expense.split_type === 'itemized' && (expense.unclaimed_minor ?? 0) > 0;
+  if (expense.split_type !== 'itemized') return false;
+  return (expense.unclaimed_item_count ?? expense.unclaimed_minor ?? 0) > 0;
 }
 
 /** First names by member id, or full names for people whose first name is shared. */

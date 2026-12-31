@@ -27,6 +27,7 @@
   const actionShortcuts: ShortcutRow[] = [
     { keys: ['C'], description: 'Focus new expense input' },
     { keys: ['R'], description: 'Scan receipt or itemize' },
+    { keys: ['Z'], description: 'Undo a just-removed item' },
     { keys: ['Backspace'], description: 'Delete focused or selected' },
     { keys: ['B'], description: 'Toggle Balances panel' },
     { keys: ['G'], description: 'Create new group' },

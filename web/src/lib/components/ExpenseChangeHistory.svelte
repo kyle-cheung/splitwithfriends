@@ -782,6 +782,20 @@
 
       case 'updated':
       case 'bulk_updated': {
+        if (c.item_claims?.length) {
+          return {
+            id: ev.id,
+            dotTone: 'edit',
+            headline: [
+              { kind: 'actor', text: actor },
+              { kind: 'text', text: ` updated claims on ${c.item_claims.map((item) => item.description).join(', ')}` },
+            ],
+            details: [],
+            createdAt: ev.created_at,
+            isApi,
+          };
+        }
+
         type FieldDiff = {
           key:
             | 'amount'

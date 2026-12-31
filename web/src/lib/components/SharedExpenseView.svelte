@@ -15,6 +15,7 @@
     getFallbackBadge,
     type MemberBadge,
   } from '../memberBadges';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { readPendingSignup } from '../pendingSignup';
   import { signupErrorMessage } from '../signupErrors';
   import {
@@ -24,8 +25,8 @@
   } from '../stores/app.svelte';
   import { TurnstileError } from '../turnstile';
   import type {
+    BatchClaimInput,
     GroupMember,
-    ItemizedExpenseDetail,
     PendingSignup,
     Settlement,
     SharedExpenseResponse,
@@ -101,7 +102,6 @@
   let reqSeq = 0;
   let loadedToken = '';
   let lastRefreshAt = 0;
-  let mutationQueue: Promise<void> = Promise.resolve();
   let mutationSeq = 0;
   // The last claim change the server has answered. A preview read before that is already out of date.
   let answeredSeq = 0;
@@ -112,7 +112,21 @@
     resolve: (proceed: boolean) => void;
   } | null>(null);
 
-  let expenseItemsRef = $state<{ openReceipt: () => void } | null>(null);
+  let headerHeight = $state(0);
+  let expenseItemsRef = $state<ReturnType<typeof ExpenseItems> | null>(null);
+  const hasClaimChanges = $derived(Boolean(expenseItemsRef?.claimCount()));
+
+  useOverlay(() => ({
+    open: hasClaimChanges,
+    back: 'always',
+    dirty: true,
+    busy: expenseItemsRef?.editState() === 'saving',
+    onClose: () => expenseItemsRef?.discardClaims(),
+    onBack: () => {
+      expenseItemsRef?.discardClaims();
+      onGoHome();
+    },
+  }));
 
   // Inline Auth card state
   /** A signup waiting for its emailed code, including one from before a reload. */
@@ -284,6 +298,7 @@
   );
 
   let isIdentified = $derived(Boolean(currentUser && viewerMemberId));
+  const showPayBar = $derived(isIdentified && !hasClaimChanges);
 
   let paidCurrency = $derived(
     shared?.expense.paid_currency || shared?.expense.settle_currency || 'USD',
@@ -514,12 +529,13 @@
 
   // Changing a claim moves the shares of the viewer and of everyone else on that item. If any of
   // them already paid, the payment stays while the share moves, so ask first.
-  function confirmClaimImpact(itemId: string): Promise<boolean> {
+  function confirmClaimImpact(changed: BatchClaimInput[]): Promise<boolean> {
     if (!shared) return Promise.resolve(false);
     const { expense, items } = shared;
+    const changedIds = new Set(changed.map((op) => op.item_id));
     const affected = new Set([
       viewerMemberId,
-      ...(items.find((it) => it.id === itemId)?.claims ?? []).map((c) => c.member_id),
+      ...items.filter((it) => changedIds.has(it.id)).flatMap((it) => (it.claims ?? []).map((c) => c.member_id)),
     ]);
     // This page only knows how much each member paid the payer, not the separate payments.
     const payments = expense.splits
@@ -547,31 +563,22 @@
     pending?.resolve(proceed);
   }
 
-  async function changeClaims(
-    itemId: string,
-    action: (expenseId: string) => Promise<ItemizedExpenseDetail>,
-  ): Promise<void> {
-    if (!shared) return;
+  async function handleBatchSaveClaims(items: BatchClaimInput[]): Promise<boolean> {
+    if (!shared) return false;
     const targetExpenseId = shared.expense.id;
     const activeToken = token;
-    if (!(await confirmClaimImpact(itemId)) || token !== activeToken) return;
+    if (!(await confirmClaimImpact(items)) || token !== activeToken) return false;
 
     const seq = ++mutationSeq;
     const isLatest = () => seq === mutationSeq && token === activeToken;
     payStale = true;
     loadError = '';
-
-    const task = mutationQueue.then(() => action(targetExpenseId));
-    mutationQueue = task.then(
-      () => {},
-      () => {},
-    );
-
     try {
-      const updated = await task;
+      const updated = await api.itemized.batchClaims(targetExpenseId, items);
       if (isLatest() && shared?.expense.id === targetExpenseId) {
         shared = { ...shared, ...updated };
       }
+      return true;
     } finally {
       // Claim responses don't say what the viewer still has to pay, so re-read it.
       if (isLatest()) {
@@ -579,41 +586,6 @@
         void loadShared(activeToken, true);
       }
     }
-  }
-
-  async function handleToggleClaim(
-    itemId: string,
-    memberId: string,
-    on: boolean,
-    unitIndex?: number | null,
-  ): Promise<void> {
-    await changeClaims(itemId, (expenseId) =>
-      api.itemized.setClaims(expenseId, itemId, {
-        member_id: memberId,
-        on,
-        ...(unitIndex != null ? { unit_index: unitIndex } : {}),
-      }),
-    );
-  }
-
-  async function handleSetClaims(
-    itemId: string,
-    memberIds: string[],
-    unitIndex?: number | null,
-    opts?: { all?: boolean },
-  ): Promise<void> {
-    await changeClaims(itemId, (expenseId) =>
-      api.itemized.setClaims(
-        expenseId,
-        itemId,
-        opts?.all
-          ? { all: true, ...(unitIndex != null ? { unit_index: unitIndex } : {}) }
-          : {
-              member_ids: memberIds,
-              ...(unitIndex != null ? { unit_index: unitIndex } : {}),
-            },
-      ),
-    );
   }
 
   async function copyText(text: string, field: string): Promise<void> {
@@ -646,7 +618,7 @@
   }
 </script>
 
-<div class={['se-page', isIdentified && 'se-has-foot', payDrawerOpen && 'se-has-drawer']}>
+<div class={['se-page', showPayBar && 'se-has-foot', showPayBar && payDrawerOpen && 'se-has-drawer']}>
   {#if !shared}
     <!-- Minimal Top Bar only for loading / 404 / error states -->
     <header class="se-topbar">
@@ -696,9 +668,9 @@
         </div>
       </div>
     {:else if shared}
-      <div class="se-card">
+      <div class="se-card" style:--header-offset={headerHeight + 'px'}>
         <!-- Unified Compact Top Header -->
-        <header class="se-head">
+        <header class="se-head" bind:offsetHeight={headerHeight}>
           <div class="se-head-top">
             <h1 class="se-title" title={shared.expense.title}>
               {shared.expense.title}
@@ -981,8 +953,7 @@
           canSelfClaim={Boolean(viewerMemberId)}
           variant="sheet"
           hideHeader={true}
-          onToggleClaim={handleToggleClaim}
-          onSetClaims={handleSetClaims}
+          onBatchSaveClaims={handleBatchSaveClaims}
           onNeedIdentity={handleNeedIdentity}
         />
       </div>
@@ -994,7 +965,7 @@
   </main>
 
   <!-- Viewport-Fixed Bottom Share & Payment Bar (when identified) -->
-  {#if shared && isIdentified}
+  {#if shared && showPayBar}
     <div class="se-sticky-foot">
       <div class="se-sticky-inner">
         {#if payDrawerOpen && payer && hasPayerPaymentInfo && canPay}
@@ -1862,6 +1833,7 @@
     }
 
     .se-card {
+      --claim-bar-top: var(--header-offset);
       border: none;
       border-radius: 0;
       box-shadow: none;

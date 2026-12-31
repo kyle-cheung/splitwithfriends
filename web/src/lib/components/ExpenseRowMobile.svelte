@@ -2,6 +2,7 @@
   import { formatMinor } from '../currency';
   import type { MemberBadge } from '../memberBadges';
   import type { Expense } from '../types';
+  import Icon from './Icon.svelte';
   import { expenseRowText, hasUnclaimedItems, ITEMS_UNCLAIMED } from './expenseRowText';
 
   interface Props {
@@ -58,7 +59,11 @@
   <span class="erm-line2">
     <span class="erm-detail">
       <span class="erm-sentence">
-        {#if text.before}<span class={saysUnclaimed ? 'erm-unclaimed' : undefined}>{text.before}</span>{/if}
+        {#if saysUnclaimed}
+          {@render unclaimedNote()}
+        {:else if text.before}
+          <span>{text.before}</span>
+        {/if}
         {#if text.name}<span class="erm-name {text.name.length > 5 ? 'long' : ''}">{text.name}</span>{/if}
         {#if text.after}<span>{text.after}</span>{/if}
         {#if text.amountMinor !== null}
@@ -74,12 +79,19 @@
     <span class="erm-date">{dateLabel}</span>
   </span>
   {#if hasUnclaimedItems(expense) && !saysUnclaimed}
-    <span class="erm-note erm-unclaimed">{ITEMS_UNCLAIMED}</span>
+    <span class="erm-note">{@render unclaimedNote()}</span>
   {/if}
   <span class="erm-payer" style={payerBadge.style} role="img" aria-label={payerLabel}>
     {payerBadge.initials}
   </span>
 </div>
+
+{#snippet unclaimedNote()}
+  <span class="erm-unclaimed">
+    <Icon name="alert-circle" size={13} />
+    {ITEMS_UNCLAIMED}
+  </span>
+{/snippet}
 
 <style>
   .erm {
@@ -216,7 +228,10 @@
   }
 
   .erm-unclaimed {
-    color: #92400e;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--neg-ink);
   }
 
   .erm-paid {

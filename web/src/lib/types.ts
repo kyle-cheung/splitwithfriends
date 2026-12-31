@@ -112,6 +112,7 @@ export interface Expense {
   discount_minor?: number;
   item_count?: number;
   unclaimed_minor?: number;
+  unclaimed_item_count?: number;
   has_share_token?: boolean;
   receipt_id?: string | null;
   expense_date: string;
@@ -189,6 +190,7 @@ export interface AuditSplitSnapshot {
 }
 
 export interface ExpenseAuditChanges {
+  item_claims?: { item_id: string; description: string }[];
   // created
   title?: string | AuditStringDiff;
   expense_date?: string | AuditStringDiff;
@@ -766,6 +768,10 @@ export interface UpdateExpenseItemInput {
   clear_unit_price?: boolean;
   amount_minor?: number;
   position?: number;
+}
+
+export interface BatchClaimInput extends SetItemClaimsInput {
+  item_id: string;
 }
 
 export interface SetItemClaimsInput {

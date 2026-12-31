@@ -76,7 +76,7 @@ func buildOpenAPISpec() map[string]any {
 			"description": "Self-hosted group expense splitting API designed for both web clients and programmatic agents. " +
 				"All monetary values are represented as exact integer minor units (`*_minor`, e.g. cents for USD/CAD/EUR, whole units for 0-decimal currencies like VND/JPY/KRW/IDR/TWD). " +
 				"Bearer tokens (`Authorization: Bearer swf_...`) enforce least-privilege scopes; browser sessions use the `swf_session` HttpOnly cookie with `X-CSRF-Token` on mutating requests. " +
-				"POST creation endpoints support safe retries via the `Idempotency-Key` header (replays include `X-Idempotent-Replay: true`).",
+				"Creation endpoints and the batch claims endpoint support safe retries via the `Idempotency-Key` header (replays include `X-Idempotent-Replay: true`).",
 		},
 		"servers": []map[string]any{
 			{"url": "/", "description": "Current server origin"},
@@ -1029,7 +1029,7 @@ func buildOpenAPISpec() map[string]any {
 					},
 					"requestBody": map[string]any{
 						"required": true,
-						"content":  jsonContent("ExpenseItemInput"),
+						"content":  jsonContent("AddExpenseItemRequest"),
 					},
 					"responses": map[string]any{
 						"201": map[string]any{"description": "Line item created with updated itemized detail", "content": jsonContent("ItemizedItemMutationResponse")},
@@ -1094,6 +1094,29 @@ func buildOpenAPISpec() map[string]any {
 						"403": errorResponse("Forbidden (e.g., guest editing another member or using batch mode)"),
 						"404": errorResponse("Expense or item not found"),
 						"409": errorResponse("Active settlement conflict"),
+					},
+				},
+			},
+			"/api/v1/expenses/{id}/claims": map[string]any{
+				"put": map[string]any{
+					"tags":        []string{"Itemized"},
+					"summary":     "Save item claims atomically in one batch",
+					"operationId": "setExpenseClaims",
+					"security":    scopedSecurity(auth.ScopeWriteExpenses),
+					"parameters": []map[string]any{
+						{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
+						idempotencyParamRef,
+					},
+					"requestBody": map[string]any{
+						"required": true,
+						"content":  jsonContent("SetExpenseClaimsRequest"),
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Updated itemized detail", "content": jsonContent("ItemizedDetailResponse")},
+						"400": errorResponse("Validation error"),
+						"403": errorResponse("Expense access denied or guest attempted to edit another member's claims"),
+						"404": errorResponse("Expense or item not found"),
+						"409": errorResponse("Idempotency conflict"),
 					},
 				},
 			},
@@ -1293,7 +1316,7 @@ func buildOpenAPISpec() map[string]any {
 					"name":        IdempotencyKeyHeader,
 					"in":          "header",
 					"required":    false,
-					"description": "Client-generated idempotency key (up to 256 chars) for safely retrying POST requests. Replayed responses include X-Idempotent-Replay: true.",
+					"description": "Client-generated idempotency key (up to 256 chars) for safely retrying this request. Replayed responses include X-Idempotent-Replay: true.",
 					"schema":      map[string]any{"type": "string", "maxLength": 256},
 				},
 			},
@@ -1533,32 +1556,33 @@ func buildOpenAPISpec() map[string]any {
 				"Expense": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":                  map[string]any{"type": "string"},
-						"group_id":            map[string]any{"type": "string"},
-						"title":               map[string]any{"type": "string"},
-						"paid_currency":       map[string]any{"type": "string"},
-						"paid_amount_minor":   map[string]any{"type": "integer", "format": "int64"},
-						"settle_currency":     map[string]any{"type": "string"},
-						"settle_amount_minor": map[string]any{"type": "integer", "format": "int64"},
-						"fx_rate_micros":      map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
-						"fx_source":           map[string]any{"type": []string{"string", "null"}, "enum": []any{"manual", "auto", nil}},
-						"paid_by_member_id":   map[string]any{"type": "string"},
-						"split_type":          map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage", "itemized"}},
-						"split_scope":         map[string]any{"type": "string", "enum": []string{"all_group", "selected_members"}},
-						"subtotal_minor":      map[string]any{"type": "integer", "format": "int64"},
-						"tax_minor":           map[string]any{"type": "integer", "format": "int64"},
-						"tip_minor":           map[string]any{"type": "integer", "format": "int64"},
-						"fee_minor":           map[string]any{"type": "integer", "format": "int64"},
-						"discount_minor":      map[string]any{"type": "integer", "format": "int64"},
-						"item_count":          map[string]any{"type": "integer"},
-						"unclaimed_minor":     map[string]any{"type": "integer", "format": "int64"},
-						"has_share_token":     map[string]any{"type": "boolean"},
-						"receipt_id":          map[string]any{"type": []string{"string", "null"}},
-						"expense_date":        map[string]any{"type": "string", "format": "date"},
-						"created_by":          map[string]any{"type": "string"},
-						"created_at":          map[string]any{"type": "string", "format": "date-time"},
-						"updated_at":          map[string]any{"type": "string", "format": "date-time"},
-						"splits":              map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ExpenseSplit"}},
+						"id":                   map[string]any{"type": "string"},
+						"group_id":             map[string]any{"type": "string"},
+						"title":                map[string]any{"type": "string"},
+						"paid_currency":        map[string]any{"type": "string"},
+						"paid_amount_minor":    map[string]any{"type": "integer", "format": "int64"},
+						"settle_currency":      map[string]any{"type": "string"},
+						"settle_amount_minor":  map[string]any{"type": "integer", "format": "int64"},
+						"fx_rate_micros":       map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
+						"fx_source":            map[string]any{"type": []string{"string", "null"}, "enum": []any{"manual", "auto", nil}},
+						"paid_by_member_id":    map[string]any{"type": "string"},
+						"split_type":           map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage", "itemized"}},
+						"split_scope":          map[string]any{"type": "string", "enum": []string{"all_group", "selected_members"}},
+						"subtotal_minor":       map[string]any{"type": "integer", "format": "int64"},
+						"tax_minor":            map[string]any{"type": "integer", "format": "int64"},
+						"tip_minor":            map[string]any{"type": "integer", "format": "int64"},
+						"fee_minor":            map[string]any{"type": "integer", "format": "int64"},
+						"discount_minor":       map[string]any{"type": "integer", "format": "int64"},
+						"item_count":           map[string]any{"type": "integer"},
+						"unclaimed_minor":      map[string]any{"type": "integer", "format": "int64"},
+						"unclaimed_item_count": map[string]any{"type": "integer", "description": "Number of line items with at least one unclaimed unit, including zero-priced units. Omitted when zero."},
+						"has_share_token":      map[string]any{"type": "boolean"},
+						"receipt_id":           map[string]any{"type": []string{"string", "null"}},
+						"expense_date":         map[string]any{"type": "string", "format": "date"},
+						"created_by":           map[string]any{"type": "string"},
+						"created_at":           map[string]any{"type": "string", "format": "date-time"},
+						"updated_at":           map[string]any{"type": "string", "format": "date-time"},
+						"splits":               map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ExpenseSplit"}},
 					},
 				},
 				"CreateExpenseRequest": map[string]any{
@@ -1996,6 +2020,14 @@ func buildOpenAPISpec() map[string]any {
 						"receipt_id":        map[string]any{"type": "string"},
 					},
 				},
+				"AddExpenseItemRequest": map[string]any{
+					"allOf": []map[string]any{
+						{"$ref": "#/components/schemas/ExpenseItemInput"},
+						{"type": "object", "properties": map[string]any{
+							"position": map[string]any{"type": "integer", "description": "Item order. Omit to append after existing items."},
+						}},
+					},
+				},
 				"UpdateItemRequest": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -2015,6 +2047,36 @@ func buildOpenAPISpec() map[string]any {
 						"on":         map[string]any{"type": []string{"boolean", "null"}, "description": "Explicit on/off state for single-member mode"},
 						"member_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Batch claimant replacement (full group members only; empty array clears claims)"},
 						"all":        map[string]any{"type": "boolean", "description": "Assign all active eligible members on the expense atomically server-side (full group members only)"},
+					},
+				},
+				"SetExpenseClaimsRequest": map[string]any{
+					"type":     "object",
+					"required": []string{"items"},
+					"properties": map[string]any{
+						"items": map[string]any{
+							"type": "array", "minItems": 1, "description": "Operations applied in order in one transaction.",
+							"items": map[string]any{
+								"type":     "object",
+								"required": []string{"item_id"},
+								"oneOf": []map[string]any{
+									{"required": []string{"member_ids"}},
+									{"required": []string{"all"}, "properties": map[string]any{"all": map[string]any{"const": true}}},
+									{"required": []string{"member_id", "on"}},
+								},
+								"dependentRequired": map[string][]string{
+									"member_id": {"on"},
+									"on":        {"member_id"},
+								},
+								"properties": map[string]any{
+									"item_id":    map[string]any{"type": "string"},
+									"unit_index": map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "description": "Omit or set to null to apply to every unit."},
+									"member_id":  map[string]any{"type": "string", "description": "Set or remove the specified member's claims. Guests may only name their own member ID."},
+									"on":         map[string]any{"type": "boolean", "description": "Explicit on or off state when member_id is provided."},
+									"member_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Replace claimants on the target units. For guests, use their own member ID to claim or an empty array to remove their own claims while preserving everyone else's."},
+									"all":        map[string]any{"type": "boolean", "description": "Assign all active eligible members. Available to full group members."},
+								},
+							},
+						},
 					},
 				},
 				"ReceiptDiscrepancy": map[string]any{

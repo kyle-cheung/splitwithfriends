@@ -29,6 +29,8 @@ type ItemizedHandlers struct {
 	lastOrphanPurgeUnix atomic.Int64
 }
 
+const expenseClaimsPattern = "PUT /api/v1/expenses/{id}/claims"
+
 // NewItemizedHandlers constructs an ItemizedHandlers instance.
 func NewItemizedHandlers(st *store.Store, cfg config.Config, receiptSvc *receipt.Service) *ItemizedHandlers {
 	if receiptSvc == nil {
@@ -62,6 +64,7 @@ func (h *ItemizedHandlers) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/expenses/{id}/items/{itemId}", RequireAuth(auth.ScopeWriteExpenses, h.UpdateItem))
 	mux.HandleFunc("DELETE /api/v1/expenses/{id}/items/{itemId}", RequireAuth(auth.ScopeWriteExpenses, h.DeleteItem))
 	mux.HandleFunc("PUT /api/v1/expenses/{id}/items/{itemId}/claims", RequireAuth(auth.ScopeWriteExpenses, h.SetItemClaims))
+	mux.HandleFunc(expenseClaimsPattern, RequireAuth(auth.ScopeWriteExpenses, WithIdempotency(h.store, h.SetExpenseClaims)))
 	mux.HandleFunc("POST /api/v1/expenses/{id}/share-link", RequireAuth(auth.ScopeWriteExpenses, WithIdempotency(h.store, h.GetOrCreateShareLink)))
 
 	// Receipt scanning, image download & receipt-first workflow
@@ -129,6 +132,17 @@ type setItemClaimsRequest struct {
 	On        *bool     `json:"on"`
 	MemberIDs *[]string `json:"member_ids"`
 	All       bool      `json:"all"`
+}
+
+type setExpenseClaimsRequest struct {
+	Items []struct {
+		ItemID    string   `json:"item_id"`
+		UnitIndex *int     `json:"unit_index"`
+		MemberID  *string  `json:"member_id"`
+		On        *bool    `json:"on"`
+		MemberIDs []string `json:"member_ids"`
+		All       bool     `json:"all"`
+	} `json:"items"`
 }
 
 type itemizedDetailResponse struct {
@@ -375,13 +389,18 @@ func (h *ItemizedHandlers) AddItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req itemInputRequest
+	var req struct {
+		itemInputRequest
+		Position *int `json:"position"`
+	}
 	if err := DecodeJSON(r, &req); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
 
-	createdItem, detail, err := h.store.AddExpenseItem(withAuditActor(r.Context(), p, callerMemberID, ""), expenseID, toStoreExpenseItemInput(req))
+	in := toStoreExpenseItemInput(req.itemInputRequest)
+	in.Position = req.Position
+	createdItem, detail, err := h.store.AddExpenseItem(withAuditActor(r.Context(), p, callerMemberID, ""), expenseID, in)
 	if err != nil {
 		writeItemizedStoreError(w, err)
 		return
@@ -558,6 +577,37 @@ func (h *ItemizedHandlers) SetItemClaims(w http.ResponseWriter, r *http.Request)
 
 	viewerID := viewer.ID
 	WriteJSON(w, http.StatusOK, buildItemizedDetailResponse(detail, &viewerID, isFullGroupMember))
+}
+
+// SetExpenseClaims handles PUT /api/v1/expenses/{id}/claims.
+func (h *ItemizedHandlers) SetExpenseClaims(w http.ResponseWriter, r *http.Request) {
+	expenseID := strings.TrimSpace(r.PathValue("id"))
+	p := PrincipalFromContext(r.Context())
+	viewer, canAssignOthers, err := h.store.CanUserAccessExpense(r.Context(), expenseID, p.User.ID)
+	if err != nil {
+		writeItemizedStoreError(w, err)
+		return
+	}
+
+	var req setExpenseClaimsRequest
+	if err := DecodeJSON(r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	updates := make([]store.ItemClaimUpdate, len(req.Items))
+	for i, item := range req.Items {
+		updates[i] = store.ItemClaimUpdate{
+			ItemID: item.ItemID, UnitIndex: item.UnitIndex,
+			MemberID: item.MemberID, On: item.On, MemberIDs: item.MemberIDs, All: item.All,
+		}
+	}
+	ctx := withAuditActor(r.Context(), p, viewer.ID, viewer.DisplayName)
+	detail, err := h.store.SetExpenseClaims(ctx, expenseID, viewer, updates)
+	if err != nil {
+		writeItemizedStoreError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, buildItemizedDetailResponse(detail, &viewer.ID, canAssignOthers))
 }
 
 // requireExpenseGroupMember loads the active expense and verifies the caller is a full
