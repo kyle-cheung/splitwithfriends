@@ -1859,7 +1859,7 @@
               <div class="et-m-meta">
                 <span>{formatShortDate(row.expense.expense_date)}</span>
                 <span class="et-m-sep">·</span>
-                <span>{memberName(row.expense.paid_by_member_id)}</span>
+                <span class="et-m-payer">{memberName(row.expense.paid_by_member_id)}</span>
                 <span class="et-m-sep">·</span>
                 <span class="et-m-split-pill" title={row.splitSummary}>
                   {#if row.hasBackfillDot}
@@ -3167,6 +3167,18 @@
     white-space: nowrap;
     min-width: 0;
     flex: 1;
+  }
+
+  .et-m-meta > :global(*) {
+    flex-shrink: 0;
+  }
+
+  /* A long name gives way before the split badge does */
+  .et-m-meta > .et-m-payer {
+    flex-shrink: 1;
+    min-width: 3ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .et-m-split-pill {

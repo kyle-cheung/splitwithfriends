@@ -752,12 +752,17 @@
       width: min(290px, 84vw);
       z-index: var(--z-modal);
       transform: translateX(-100%);
-      transition: transform 180ms var(--ease-out);
+      transition: transform 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+    }
+
+    /* Only while open: closed, the shadow would reach back onto the page's left edge */
+    .sidebar.mobile-open {
+      transform: translateX(0);
       box-shadow: var(--shadow-modal);
     }
 
-    .sidebar.mobile-open {
-      transform: translateX(0);
+    .sidebar kbd {
+      display: none;
     }
 
     .mobile-close-btn {
