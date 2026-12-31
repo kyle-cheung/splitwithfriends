@@ -18,22 +18,21 @@ interface BadgeColor {
 }
 
 /**
- * 12-color distinct Linear Light pastel palette (amber, blue, emerald, violet,
- * rose, cyan, orange, indigo, pink, teal, lime, slate). High-contrast dark ink
- * on soft pastel fill with a crisp border ring.
+ * 10-color distinct Linear Light pastel palette (amber, blue, violet, cyan,
+ * orange, indigo, sky, fuchsia, yellow, slate). Deliberately excludes green
+ * and rose hues so those stay reserved for lent/paid financial semantics.
+ * High-contrast dark ink on soft pastel fill with a crisp border ring.
  */
 export const MEMBER_BADGE_PALETTE: readonly BadgeColor[] = [
   { bg: '#fffbeb', fg: '#b45309', ring: '#fde68a', dot: '#d97706' }, // amber
   { bg: '#eff6ff', fg: '#1d4ed8', ring: '#bfdbfe', dot: '#2563eb' }, // blue
-  { bg: '#ecfdf5', fg: '#047857', ring: '#a7f3d0', dot: '#059669' }, // emerald
   { bg: '#f5f3ff', fg: '#6d28d9', ring: '#ddd6fe', dot: '#7c3aed' }, // violet
-  { bg: '#fff1f2', fg: '#be123c', ring: '#fecdd3', dot: '#e11d48' }, // rose
   { bg: '#ecfeff', fg: '#0e7490', ring: '#a5f3fc', dot: '#0891b2' }, // cyan
   { bg: '#fff7ed', fg: '#c2410c', ring: '#fed7aa', dot: '#ea580c' }, // orange
   { bg: '#eef2ff', fg: '#4338ca', ring: '#c7d2fe', dot: '#4f46e5' }, // indigo
-  { bg: '#fdf2f8', fg: '#be185d', ring: '#fbcfe8', dot: '#db2777' }, // pink
-  { bg: '#f0fdfa', fg: '#0f766e', ring: '#99f6e4', dot: '#0d9488' }, // teal
-  { bg: '#f7fee7', fg: '#4d7c0f', ring: '#d9f99d', dot: '#65a30d' }, // lime
+  { bg: '#f0f9ff', fg: '#0369a1', ring: '#bae6fd', dot: '#0284c7' }, // sky
+  { bg: '#fdf4ff', fg: '#a21caf', ring: '#f5d0fe', dot: '#c026d3' }, // fuchsia
+  { bg: '#fefce8', fg: '#854d0e', ring: '#fef08a', dot: '#ca8a04' }, // yellow
   { bg: '#f1f5f9', fg: '#334155', ring: '#cbd5e1', dot: '#64748b' }, // slate
 ];
 
@@ -92,8 +91,8 @@ function normalizedLetters(name: string): string[] {
 
 /**
  * Builds a deterministic per-group badge map with:
- * - Guaranteed unique colors for every member in groups up to 12 people
- *   (sorted by joined_at, id and assigned sequentially mod 12).
+ * - Guaranteed unique colors for every member in groups up to 10 people
+ *   (sorted by joined_at, id and assigned sequentially mod 10).
  * - Neutral, dashed styling for unclaimed seats. They still hold their palette
  *   slot, so claiming a seat never changes anyone else's color.
  * - Automatic 2-character initials disambiguation on collisions

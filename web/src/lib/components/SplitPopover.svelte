@@ -992,8 +992,8 @@
     gap: 5px;
     font-size: 10.5px;
     font-weight: 500;
-    color: var(--pos-ink);
-    background: var(--pos-bg);
+    color: var(--focus-ring);
+    background: var(--bg-selected);
     padding: 2px 6px;
     border-radius: var(--radius-full);
     white-space: nowrap;
@@ -1003,7 +1003,7 @@
     width: 5px;
     height: 5px;
     border-radius: 50%;
-    background: var(--pos-ink);
+    background: var(--focus-ring);
   }
 
   :global(.sp-count-hint) {

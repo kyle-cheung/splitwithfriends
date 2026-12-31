@@ -1498,10 +1498,10 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--pos-ink);
-    opacity: 0.82;
+    background: var(--focus-ring);
+    opacity: 0.78;
     flex-shrink: 0;
-    box-shadow: 0 0 0 2px var(--pos-bg);
+    box-shadow: 0 0 0 2px var(--bg-selected);
   }
 
   .ei-backfill-note {
@@ -1510,8 +1510,8 @@
     gap: 7px;
     padding: 6px 8px;
     border-radius: var(--radius-sm);
-    background: var(--pos-bg);
-    color: var(--pos-ink);
+    background: var(--bg-selected);
+    color: var(--focus-ring);
     font-size: 11px;
     line-height: 1.35;
   }
