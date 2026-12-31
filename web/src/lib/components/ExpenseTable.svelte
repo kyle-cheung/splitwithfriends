@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import ExpenseRowMobile from './ExpenseRowMobile.svelte';
-  import { buildRowNames, desktopShareCell, formatPaidLabel, hasUnclaimedItems } from './expenseRowText';
+  import { buildRowNames, desktopShareCell, formatPaidLabel } from './expenseRowText';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
@@ -159,7 +159,8 @@
 
   // Instant split participant hover card state
   let splitHoverExpenseId = $state<string | null>(null);
-  let splitHoverAnchorEl = $state<HTMLButtonElement | null>(null);
+  let splitHoverAnchorEl = $state<HTMLElement | null>(null);
+  let splitHoverMode = $state<'participants' | 'unclaimed'>('participants');
   let splitHoverCardEl = $state<HTMLDivElement | null>(null);
   let splitHoverStyle = $state('');
   let splitHoverPlacedAbove = $state(false);
@@ -183,7 +184,7 @@
     splitHoverAnchorEl = null;
   }
 
-  function updateSplitHoverPosition(anchor: HTMLButtonElement | null = splitHoverAnchorEl): void {
+  function updateSplitHoverPosition(anchor: HTMLElement | null = splitHoverAnchorEl): void {
     if (!anchor || !anchor.isConnected) return;
     const rect = anchor.getBoundingClientRect();
     const margin = 10;
@@ -209,7 +210,11 @@
     }
   }
 
-  function scheduleSplitHoverCard(expenseId: string, anchorEl: HTMLButtonElement): void {
+  function scheduleSplitHoverCard(
+    expenseId: string,
+    anchorEl: HTMLElement,
+    mode: 'participants' | 'unclaimed' = 'participants',
+  ): void {
     if (!hotkeysActive || editingCell !== null || openPayerExpenseId !== null) {
       hideSplitHoverCard();
       return;
@@ -231,6 +236,7 @@
         return;
       }
       splitHoverAnchorEl = anchorEl;
+      splitHoverMode = mode;
       updateSplitHoverPosition(anchorEl);
       splitHoverExpenseId = expenseId;
       tick().then(() => updateSplitHoverPosition(anchorEl));
@@ -523,6 +529,11 @@
           : payer.display_name;
     if (payer && members.length === 1) return `Paid by ${label}`;
     return `Paid by ${label} — click or press P to change`;
+  }
+
+  function unclaimedLabel(expense: Expense): string {
+    const count = expense.unclaimed_item_count ?? 0;
+    return count ? `${count} unclaimed ${count === 1 ? 'item' : 'items'}` : '';
   }
 
   function formatSplitSummary(
@@ -1040,7 +1051,7 @@
         isFocused: idx === focusedIndex,
         isInspected: expense.id === inspectedExpenseId,
         isItemized,
-        hasUnclaimed: hasUnclaimedItems(expense),
+        unclaimedLabel: unclaimedLabel(expense),
         isEditingTitle: isEditingRow && editingCell?.field === 'title',
         isEditingDate: isEditingRow && editingCell?.field === 'date',
         isEditingSplit: isEditingRow && editingCell?.field === 'split',
@@ -1054,10 +1065,6 @@
         splitModeBadge: splitModeBadge(expense.split_type),
         visibleParticipants: splitParticipants.slice(0, 3),
         overflowParticipants: Math.max(0, splitParticipants.length - 3),
-        splitSummary,
-        splitTooltip: isItemized
-          ? `${splitSummary} — click to open itemized receipt`
-          : `${splitSummary} — click or press T to edit`,
         splitAriaLabel: isItemized
           ? `Inspect itemized split for ${expense.title}: ${splitSummary}`
           : `Edit split for ${expense.title}: ${splitSummary}`,
@@ -1118,6 +1125,10 @@
     }
     const expense = expenses.find((e) => e.id === splitHoverExpenseId);
     if (!expense) return null;
+    if (splitHoverMode === 'unclaimed') {
+      const label = unclaimedLabel(expense);
+      return label ? { label } : null;
+    }
     if (expense.split_type === 'itemized' && (expense.splits?.length ?? 0) === 0) {
       return null;
     }
@@ -1392,7 +1403,6 @@
                 aria-haspopup={row.isItemized ? undefined : 'dialog'}
                 aria-expanded={row.isItemized ? undefined : row.isEditingSplit}
                 aria-label={row.splitAriaLabel}
-                title={row.isItemized ? row.splitTooltip : undefined}
                 onpointerenter={(e) => {
                   if (e.pointerType !== 'touch') {
                     scheduleSplitHoverCard(row.expense.id, e.currentTarget);
@@ -1434,13 +1444,22 @@
                   <kbd class="et-kbd et-pill-kbd" aria-hidden="true">T</kbd>
                 {/if}
               </button>
-              {#if row.hasUnclaimed}
+              {#if row.unclaimedLabel}
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to the tooltip) -->
                 <span
-                  class="et-unclaimed-dot"
+                  class="et-unclaimed-icon"
                   role="img"
-                  aria-label="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.paid_currency)} unclaimed"
-                  title="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.paid_currency)} unclaimed"
-                ></span>
+                  tabindex="0"
+                  aria-label={row.unclaimedLabel}
+                  onpointerenter={(e) => {
+                    if (e.pointerType !== 'touch') scheduleSplitHoverCard(row.expense.id, e.currentTarget, 'unclaimed');
+                  }}
+                  onpointerleave={hideSplitHoverCard}
+                  onfocus={(e) => scheduleSplitHoverCard(row.expense.id, e.currentTarget, 'unclaimed')}
+                  onblur={hideSplitHoverCard}
+                >
+                  <Icon name="alert-circle" size={14} />
+                </span>
               {/if}
               {#if row.paidSummary}
                 <span
@@ -1621,55 +1640,59 @@
         style={splitHoverStyle}
         aria-hidden="true"
       >
-        <div class="et-shc-header">
-          <span class="et-shc-title">
-            {splitHoverData.modeName} · {splitHoverData.countLabel}
-          </span>
-          {#if splitHoverData.hasBackfill}
-            <span class="et-shc-backfill-pill">
-              <span class="et-shc-backfill-dot"></span>
-              All-group backfill
+        {#if splitHoverData.label !== undefined}
+          <span class="et-shc-title">{splitHoverData.label}</span>
+        {:else}
+          <div class="et-shc-header">
+            <span class="et-shc-title">
+              {splitHoverData.modeName} · {splitHoverData.countLabel}
             </span>
-          {/if}
-        </div>
-        <div class="et-shc-list">
-          {#each splitHoverData.visibleParticipants as p (p.id)}
-            <div class="et-shc-row">
-              <div class="et-shc-member">
-                <span
-                  class="et-shc-avatar"
-                  style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
-                >
-                  {p.initials}
-                </span>
-                <span class="et-shc-name-wrap">
-                  <span class="et-shc-name">{p.name}</span>
-                  {#if p.isYou}
-                    <span class="et-shc-note">(you)</span>
-                  {:else if p.unclaimed}
-                    <span class="et-shc-note">Unclaimed</span>
+            {#if splitHoverData.hasBackfill}
+              <span class="et-shc-backfill-pill">
+                <span class="et-shc-backfill-dot"></span>
+                All-group backfill
+              </span>
+            {/if}
+          </div>
+          <div class="et-shc-list">
+            {#each splitHoverData.visibleParticipants as p (p.id)}
+              <div class="et-shc-row">
+                <div class="et-shc-member">
+                  <span
+                    class="et-shc-avatar"
+                    style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
+                  >
+                    {p.initials}
+                  </span>
+                  <span class="et-shc-name-wrap">
+                    <span class="et-shc-name">{p.name}</span>
+                    {#if p.isYou}
+                      <span class="et-shc-note">(you)</span>
+                    {:else if p.unclaimed}
+                      <span class="et-shc-note">Unclaimed</span>
+                    {/if}
+                  </span>
+                </div>
+                <div class="et-shc-amount-wrap">
+                  {#if p.pctLabel}
+                    <span class="et-shc-pct mono-num">{p.pctLabel}</span>
                   {/if}
-                </span>
+                  <span class="et-shc-share mono-num">
+                    {formatMinor(p.shareMinor, splitHoverData.expense.settle_currency)}
+                  </span>
+                  {#if p.paidLabel}
+                    <span class="et-shc-paid mono-num">{p.paidLabel}</span>
+                  {/if}
+                </div>
               </div>
-              <div class="et-shc-amount-wrap">
-                {#if p.pctLabel}
-                  <span class="et-shc-pct mono-num">{p.pctLabel}</span>
-                {/if}
-                <span class="et-shc-share mono-num">
-                  {formatMinor(p.shareMinor, splitHoverData.expense.settle_currency)}
-                </span>
-                {#if p.paidLabel}
-                  <span class="et-shc-paid mono-num">{p.paidLabel}</span>
-                {/if}
+            {/each}
+            {#if splitHoverData.hiddenCount > 0}
+              <div class="et-shc-more">
+                +{splitHoverData.hiddenCount} more {splitHoverData.hiddenCount === 1 ? 'person' : 'people'}
               </div>
-            </div>
-          {/each}
-          {#if splitHoverData.hiddenCount > 0}
-            <div class="et-shc-more">
-              +{splitHoverData.hiddenCount} more {splitHoverData.hiddenCount === 1 ? 'person' : 'people'}
-            </div>
-          {/if}
-        </div>
+            {/if}
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -2304,13 +2327,10 @@
     line-height: 1;
   }
 
-  .et-unclaimed-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--warn-ink);
-    opacity: 0.72;
+  .et-unclaimed-icon {
+    display: inline-flex;
     flex-shrink: 0;
+    color: var(--neg-ink);
   }
 
   /* Amount column */
@@ -2702,6 +2722,10 @@
     flex-direction: column;
     gap: 6px;
     animation: etSplitHoverIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .et-split-hover-card:has(> .et-shc-title) {
+    min-width: 0;
   }
 
   .et-split-hover-card.below {

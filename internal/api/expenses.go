@@ -106,32 +106,33 @@ type expenseSplitResponse struct {
 }
 
 type expenseResponse struct {
-	ID                string                 `json:"id"`
-	GroupID           string                 `json:"group_id"`
-	Title             string                 `json:"title"`
-	PaidCurrency      string                 `json:"paid_currency"`
-	PaidAmountMinor   int64                  `json:"paid_amount_minor"`
-	SettleCurrency    string                 `json:"settle_currency"`
-	SettleAmountMinor int64                  `json:"settle_amount_minor"`
-	FXRateMicros      *int64                 `json:"fx_rate_micros,omitempty"`
-	FXSource          *domain.FXSource       `json:"fx_source,omitempty"`
-	PaidByMemberID    string                 `json:"paid_by_member_id"`
-	SplitType         domain.SplitType       `json:"split_type"`
-	SplitScope        domain.SplitScope      `json:"split_scope"`
-	SubtotalMinor     int64                  `json:"subtotal_minor,omitempty"`
-	TaxMinor          int64                  `json:"tax_minor,omitempty"`
-	TipMinor          int64                  `json:"tip_minor,omitempty"`
-	FeeMinor          int64                  `json:"fee_minor,omitempty"`
-	DiscountMinor     int64                  `json:"discount_minor,omitempty"`
-	ItemCount         int                    `json:"item_count,omitempty"`
-	UnclaimedMinor    int64                  `json:"unclaimed_minor,omitempty"`
-	HasShareToken     bool                   `json:"has_share_token,omitempty"`
-	ReceiptID         *string                `json:"receipt_id,omitempty"`
-	ExpenseDate       string                 `json:"expense_date"`
-	CreatedBy         string                 `json:"created_by"`
-	CreatedAt         time.Time              `json:"created_at"`
-	UpdatedAt         time.Time              `json:"updated_at"`
-	Splits            []expenseSplitResponse `json:"splits"`
+	ID                 string                 `json:"id"`
+	GroupID            string                 `json:"group_id"`
+	Title              string                 `json:"title"`
+	PaidCurrency       string                 `json:"paid_currency"`
+	PaidAmountMinor    int64                  `json:"paid_amount_minor"`
+	SettleCurrency     string                 `json:"settle_currency"`
+	SettleAmountMinor  int64                  `json:"settle_amount_minor"`
+	FXRateMicros       *int64                 `json:"fx_rate_micros,omitempty"`
+	FXSource           *domain.FXSource       `json:"fx_source,omitempty"`
+	PaidByMemberID     string                 `json:"paid_by_member_id"`
+	SplitType          domain.SplitType       `json:"split_type"`
+	SplitScope         domain.SplitScope      `json:"split_scope"`
+	SubtotalMinor      int64                  `json:"subtotal_minor,omitempty"`
+	TaxMinor           int64                  `json:"tax_minor,omitempty"`
+	TipMinor           int64                  `json:"tip_minor,omitempty"`
+	FeeMinor           int64                  `json:"fee_minor,omitempty"`
+	DiscountMinor      int64                  `json:"discount_minor,omitempty"`
+	ItemCount          int                    `json:"item_count,omitempty"`
+	UnclaimedMinor     int64                  `json:"unclaimed_minor,omitempty"`
+	UnclaimedItemCount int                    `json:"unclaimed_item_count,omitempty"`
+	HasShareToken      bool                   `json:"has_share_token,omitempty"`
+	ReceiptID          *string                `json:"receipt_id,omitempty"`
+	ExpenseDate        string                 `json:"expense_date"`
+	CreatedBy          string                 `json:"created_by"`
+	CreatedAt          time.Time              `json:"created_at"`
+	UpdatedAt          time.Time              `json:"updated_at"`
+	Splits             []expenseSplitResponse `json:"splits"`
 }
 
 // ListExpenses handles GET /api/v1/groups/{id}/expenses.
@@ -1367,6 +1368,7 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 		resp.DiscountMinor = exp.DiscountMinor
 		resp.ItemCount = exp.ItemCount
 		resp.UnclaimedMinor = exp.UnclaimedMinor
+		resp.UnclaimedItemCount = exp.UnclaimedItemCount
 		resp.HasShareToken = exp.HasShareToken
 		resp.ReceiptID = exp.ReceiptID
 	}

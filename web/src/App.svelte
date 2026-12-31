@@ -40,7 +40,7 @@
   import Sidebar from './lib/components/Sidebar.svelte';
   import ToastHost from './lib/components/ToastHost.svelte';
   import type { EditState } from './lib/editState';
-  import { hasOpenOverlay } from './lib/overlays/stack.svelte';
+  import { confirmDiscard, hasOpenOverlay, useOverlay } from './lib/overlays/stack.svelte';
   import {
     activePaymentsFor,
     changesShares,
@@ -214,6 +214,25 @@
     mobileViewport && (mobilePanel === 'balances' || (mobilePanel === 'expense' && isInspecting)),
   );
   let expenseEditState = $derived(inspectorRef?.editState() ?? 'clean');
+
+  // The phone sheet already guards its own Back, Escape, swipe and close button.
+  useOverlay(() => ({
+    open: !mobileViewport && isInspectingItemized && expenseEditState !== 'clean',
+    back: 'always',
+    dirty: true,
+    busy: expenseEditState === 'saving',
+    onClose: handleCloseInspector,
+  }));
+
+  function leaveInspector(then: () => void): void {
+    if (expenseEditState === 'saving') return;
+    if (expenseEditState === 'dirty') confirmDiscard(then);
+    else then();
+  }
+
+  function selectGroup(id: string): void {
+    if (id !== appState.activeGroupId) leaveInspector(() => void appState.selectGroup(id));
+  }
 
   // `popoverOpen` covers the few popovers that aren't in the overlay stack.
   let mobileBarHidden = $derived(hasOpenOverlay() || popoverOpen);
@@ -556,7 +575,7 @@
       if (sidebarPreviewGroupId === targetId) {
         sidebarPreviewGroupId = null;
         if (targetId !== appState.activeGroupId) {
-          void appState.selectGroup(targetId);
+          selectGroup(targetId);
         }
       }
     }, SIDEBAR_SWITCH_DEBOUNCE_MS);
@@ -567,7 +586,7 @@
     exitSidebarFocus({ blurActive: true });
     if (resolvedGroupId && resolvedGroupId !== appState.activeGroupId) {
       pendingFocusFirstExpense = true;
-      void appState.selectGroup(resolvedGroupId);
+      selectGroup(resolvedGroupId);
       return;
     }
     if (appState.expenses.length > 0) {
@@ -910,10 +929,11 @@
     pendingFocusFirstExpense = false;
     appState.lastCreatedExpenseId = null;
     appState.setFocusedExpenseById(expense.id);
-    appState.inspectExpense(expense.id);
-    if (isMobileViewport()) {
-      mobilePanel = 'expense';
-    }
+    if (expense.id === appState.inspectedExpenseId && isInspecting) return;
+    leaveInspector(() => {
+      appState.inspectExpense(expense.id);
+      if (isMobileViewport()) mobilePanel = 'expense';
+    });
   }
 
   function handleSelectExpenseFromPalette(expenseId: string): void {
@@ -1244,6 +1264,16 @@
       const mod = e.metaKey || e.ctrlKey;
       const lowerKey = e.key.toLowerCase();
 
+      if (lowerKey === 'z' && !mod && !e.altKey && !e.shiftKey && !e.repeat &&
+          !e.defaultPrevented && !isTypingTarget(e.target) && !hasOpenPopover() && !hasOpenModal()) {
+        const undo = [...toast.items].reverse().find((t) => !t.exiting && t.action?.shortcut === 'Z');
+        if (undo) {
+          e.preventDefault();
+          void toast.runAction(undo);
+          return;
+        }
+      }
+
       // ⌘K / Ctrl+K toggles Command Palette
       if (mod && !e.altKey && lowerKey === 'k') {
         if (hasOpenPopover()) return;
@@ -1541,7 +1571,7 @@
       if (lowerKey === 'b') {
         if (activeGroup) {
           e.preventDefault();
-          handleToggleBalances();
+          leaveInspector(handleToggleBalances);
         }
         return;
       }
@@ -1672,6 +1702,7 @@
           exitSidebarFocus();
         }
       }}
+      onSelectGroup={selectGroup}
       onMouseSelectGroup={() => {
         exitSidebarFocus();
         pendingFocusFirstExpense = false;
@@ -1761,7 +1792,7 @@
           bind:this={groupHeaderRef}
           onOpenInvite={() => (inviteOpen = true)}
           onOpenMobileMenu={() => (mobileSidebarOpen = true)}
-          onToggleBalances={handleToggleBalances}
+          onToggleBalances={() => leaveInspector(handleToggleBalances)}
         />
 
         <QuickAddBar
@@ -1840,7 +1871,7 @@
             saving={savingExpense}
             syncVersion={appState.lastGroupSyncAt}
             backLabel="Expenses"
-            onClose={closeSheet ?? handleCloseInspector}
+            onClose={closeSheet ?? (() => leaveInspector(handleCloseInspector))}
             onUpdateExpense={handleUpdateExpense}
             onDeleteExpense={handleDeleteExpense}
             onSettleSplit={handleQuickSettleSplit}
@@ -1886,7 +1917,7 @@
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="rp-compact-backdrop"
-            onclick={handleCloseCompactOverlay}
+            onclick={() => leaveInspector(handleCloseCompactOverlay)}
           ></div>
         {/if}
 
@@ -1987,15 +2018,15 @@
     members={appState.members}
     balancesOpen={appState.rightPanelMode !== 'hidden'}
     onClose={() => (commandPaletteOpen = false)}
-    onSelectGroup={(gid) => void appState.selectGroup(gid)}
+    onSelectGroup={selectGroup}
     onSelectExpense={handleSelectExpenseFromPalette}
     onOpenGroupSettings={() => void groupHeaderRef?.openGroupDefaults?.()}
-    onSettleUp={handleSettleUpFromPalette}
+    onSettleUp={() => leaveInspector(handleSettleUpFromPalette)}
     onNewExpense={() => void focusQuickAdd()}
     onScanReceipt={() => openScanReceipt('scan')}
     onNewGroup={() => openCreateGroup()}
     onCopyInviteLink={() => void handleCopyInviteLink()}
-    onToggleBalances={handleToggleBalances}
+    onToggleBalances={() => leaveInspector(handleToggleBalances)}
     onOpenProfile={() => openSettings('profile')}
     onOpenShortcuts={() => (shortcutsOpen = true)}
   />

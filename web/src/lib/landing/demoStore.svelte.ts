@@ -11,7 +11,7 @@
  */
 
 import { formatMinor, parseToMinor } from '../currency';
-import { compileItemized } from '../itemized';
+import { compileItemized, getUnitClaimants } from '../itemized';
 import type {
   CreateExpensePayload,
   CreateSettlementPayload,
@@ -536,6 +536,7 @@ function compileStoredItemized(
     tax_minor: summary.tax_minor,
     tip_minor: summary.tip_minor,
     item_count: itemized.items.length,
+    unclaimed_item_count: itemized.items.filter((item) => getUnitClaimants(item).size < item.quantity).length,
     unclaimed_minor: summary.unclaimed_minor,
     splits: summary.splits.map((sp) => ({
       expense_id: sp.expense_id,

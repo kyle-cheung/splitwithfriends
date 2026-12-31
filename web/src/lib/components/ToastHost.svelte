@@ -1,7 +1,7 @@
 <script lang="ts">
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
-  import { toast, type ToastItem } from '../stores/toast.svelte';
+  import { toast } from '../stores/toast.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -69,12 +69,6 @@
     }
     return 180;
   }
-
-  async function runAction(item: ToastItem): Promise<void> {
-    if (!item.action || item.exiting) return;
-    toast.dismiss(item.id);
-    await item.action.onClick();
-  }
 </script>
 
 <div
@@ -122,9 +116,15 @@
             type="button"
             class="toast-action"
             tabindex={item.exiting ? -1 : undefined}
-            onclick={() => runAction(item)}
+            aria-label={item.action.label}
+            aria-keyshortcuts={item.action.shortcut}
+            onclick={() => toast.runAction(item)}
           >
-            {item.action.label}
+            {#if item.action.icon}
+              <Icon name={item.action.icon} size={16} />
+            {:else}
+              {item.action.label}
+            {/if}
           </button>
         {/if}
 
@@ -232,6 +232,9 @@
   }
 
   .toast-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 3px 7px;
     border-radius: var(--radius-xs);
     color: #93c5fd;

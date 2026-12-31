@@ -353,6 +353,13 @@ type auditSplitDiff struct {
 	ToInputValue   *int64 `json:"to_input_value,omitempty"`
 }
 
+type auditItemClaimsDiff struct {
+	ItemID      string           `json:"item_id"`
+	Description string           `json:"description"`
+	Before      map[int][]string `json:"before"`
+	After       map[int][]string `json:"after"`
+}
+
 type auditExpenseUpdatedChanges struct {
 	IsFX             bool                     `json:"is_fx,omitempty"`
 	Title            *auditStringDiff         `json:"title,omitempty"`
@@ -365,6 +372,7 @@ type auditExpenseUpdatedChanges struct {
 	SplitType        *auditStringDiff         `json:"split_type,omitempty"`
 	SplitScope       *auditStringDiff         `json:"split_scope,omitempty"`
 	Splits           []auditSplitDiff         `json:"splits,omitempty"`
+	ItemClaims       []auditItemClaimsDiff    `json:"item_claims,omitempty"`
 	SettleCurrency   string                   `json:"settle_currency,omitempty"`
 	SplitTypeCurrent string                   `json:"split_type_current,omitempty"`
 }

@@ -2,6 +2,8 @@ export type ToastVariant = 'default' | 'success' | 'error' | 'warning';
 
 export interface ToastAction {
   label: string;
+  icon?: 'undo';
+  shortcut?: 'Z';
   onClick: () => void | Promise<void>;
 }
 
@@ -108,6 +110,12 @@ class ToastStore {
 
   warning(message: string, options: Omit<ToastOptions, 'variant'> = {}): string {
     return this.push(message, { ...options, variant: 'warning' });
+  }
+
+  async runAction(item: ToastItem): Promise<void> {
+    if (!item.action || item.exiting) return;
+    this.dismiss(item.id);
+    await item.action.onClick();
   }
 
   pause(id: string): void {

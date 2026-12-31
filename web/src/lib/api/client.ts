@@ -20,6 +20,7 @@ import type {
   CreateSettlementPayload,
   Expense,
   ExpenseHistoryResponse,
+  BatchClaimInput,
   ExpenseItemInput,
   ExpenseShareLinkResponse,
   Group,
@@ -646,7 +647,7 @@ export const api = {
     },
     addItem(
       expenseId: string,
-      input: ExpenseItemInput,
+      input: ExpenseItemInput & { position?: number },
       idempotencyKey?: string,
     ): Promise<ItemizedExpenseDetail> {
       return request<ItemizedExpenseDetail>(
@@ -677,6 +678,12 @@ export const api = {
         {
           method: 'DELETE',
         },
+      );
+    },
+    batchClaims(expenseId: string, items: BatchClaimInput[]): Promise<ItemizedExpenseDetail> {
+      return request<ItemizedExpenseDetail>(
+        `/expenses/${encodeURIComponent(expenseId)}/claims`,
+        { method: 'PUT', body: { items } },
       );
     },
     setClaims(

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import ClaimSaveBar from './ClaimSaveBar.svelte';
   import Icon from './Icon.svelte';
   import { APIError, api } from '../api/client';
   import {
@@ -11,6 +12,7 @@
   } from '../currency';
   import {
     areAllMembersOnAllUnits,
+    compileItemized,
     formatReceiptQuantity,
     getMemberUnitCount,
     getSingleExcludedMember,
@@ -29,7 +31,9 @@
   import type { EditState } from '../editState';
   import { remainingShareMinor } from '../payments';
   import type {
+    BatchClaimInput,
     ExpenseItem,
+    ExpenseItemClaim,
     ExpenseItemInput,
     ExpenseSplit,
     GroupMember,
@@ -68,11 +72,6 @@
     return year !== nowYear ? `${base}, ${year}` : base;
   }
 
-  type BrushState =
-    | { type: 'member'; memberId: string }
-    | { type: 'all' }
-    | null;
-
   interface PickerState {
     itemId: string;
     unitIndex: number | null;
@@ -86,7 +85,6 @@
     state: 'on' | 'part' | 'off';
     count: number;
     scopeQty: number;
-    isMe: boolean;
     title: string;
     arcDasharray: string;
   }
@@ -113,7 +111,6 @@
     amountMinor: number;
     formattedAmount: string;
     scope: ScopeViewModel;
-    brushState: 'on' | 'part' | 'off';
     selfState: 'on' | 'part' | 'off';
     selfSubtext: string;
   }
@@ -124,13 +121,12 @@
     qtyLabel: string;
     isMulti: boolean;
     isExpanded: boolean;
-    isUnclaimed: boolean;
+    unclaimedUnits: number;
     isEditing: boolean;
     formattedAmount: string;
     subtext: string;
     selfSubtext: string;
     scope: ScopeViewModel;
-    brushState: 'on' | 'part' | 'off';
     selfState: 'on' | 'part' | 'off';
     units: UnitRowViewModel[];
   }
@@ -139,10 +135,7 @@
     member: GroupMember;
     initials: string;
     style: string;
-    isPayer: boolean;
     isYou: boolean;
-    isBrushing: boolean;
-    paidShareMinor: number;
     formattedShare: string;
     isZero: boolean;
     subtext: string;
@@ -159,6 +152,11 @@
     scopeQty: number;
   }
 
+  type ClaimEdit = { unitIndex: number | null } & (
+    | { memberId: string; on: boolean }
+    | { memberIds: string[]; all?: boolean }
+  );
+
   interface Props {
     detail: ItemizedExpenseDetail;
     currentMemberId?: string | null;
@@ -166,18 +164,19 @@
     canSelfClaim?: boolean;
     variant?: 'inspector' | 'sheet';
     hideHeader?: boolean;
-    onToggleClaim: (
+    onToggleClaim?: (
       itemId: string,
       memberId: string,
       on: boolean,
       unitIndex?: number | null,
     ) => Promise<void>;
-    onSetClaims: (
+    onSetClaims?: (
       itemId: string,
       memberIds: string[],
       unitIndex?: number | null,
       opts?: { all?: boolean },
     ) => Promise<void>;
+    onBatchSaveClaims?: (items: BatchClaimInput[]) => Promise<boolean>;
     onAddItem?: (input: ExpenseItemInput) => Promise<void>;
     onUpdateItem?: (itemId: string, input: UpdateExpenseItemInput) => Promise<void>;
     onDeleteItem?: (itemId: string) => Promise<void>;
@@ -206,6 +205,7 @@
     hideHeader = false,
     onToggleClaim,
     onSetClaims,
+    onBatchSaveClaims,
     onAddItem,
     onUpdateItem,
     onDeleteItem,
@@ -241,6 +241,28 @@
   let memberById = $derived(new Map(members.map((m) => [m.id, m])));
   let badgeMap = $derived(buildMemberBadgeMap(members));
   let payer = $derived(memberById.get(detail.expense.paid_by_member_id) ?? null);
+  let stagedClaims = $state.raw(new Map<string, ClaimEdit[]>());
+  let savingClaims = $state(false);
+  let claimPreview = $derived(
+    detail.items.map((item) => {
+      const edits = stagedClaims.get(item.id);
+      return edits ? applyClaimEdits(item, edits) : { item, changed: false };
+    }),
+  );
+  let displayedSummary = $derived(
+    stagedClaims.size > 0
+      ? compileItemized({
+          expense_id: detail.expense.id,
+          paid_by_member_id: detail.expense.paid_by_member_id,
+          items: claimPreview.map(({ item }) => item),
+          tax_minor: detail.summary.tax_minor,
+          tip_minor: detail.summary.tip_minor,
+          fee_minor: detail.summary.fee_minor,
+          discount_minor: detail.summary.discount_minor,
+          settle_amount_minor: detail.summary.settle_total_minor,
+        })
+      : detail.summary,
+  );
 
   function getMemberBadge(memberId: string | undefined | null): MemberBadge {
     if (!memberId) return FALLBACK_MEMBER_BADGE;
@@ -249,7 +271,7 @@
 
   let breakdownByMember = $derived.by(() => {
     const map = new Map<string, ItemizedMemberBreakdown>();
-    for (const row of detail.summary.members ?? []) {
+    for (const row of displayedSummary.members ?? []) {
       map.set(row.member_id, row);
     }
     return map;
@@ -260,7 +282,13 @@
     for (const sp of detail.expense.splits ?? []) {
       map.set(sp.member_id, sp);
     }
-    for (const sp of detail.summary.splits ?? []) {
+    if (stagedClaims.size > 0) {
+      return new Map(displayedSummary.splits.map((sp) => [
+        sp.member_id,
+        { ...sp, paid_minor: map.get(sp.member_id)?.paid_minor ?? 0 },
+      ]));
+    }
+    for (const sp of displayedSummary.splits ?? []) {
       if (!map.has(sp.member_id)) {
         map.set(sp.member_id, sp);
       }
@@ -287,7 +315,6 @@
   let confirmDeleteExpense = $state(false);
   let deletingExpense = $state(false);
 
-  let brush = $state<BrushState>(null);
   let expandedItemIds = $state<Record<string, boolean>>({});
   let picker = $state<PickerState | null>(null);
   let pickerEl = $state<HTMLDivElement | null>(null);
@@ -301,6 +328,7 @@
   let addDescEl = $state<HTMLInputElement | null>(null);
   let submittingAddItem = $state(false);
 
+  let confirmingRemoval = $state<string | null>(null);
   let editingItemId = $state<string | null>(null);
   let editDesc = $state('');
   let editQty = $state('1');
@@ -347,10 +375,58 @@
 
   /** Whether an item or the charges are half-edited here, or on their way to the server. */
   export function editState(): EditState {
-    if (submittingAddItem || submittingEditItem || savingCharges) return 'saving';
+    if (submittingAddItem || submittingEditItem || savingCharges || savingClaims) return 'saving';
     const adding = addingItem && (addDesc.trim() !== '' || addAmount.trim() !== '' || addQty.trim() !== '1');
     const chargesChanged = extrasOpen && canAssignOthers && Boolean(onUpdateCharges) && chargesDirty;
-    return adding || chargesChanged || itemEditDirty ? 'dirty' : 'clean';
+    return adding || chargesChanged || itemEditDirty || claimCount() > 0 ? 'dirty' : 'clean';
+  }
+
+  export function claimCount(): number {
+    return stagedClaims.size;
+  }
+
+  function hasStagedClaims(itemId: string): boolean {
+    return stagedClaims.has(itemId);
+  }
+
+  export function discardClaims(): void {
+    if (savingClaims) return;
+    stagedClaims = new Map();
+    errorNotice = null;
+  }
+
+  async function saveClaims(): Promise<void> {
+    if (!onBatchSaveClaims || !claimCount() || editState() === 'saving' || pendingCount > 0) return;
+    for (const [itemId, edits] of stagedClaims) {
+      const item = detail.items.find((item) => item.id === itemId);
+      if (!item || edits.some(({ unitIndex }) => unitIndex !== null && unitIndex > item.quantity)) {
+        errorNotice = { message: 'An item changed while you were assigning it. Discard your changes and try again.' };
+        return;
+      }
+    }
+
+    const updates = claimPreview.flatMap(({ item, changed }) => {
+      if (!changed) return [];
+      return (stagedClaims.get(item.id) ?? []).map<BatchClaimInput>((edit) => {
+        const scope = { item_id: item.id, unit_index: edit.unitIndex };
+        if ('memberId' in edit) return { ...scope, member_id: edit.memberId, on: edit.on };
+        if (edit.all) return { ...scope, all: true };
+        return { ...scope, member_ids: edit.memberIds };
+      });
+    });
+    if (updates.length === 0) {
+      discardClaims();
+      return;
+    }
+
+    const draft = stagedClaims;
+    savingClaims = true;
+    try {
+      const saved = await runMutation(() => onBatchSaveClaims(updates), 'Could not save item claims.');
+      if (saved && stagedClaims === draft) stagedClaims = new Map();
+    } finally {
+      savingClaims = false;
+    }
   }
 
   let rootEl = $state<HTMLDivElement | null>(null);
@@ -372,29 +448,19 @@
     const id = detail.expense.id;
     if (id !== lastExpenseId) {
       lastExpenseId = id;
-      brush = null;
+      stagedClaims = new Map();
       picker = null;
       menuOpen = false;
       addingPerson = false;
       confirmDeleteExpense = false;
       addingItem = false;
       editingItemId = null;
+      confirmingRemoval = null;
       extrasOpen = false;
       peopleOpen = false;
       expandedItemIds = {};
       errorNotice = null;
       receiptLightboxOpen = false;
-    }
-  });
-
-  // Clear brush if selected member is no longer in roster or permissions change
-  $effect(() => {
-    if (!canAssignOthers && brush) {
-      brush = null;
-      return;
-    }
-    if (brush?.type === 'member' && !memberById.has(brush.memberId)) {
-      brush = null;
     }
   });
 
@@ -451,20 +517,6 @@
       pendingCount = Math.max(0, pendingCount - 1);
     }
   }
-
-  let brushDotColor = $derived.by(() => {
-    if (!brush) return 'var(--focus-ring)';
-    if (brush.type === 'all') return 'var(--focus-ring)';
-    return getMemberBadge(brush.memberId).dot;
-  });
-
-  let brushedMember = $derived(
-    brush?.type === 'member' ? (memberById.get(brush.memberId) ?? null) : null,
-  );
-
-  let isInteractiveItemRow = $derived(
-    (canAssignOthers && Boolean(brush)) || !canAssignOthers,
-  );
 
   // Picker positioning
   function updatePickerPosition(): void {
@@ -541,14 +593,29 @@
     };
   });
 
+  $effect(() => {
+    if (!confirmingRemoval) return;
+    const cancelOutside = (e: Event) => {
+      if (!(e.target instanceof Element && e.target.closest('.ei-confirming'))) {
+        confirmingRemoval = null;
+      }
+    };
+    window.addEventListener('pointerdown', cancelOutside, true);
+    window.addEventListener('focusin', cancelOutside, true);
+    return () => {
+      window.removeEventListener('pointerdown', cancelOutside, true);
+      window.removeEventListener('focusin', cancelOutside, true);
+    };
+  });
+
   // Capture-phase Escape isolation
   let hasEscapeLayer = $derived(
+    confirmingRemoval !== null ||
     receiptLightboxOpen ||
       picker !== null ||
       menuOpen ||
       addingItem ||
-      editingItemId !== null ||
-      brush !== null,
+      editingItemId !== null,
   );
 
   $effect(() => {
@@ -560,7 +627,9 @@
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (receiptLightboxOpen) {
+      if (confirmingRemoval !== null) {
+        confirmingRemoval = null;
+      } else if (receiptLightboxOpen) {
         receiptLightboxOpen = false;
       } else if (picker) {
         picker = null;
@@ -570,8 +639,6 @@
         cancelAddItem();
       } else if (editingItemId !== null) {
         cancelEditItem();
-      } else if (brush) {
-        brush = null;
       }
     };
     window.addEventListener('keydown', handleKeydown, true);
@@ -682,7 +749,7 @@
   }
 
   async function handleDeleteExpenseClick(): Promise<void> {
-    if (!onDeleteExpense || deletingExpense) return;
+    if (!onDeleteExpense || deletingExpense || claimCount() > 0) return;
     if (!confirmDeleteExpense) {
       confirmDeleteExpense = true;
       return;
@@ -704,13 +771,54 @@
       : 1;
   }
 
-  function hasUnclaimedUnit(item: ExpenseItem): boolean {
+  function applyClaimEdits(
+    item: ExpenseItem,
+    edits: ClaimEdit[],
+  ): { item: ExpenseItem; changed: boolean } {
     const qty = normalizeQty(item);
-    const unitMap = getUnitClaimants(item);
-    for (let u = 1; u <= qty; u++) {
-      if ((unitMap.get(u)?.length ?? 0) === 0) return true;
+    const before = getUnitClaimants(item);
+    const after = new Map(before);
+
+    for (const edit of edits) {
+      const end = Math.min(edit.unitIndex ?? qty, qty);
+      const replacement = 'memberIds' in edit
+        ? [...(edit.all ? allMemberIds : edit.memberIds)].sort()
+        : null;
+      for (let unit = edit.unitIndex ?? 1; unit <= end; unit++) {
+        if ('memberId' in edit) {
+          const claimants = new Set(after.get(unit));
+          if (edit.on) claimants.add(edit.memberId);
+          else claimants.delete(edit.memberId);
+          after.set(unit, [...claimants].sort());
+        } else if (replacement) {
+          after.set(unit, replacement);
+        }
+      }
     }
-    return false;
+
+    const claims: ExpenseItemClaim[] = [];
+    let changed = false;
+    for (let unit = 1; unit <= qty; unit++) {
+      const previous = before.get(unit) ?? [];
+      const next = after.get(unit) ?? [];
+      for (const member_id of next) {
+        claims.push({ item_id: item.id, unit_index: unit, member_id });
+      }
+      changed ||= previous.length !== next.length || previous.some((id, index) => id !== next[index]);
+    }
+    return { item: changed ? { ...item, claims } : item, changed };
+  }
+
+  function stageClaim(itemId: string, edit: ClaimEdit): void {
+    if (savingClaims) return;
+    const item = detail.items.find((item) => item.id === itemId);
+    if (!item) return;
+    const edits = [...(stagedClaims.get(itemId) ?? []), edit];
+    const next = new Map(stagedClaims);
+    if (applyClaimEdits(item, edits).changed) next.set(itemId, edits);
+    else next.delete(itemId);
+    stagedClaims = next;
+    errorNotice = null;
   }
 
   function getScopeCounts(item: ExpenseItem, unitIndex: number | null): {
@@ -779,7 +887,6 @@
         state,
         count,
         scopeQty,
-        isMe: Boolean(currentMemberId && member.id === currentMemberId),
         title,
         arcDasharray: `${((count / scopeQty) * ARC_CIRCUMFERENCE).toFixed(2)} ${ARC_CIRCUMFERENCE.toFixed(2)}`,
       };
@@ -813,21 +920,6 @@
       extraClaimedCount,
       claimedCount: claimedEntries.length,
     };
-  }
-
-  function computeBrushState(
-    item: ExpenseItem,
-    unitIndex: number | null,
-  ): 'on' | 'part' | 'off' {
-    if (!brush) return 'off';
-    const scope = getScopeCounts(item, unitIndex);
-    if (brush.type === 'all') {
-      return scope.allOn ? 'on' : 'off';
-    }
-    const cnt = scope.countByMember.get(brush.memberId) ?? 0;
-    if (cnt === scope.scopeQty) return 'on';
-    if (cnt > 0) return 'part';
-    return 'off';
   }
 
   function computeSelfState(
@@ -889,7 +981,7 @@
 
   // Precomputed view models (runes-idiomatic, zero {@const} in markup)
   let itemRows = $derived.by<ItemRowViewModel[]>(() =>
-    detail.items.map((item) => {
+    claimPreview.map(({ item }) => {
       const qty = normalizeQty(item);
       const isMulti = qty > 1;
       const isExpanded = isMulti && Boolean(expandedItemIds[item.id]);
@@ -901,7 +993,6 @@
               amountMinor: unitAmt,
               formattedAmount: formatMinor(unitAmt, paidCurrency),
               scope: buildScopeViewModel(item, unitIndex, true),
-              brushState: computeBrushState(item, unitIndex),
               selfState: computeSelfState(item, unitIndex),
               selfSubtext: selfItemSubtext(item, unitIndex),
             };
@@ -914,13 +1005,12 @@
         qtyLabel: formatReceiptQuantity(qty),
         isMulti,
         isExpanded,
-        isUnclaimed: hasUnclaimedUnit(item),
+        unclaimedUnits: qty - getUnitClaimants(item).size,
         isEditing: editingItemId === item.id,
         formattedAmount: formatMinor(item.amount_minor, paidCurrency),
         subtext: itemSubtext(item),
         selfSubtext: selfItemSubtext(item, null),
         scope: buildScopeViewModel(item, null, false),
-        brushState: computeBrushState(item, null),
         selfState: computeSelfState(item, null),
         units,
       };
@@ -933,24 +1023,17 @@
       const isYou = Boolean(currentMemberId && member.id === currentMemberId);
       const breakdown = breakdownByMember.get(member.id);
       const split = splitByMember.get(member.id);
-      const paidShareMinor = breakdown?.total_minor ?? 0;
+      const ledgerShareMinor = breakdown?.total_minor ?? 0;
+      const paidShareMinor = ledgerShareMinor - (isPayer ? displayedSummary.unclaimed_with_extras_minor : 0);
       const itemSubMinor = breakdown?.item_subtotal_minor ?? 0;
-      const extrasMinor = breakdown?.extras_minor ?? 0;
+      const extrasMinor = paidShareMinor - itemSubMinor;
       const settleShareMinor =
-        split?.share_minor ?? breakdown?.settle_minor ?? paidShareMinor;
-      const paidTowardMinor = split?.paid_minor ?? 0;
+        split?.share_minor ?? breakdown?.settle_minor ?? ledgerShareMinor;
       const remainingMinor = split ? remainingShareMinor(split) : settleShareMinor;
       const isFullyPaid = !isPayer && settleShareMinor > 0 && remainingMinor === 0;
-      const isPartlyPaid = !isPayer && paidTowardMinor > 0 && !isFullyPaid;
 
       let subtext: string;
-      if (isPayer && detail.summary.unclaimed_minor > 0) {
-        subtext = `Includes ${formatMinor(detail.summary.unclaimed_minor, paidCurrency)} unclaimed`;
-      } else if (isPartlyPaid) {
-        subtext = `${formatMinor(paidTowardMinor, settleCurrency)} paid`;
-      } else if (paidShareMinor === 0 && settleShareMinor === 0) {
-        subtext = 'Nothing claimed yet';
-      } else if (extrasMinor > 0) {
+      if (extrasMinor > 0) {
         subtext = `${formatMinor(itemSubMinor, paidCurrency)} + ${formatMinor(extrasMinor, paidCurrency)} tax & tip`;
       } else if (extrasMinor < 0) {
         subtext = `${formatMinor(itemSubMinor, paidCurrency)} − ${formatMinor(-extrasMinor, paidCurrency)} discount`;
@@ -968,12 +1051,9 @@
         member,
         initials: badge.initials,
         style: badge.style,
-        isPayer,
         isYou,
-        isBrushing: brush?.type === 'member' && brush.memberId === member.id,
-        paidShareMinor,
         formattedShare: formatMinor(paidShareMinor, paidCurrency),
-        isZero: paidShareMinor === 0 && settleShareMinor === 0,
+        isZero: paidShareMinor === 0,
         subtext,
         payState,
         remainingMinor,
@@ -983,7 +1063,7 @@
 
   let pickerTarget = $derived.by(() => {
     if (!picker) return null;
-    const item = detail.items.find((i) => i.id === picker?.itemId) ?? null;
+    const item = claimPreview.find(({ item }) => item.id === picker?.itemId)?.item;
     if (!item) return null;
     const { scopeQty, countByMember } = getScopeCounts(item, picker.unitIndex);
     const label =
@@ -1016,6 +1096,11 @@
     const scope = getScopeCounts(item, unitIndex);
     const cnt = scope.countByMember.get(memberId) ?? 0;
     const nextOn = cnt < scope.scopeQty;
+    if (onBatchSaveClaims) {
+      stageClaim(item.id, { unitIndex, memberId, on: nextOn });
+      return;
+    }
+    if (!onToggleClaim) return;
     await runMutation(
       () => onToggleClaim(item.id, memberId, nextOn, unitIndex),
       'Could not update item claim.',
@@ -1027,17 +1112,7 @@
     unitIndex: number | null,
   ): Promise<void> {
     const scope = getScopeCounts(item, unitIndex);
-    if (scope.allOn) {
-      await runMutation(
-        () => onSetClaims(item.id, [], unitIndex),
-        'Could not update item claims.',
-      );
-      return;
-    }
-    await runMutation(
-      () => onSetClaims(item.id, [], unitIndex, { all: true }),
-      'Could not update item claims.',
-    );
+    await setScopeClaims(item, [], unitIndex, scope.allOn ? undefined : { all: true });
   }
 
   async function setScopeClaims(
@@ -1046,6 +1121,11 @@
     unitIndex: number | null,
     opts?: { all?: boolean },
   ): Promise<void> {
+    if (onBatchSaveClaims) {
+      stageClaim(item.id, { unitIndex, memberIds, all: opts?.all });
+      return;
+    }
+    if (!onSetClaims) return;
     await runMutation(
       () => onSetClaims(item.id, memberIds, unitIndex, opts),
       'Could not update item claims.',
@@ -1054,39 +1134,15 @@
 
   async function handleItemRowClick(item: ExpenseItem): Promise<void> {
     if (editingItemId === item.id) return;
-    if (canAssignOthers && brush) {
-      if (brush.type === 'all') {
-        await toggleAllClaim(item, null);
-      } else {
-        await toggleMemberClaim(item, brush.memberId, null);
-      }
-      return;
-    }
-    if (!canAssignOthers) {
-      if (!canSelfClaim || !currentMemberId) {
-        onNeedIdentity?.();
-        return;
-      }
-      await toggleMemberClaim(item, currentMemberId, null);
-    }
+    await handleUnitRowClick(item, null);
   }
 
-  async function handleUnitRowClick(item: ExpenseItem, unitIndex: number): Promise<void> {
-    if (canAssignOthers && brush) {
-      if (brush.type === 'all') {
-        await toggleAllClaim(item, unitIndex);
-      } else {
-        await toggleMemberClaim(item, brush.memberId, unitIndex);
-      }
+  async function handleUnitRowClick(item: ExpenseItem, unitIndex: number | null): Promise<void> {
+    if (!canSelfClaim || !currentMemberId) {
+      onNeedIdentity?.();
       return;
     }
-    if (!canAssignOthers) {
-      if (!canSelfClaim || !currentMemberId) {
-        onNeedIdentity?.();
-        return;
-      }
-      await toggleMemberClaim(item, currentMemberId, unitIndex);
-    }
+    await toggleMemberClaim(item, currentMemberId, unitIndex);
   }
 
   function toggleExpandUnits(itemId: string): void {
@@ -1102,28 +1158,6 @@
       return;
     }
     picker = { itemId, unitIndex, anchorEl };
-  }
-
-  function toggleBrushMember(memberId: string): void {
-    if (!canAssignOthers) return;
-    picker = null;
-    closeMenu();
-    if (brush?.type === 'member' && brush.memberId === memberId) {
-      brush = null;
-    } else {
-      brush = { type: 'member', memberId };
-    }
-  }
-
-  function toggleBrushAll(): void {
-    if (!canAssignOthers) return;
-    picker = null;
-    closeMenu();
-    if (brush?.type === 'all') {
-      brush = null;
-    } else {
-      brush = { type: 'all' };
-    }
   }
 
   // Add item form
@@ -1284,7 +1318,8 @@
   }
 
   async function handleDeleteItemClick(item: ExpenseItem): Promise<void> {
-    if (!onDeleteItem || detail.items.length <= 1) return;
+    confirmingRemoval = null;
+    if (!onDeleteItem || detail.items.length <= 1 || pendingCount || hasStagedClaims(item.id)) return;
     await runMutation(() => onDeleteItem(item.id), 'Could not remove item.');
   }
 
@@ -1408,7 +1443,6 @@
     !canAssignOthers && 'ei-mode-self',
     pendingCount > 0 && 'ei-busy',
   ]}
-  style="--brush-dot:{brushDotColor};"
 >
   <!-- Header -->
   {#if !hideHeader}
@@ -1524,32 +1558,6 @@
     </div>
   {/if}
 
-  <!-- Sticky Brush Bar -->
-  {#if canAssignOthers && brush}
-    <div class="ei-brushbar" role="status">
-      {#if brush.type === 'all'}
-        <span class="ei-pill ei-pill-sm ei-pill-on">All {members.length}</span>
-        <span class="ei-brush-who">Assigning <strong>everyone</strong></span>
-      {:else if brushedMember}
-        <span
-          class="ei-av ei-av-on ei-av-sm"
-          style={getMemberBadge(brushedMember.id).style}
-          aria-hidden="true"
-        >
-          {getMemberBadge(brushedMember.id).initials}
-        </span>
-        <span class="ei-brush-who">
-          Assigning <strong>{brushedMember.display_name}</strong>
-        </span>
-      {/if}
-      <span class="ei-brush-muted">· tap any item</span>
-      <span class="ei-spacer"></span>
-      <button type="button" class="ei-btn ei-btn-sm" onclick={() => (brush = null)}>
-        Done
-      </button>
-    </div>
-  {/if}
-
   <!-- Line Items -->
   <div class="ei-items">
     {#each itemRows as row (row.item.id)}
@@ -1627,6 +1635,7 @@
           <div class="ei-sc-row">
             <div class="ei-sc-main">
               <div class="ei-sc-title-line">
+                {@render unclaimedIndicator(row)}
                 <span class="ei-sc-name">{row.item.description}</span>
                 {#if row.isMulti}
                   <button
@@ -1708,33 +1717,9 @@
         </div>
       {:else}
         <!-- Organizer Item Row (Price Flush Right) -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div
-          data-demo="ei-item-{row.item.id}"
-          class={[
-            'ei-item',
-            row.isUnclaimed && !brush && 'ei-item-unc',
-            Boolean(brush) && 'ei-item-brushable',
-            row.brushState === 'on' && 'ei-item-brush-on',
-            row.brushState === 'part' && 'ei-item-brush-part',
-          ]}
-          role={isInteractiveItemRow ? 'button' : undefined}
-          tabindex={isInteractiveItemRow ? 0 : undefined}
-          title={row.isUnclaimed && !brush && payer
-            ? `Unclaimed parts rest on ${firstName(payer.display_name)}`
-            : undefined}
-          onclick={() => {
-            if (isInteractiveItemRow) handleItemRowClick(row.item);
-          }}
-          onkeydown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            if (isInteractiveItemRow && (e.key === 'Enter' || e.key === ' ')) {
-              e.preventDefault();
-              handleItemRowClick(row.item);
-            }
-          }}
-        >
+        <div data-demo="ei-item-{row.item.id}" class="ei-item">
           <div class="ei-item-top">
+            {@render unclaimedIndicator(row)}
             {#if row.isMulti}
               <button
                 type="button"
@@ -1755,56 +1740,16 @@
               {row.item.description}
             </span>
 
-            {#if row.brushState === 'on'}
-              <span class="ei-brush-check" aria-hidden="true">
-                <Icon name="check" size={12} strokeWidth={2.4} />
-              </span>
+            {#if onUpdateItem || (onDeleteItem && detail.items.length > 1)}
+              {@render itemActions(row.item, confirmingRemoval === row.item.id, hasStagedClaims(row.item.id))}
             {/if}
-
             <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
           </div>
 
-          <!-- Claimants strip + quiet right-aligned subtext & edit/delete actions -->
           <div class="ei-item-avs">
             {@render organizerStrip(row.item, null, row.scope, false)}
-            {#if row.subtext || (!brush && (onUpdateItem || (onDeleteItem && detail.items.length > 1)))}
-              <div class="ei-item-avs-right">
-                {#if row.subtext}
-                  <span class="ei-item-sub mono-num">{row.subtext}</span>
-                {/if}
-                {#if !brush && (onUpdateItem || (onDeleteItem && detail.items.length > 1))}
-                  <div class="ei-item-actions">
-                    {#if onUpdateItem}
-                      <button
-                        type="button"
-                        class="ei-item-act"
-                        aria-label="Edit {row.item.description}"
-                        title="Edit item"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          startEditItem(row.item);
-                        }}
-                      >
-                        <Icon name="edit" size={12} />
-                      </button>
-                    {/if}
-                    {#if onDeleteItem && detail.items.length > 1}
-                      <button
-                        type="button"
-                        class="ei-item-x"
-                        aria-label="Remove {row.item.description}"
-                        title="Remove item"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteItemClick(row.item);
-                        }}
-                      >
-                        <Icon name="x" size={12} />
-                      </button>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
+            {#if row.subtext}
+              <span class="ei-item-sub mono-num">{row.subtext}</span>
             {/if}
           </div>
 
@@ -1812,30 +1757,7 @@
           {#if row.isExpanded}
             <div class="ei-units">
               {#each row.units as unit (unit.unitIndex)}
-                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                <div
-                  class={[
-                    'ei-unit',
-                    Boolean(brush) && 'ei-unit-brushable',
-                    unit.brushState === 'on' && 'ei-unit-brush-on',
-                  ]}
-                  role={isInteractiveItemRow ? 'button' : undefined}
-                  tabindex={isInteractiveItemRow ? 0 : undefined}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    if (isInteractiveItemRow) {
-                      handleUnitRowClick(row.item, unit.unitIndex);
-                    }
-                  }}
-                  onkeydown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (isInteractiveItemRow && (e.key === 'Enter' || e.key === ' ')) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleUnitRowClick(row.item, unit.unitIndex);
-                    }
-                  }}
-                >
+                <div class="ei-unit">
                   <span class="ei-unit-n mono-num">#{unit.unitIndex}</span>
                   <div class="ei-unit-avs">
                     {@render organizerStrip(row.item, unit.unitIndex, unit.scope, true)}
@@ -1905,6 +1827,15 @@
       {/if}
     {/if}
   </div>
+
+  {#if onBatchSaveClaims}
+    <ClaimSaveBar
+      count={claimCount()}
+      busy={editState() === 'saving'}
+      onSave={saveClaims}
+      onDiscard={discardClaims}
+    />
+  {/if}
 
   <!-- Collapsed Tax & Tip Row -->
   <div class={['ei-extras', extrasOpen && 'ei-extras-open']}>
@@ -2080,45 +2011,15 @@
     {/if}
   </div>
 
-  <!-- Merged People List (always expanded in organizer mode; collapsed toggle in self-claim mode) -->
+  <!-- Breakdown -->
   {#if canAssignOthers}
     <div class="ei-people" data-demo="ei-people">
       <div class="ei-people-head">
-        <span class="ei-sec-label">People</span>
-        <span class="ei-spacer"></span>
-        <span class="ei-ph-hint">Tap to assign</span>
-        <button
-          type="button"
-          class={['ei-pill', 'ei-pill-sm', brush?.type === 'all' && 'ei-pill-on']}
-          aria-pressed={brush?.type === 'all'}
-          onclick={toggleBrushAll}
-        >
-          Everyone
-        </button>
+        <h3 class="ei-sec-label">Breakdown</h3>
       </div>
 
       {#each personRows as row (row.member.id)}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div
-          class={[
-            'ei-person',
-            'ei-person-brushable',
-            row.isBrushing && 'ei-person-brushing',
-          ]}
-          role="button"
-          tabindex="0"
-          title={row.isBrushing
-            ? 'Stop assigning'
-            : `Tap, then tap items to assign ${firstName(row.member.display_name)}`}
-          onclick={() => toggleBrushMember(row.member.id)}
-          onkeydown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              toggleBrushMember(row.member.id);
-            }
-          }}
-        >
+        <div class="ei-person">
           <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
             {row.initials}
           </span>
@@ -2149,10 +2050,8 @@
               <button
                 type="button"
                 class="ei-btn-pay"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onSettleMember(row.member.id, row.remainingMinor);
-                }}
+                disabled={claimCount() > 0}
+                onclick={() => onSettleMember(row.member.id, row.remainingMinor)}
               >
                 Settle
               </button>
@@ -2160,6 +2059,7 @@
           </div>
         </div>
       {/each}
+      {@render unclaimedBreakdown()}
     </div>
   {:else}
     <div class={['ei-people-collapsible', peopleOpen && 'ei-people-open']}>
@@ -2169,10 +2069,7 @@
         aria-expanded={peopleOpen}
         onclick={() => (peopleOpen = !peopleOpen)}
       >
-        <span class="ei-people-toggle-lbl">Who’s in</span>
-        <span class="ei-people-toggle-count">
-          · {members.length} {members.length === 1 ? 'person' : 'people'}
-        </span>
+        <span class="ei-people-toggle-lbl">Breakdown</span>
         <span class="ei-spacer"></span>
         <span class="ei-right-slot" aria-hidden="true">
           <Icon name="chevron-right" size={14} class="ei-people-chev" />
@@ -2210,11 +2107,74 @@
               </div>
             </div>
           {/each}
+          {@render unclaimedBreakdown()}
         </div>
       {/if}
     </div>
   {/if}
 </div>
+
+{#snippet itemActions(item: ExpenseItem, confirming: boolean, staged: boolean)}
+  <div class={['ei-item-actions', confirming && 'ei-confirming']}>
+    {#if onUpdateItem || confirming}
+      <button
+        type="button"
+        class="ei-item-act"
+        disabled={staged || pendingCount > 0}
+        aria-label={confirming ? 'Confirm removal' : `Edit ${item.description}`}
+        title={staged ? 'Save or discard claims first' : confirming ? 'Confirm removal' : 'Edit item'}
+        onclick={() => confirming ? handleDeleteItemClick(item) : startEditItem(item)}
+      >
+        <Icon name={confirming ? 'check' : 'edit'} size={13} />
+      </button>
+    {/if}
+    {#if onDeleteItem && detail.items.length > 1}
+      <button
+        type="button"
+        class="ei-item-x"
+        disabled={staged || pendingCount > 0}
+        aria-label={confirming ? 'Cancel removal' : `Remove ${item.description}`}
+        title={staged ? 'Save or discard claims first' : confirming ? 'Cancel removal' : 'Remove item'}
+        onclick={() => (confirmingRemoval = confirming ? null : item.id)}
+      >
+        <Icon name="x" size={13} />
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet unclaimedIndicator(row: ItemRowViewModel)}
+  {#if row.unclaimedUnits > 0}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to the tooltip) -->
+    <span
+      class="ei-unclaimed-icon"
+      role="img"
+      tabindex="0"
+      aria-label={row.unclaimedUnits < row.qty ? `Unclaimed · ${row.unclaimedUnits} of ${row.qty} left` : 'Unclaimed'}
+    >
+      <Icon name="alert-circle" size={14} />
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet unclaimedBreakdown()}
+  {#if itemRows.some((row) => row.unclaimedUnits > 0)}
+    <div class={['ei-person', !canAssignOthers && 'ei-person-self']}>
+      <span class="ei-av ei-av-md ei-unclaimed-icon" aria-hidden="true">
+        <Icon name="alert-circle" size={14} />
+      </span>
+      <div class="ei-who">
+        <div class="ei-nm">Unclaimed</div>
+      </div>
+      <div class="ei-amt mono-num">
+        {formatMinor(displayedSummary.unclaimed_with_extras_minor, paidCurrency)}
+      </div>
+      {#if canAssignOthers}
+        <div class="ei-act"></div>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet overflowMenuItems()}
   {#if onResetLink}
@@ -2281,7 +2241,7 @@
       type="button"
       class="ei-menu-item ei-menu-danger"
       role="menuitem"
-      disabled={deletingExpense}
+      disabled={deletingExpense || claimCount() > 0}
       onclick={handleDeleteExpenseClick}
     >
       <Icon name="trash" size={14} />
@@ -2491,7 +2451,6 @@
       entry.state === 'off' && 'ei-av-off',
       entry.state === 'part' && 'ei-av-part',
       compact && 'ei-av-sm',
-      entry.isMe && 'ei-av-me',
     ]}
     style={entry.style}
     title={entry.title}
@@ -2957,43 +2916,6 @@
     background: rgba(225, 29, 72, 0.1);
   }
 
-  /* ---------- Sticky Brush Bar ---------- */
-  .ei-brushbar {
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 14px 8px 18px;
-    min-width: 0;
-    background: var(--bg-selected);
-    border-bottom: 1px solid var(--border-selected);
-    font-size: 12.5px;
-    color: var(--ink-primary);
-    animation: ei-unfold 200ms var(--ease-out);
-  }
-
-  .ei-brush-who {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-
-  .ei-brush-who strong {
-    font-weight: 600;
-  }
-
-  .ei-brush-muted {
-    color: var(--ink-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-    flex-shrink: 2;
-  }
-
   /* ---------- Avatars ---------- */
   .ei-av {
     --size: 28px;
@@ -3089,18 +3011,6 @@
     border-radius: var(--radius-full);
     padding: 0 3px;
     color: var(--av-ink);
-  }
-
-  .ei-av-me::after {
-    content: '';
-    position: absolute;
-    left: 50%;
-    bottom: -6px;
-    width: 4px;
-    height: 4px;
-    margin-left: -2px;
-    border-radius: 50%;
-    background: var(--focus-ring);
   }
 
   .ei-av-sm {
@@ -3253,15 +3163,29 @@
     background: var(--bg-sidebar);
   }
 
-  .ei-item-unc::before {
-    content: '';
+  .ei-unclaimed-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    position: relative;
+    color: var(--neg-ink);
+  }
+
+  .ei-unclaimed-icon[aria-label]:is(:hover, :focus-visible)::after {
+    content: attr(aria-label);
     position: absolute;
-    left: 1px;
-    top: 12px;
-    height: 16px;
-    width: 2px;
-    border-radius: 2px;
-    background: var(--border-strong);
+    left: 0;
+    top: calc(100% + 4px);
+    z-index: var(--z-popover);
+    padding: 4px 8px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-popover);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 11.5px;
+    font-weight: 600;
+    pointer-events: none;
+    white-space: nowrap;
   }
 
   /* Self-claim mode rows: native mobile sheet feel */
@@ -3394,44 +3318,6 @@
     height: 24px;
   }
 
-  .ei-item-brushable {
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-
-  .ei-item-brushable .ei-strip,
-  .ei-unit-brushable .ei-strip {
-    pointer-events: none;
-  }
-
-  .ei-item-brushable:hover {
-    background: var(--bg-selected);
-  }
-
-  .ei-item-brush-on::after,
-  .ei-item-brush-part::after {
-    content: '';
-    position: absolute;
-    left: 1px;
-    top: 10px;
-    bottom: 10px;
-    width: 3px;
-    border-radius: 2px;
-    background: var(--brush-dot);
-  }
-
-  .ei-item-brush-part::after {
-    opacity: 0.4;
-  }
-
-  .ei-brush-check {
-    color: var(--brush-dot);
-    display: inline-flex;
-    margin-left: -2px;
-    flex-shrink: 0;
-  }
-
   .ei-item-top {
     display: flex;
     align-items: center;
@@ -3440,7 +3326,7 @@
   }
 
   .ei-item-name {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     font-weight: 500;
     font-size: 13.5px;
@@ -3450,6 +3336,7 @@
   }
 
   .ei-item-amt {
+    margin-left: auto;
     font-size: 13px;
     font-weight: 500;
     flex-shrink: 0;
@@ -3512,15 +3399,8 @@
     flex-wrap: wrap;
   }
 
-  .ei-item-avs-right {
-    margin-left: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
   .ei-item-sub {
+    margin-left: auto;
     font-size: 11.5px;
     color: var(--ink-muted);
     white-space: nowrap;
@@ -3558,23 +3438,33 @@
     color: var(--neg-ink);
   }
 
+  .ei-confirming .ei-item-act {
+    color: var(--pos-ink);
+    background: var(--pos-bg);
+  }
+
+  .ei-confirming .ei-item-x {
+    color: var(--ink-secondary);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .ei-confirming button {
+      animation: reveal-actions 150ms var(--ease-out);
+    }
+    @keyframes reveal-actions {
+      from { transform: translateX(-5px); opacity: 0.35; }
+    }
+  }
+
   @media (hover: hover) and (min-width: 640px) {
     .ei-item-actions {
-      max-width: 0;
       opacity: 0;
-      overflow: hidden;
-      margin-left: 0;
-      transition:
-        max-width 160ms var(--ease-out),
-        opacity 140ms var(--ease-out),
-        margin-left 160ms var(--ease-out);
+      transition: opacity var(--dur-fast) var(--ease-out);
     }
-
     .ei-item:hover .ei-item-actions,
-    .ei-item:focus-within .ei-item-actions {
-      max-width: 56px;
+    .ei-item:focus-within .ei-item-actions,
+    .ei-item-actions.ei-confirming {
       opacity: 1;
-      margin-left: 4px;
     }
   }
 
@@ -3649,21 +3539,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .ei-unit-brushable {
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-
-  .ei-unit-brushable:hover {
-    background: var(--bg-selected);
-  }
-
-  .ei-unit-brush-on .ei-unit-n {
-    color: var(--brush-dot);
-    font-weight: 600;
   }
 
   .ei-unit-n {
@@ -3911,7 +3786,7 @@
     align-items: center;
   }
 
-  /* ---------- Merged People List ---------- */
+  /* ---------- Breakdown ---------- */
   .ei-people {
     border-top: 1px solid var(--border-hairline);
     padding: 12px 8px 14px;
@@ -3933,40 +3808,11 @@
     text-transform: uppercase;
   }
 
-  .ei-ph-hint {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-
   .ei-person {
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 7px 10px;
-    border-radius: 8px;
-    transition:
-      background var(--dur-fast) var(--ease-out),
-      box-shadow var(--dur-fast) var(--ease-out);
-  }
-
-  .ei-person-brushable {
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-
-  .ei-person-brushable:hover {
-    background: var(--bg-sidebar);
-  }
-
-  .ei-person-brushing,
-  .ei-person-brushing:hover {
-    background: var(--bg-selected);
-    box-shadow: inset 0 0 0 1px var(--border-selected);
   }
 
   .ei-who {
@@ -4068,7 +3914,7 @@
     transform: scale(0.96);
   }
 
-  /* ---------- Collapsible People Row (Self-Claim Mode) ---------- */
+  /* ---------- Collapsible Breakdown ---------- */
   .ei-people-collapsible {
     border-top: 1px solid var(--border-hairline);
   }
@@ -4093,11 +3939,6 @@
     font-size: 14px;
     font-weight: 500;
     color: var(--ink-primary);
-  }
-
-  .ei-people-toggle-count {
-    font-size: 13px;
-    color: var(--ink-muted);
   }
 
   .ei-people-toggle :global(.ei-people-chev) {
@@ -4468,13 +4309,12 @@
     .ei-strip,
     .ei-unit-avs,
     .ei-item-avs,
-    .ei-item-avs-right,
     .ei-item-actions {
       gap: 12px;
     }
 
-    /* Room above the faces for the quantity button */
-    .ei-item-top:has(.ei-qty) {
+    /* Keep each action’s 44px tap area clear of the avatars below. */
+    .ei-item-top {
       min-height: 40px;
       margin-top: -4px;
     }

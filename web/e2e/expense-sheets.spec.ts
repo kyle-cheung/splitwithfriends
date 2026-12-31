@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import type { ItemizedExpenseDetail } from '../src/lib/types';
 import { Api, bar, drag, expect, expectBackLeaves, fakeViewport, historyDepth, openApp, settled, sheet, test } from './fixtures';
 
 /** The mobile right panel: Balances and expense detail as shared sheets. */
@@ -8,6 +9,11 @@ const expense = (page: Page) => sheet(page, 'Expense details');
 const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
 const row = (page: Page, title: string) => page.locator('.et-mobile').getByText(title);
 const isSynced = (url: string, method: string) => method === 'GET' && /\/groups\/[^/]+\/expenses/.test(url);
+const saveBar = (root: Locator) => root.locator('.claim-save-bar');
+const saveClaims = (root: Locator) => saveBar(root).getByRole('button', { name: 'Save', exact: true }).click();
+const itemRow = (root: Locator, name: string) => root.locator('.ei-item').filter({ hasText: name });
+const shareAmount = (root: Locator, name: string) =>
+  root.locator('.ei-person').filter({ hasText: name }).locator('.ei-amt');
 
 async function openBalances(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Balances', exact: true }).click();
@@ -455,6 +461,8 @@ test.describe('itemized', () => {
 
   test('a paid one can still be deleted from the menu', async ({ page, api, group }) => {
     await expense(page).getByRole('button', { name: /^Jay · tap to add/ }).first().click();
+    await saveClaims(expense(page));
+    await expect(saveBar(expense(page))).toBeHidden();
     await expect(expense(page).getByRole('button', { name: 'Settle', exact: true })).toBeVisible();
     const { expenses } = await api.call<{ expenses: { id: string; title: string }[] }>(
       'GET',
@@ -497,6 +505,8 @@ test.describe('itemized', () => {
     await page.reload();
     await openExpense(page, 'Night market');
     await expense(page).getByRole('button', { name: /^Jay · tap to add/ }).first().click();
+    await saveClaims(expense(page));
+    await expect(saveBar(expense(page))).toBeHidden();
     await expense(page).getByRole('button', { name: 'Add item' }).click();
     const name = expense(page).getByPlaceholder(/item/i).first();
     await name.fill('Mango juice');
@@ -606,15 +616,319 @@ test.describe('itemized', () => {
     await expect(picker(page)).toBeHidden();
     await expect(expense(page)).toBeVisible();
     await expense(page).locator('.ei-av-plus').first().click();
-    await page.waitForTimeout(150);
+    const mai = picker(page).getByRole('menuitemcheckbox', { name: 'Mai' });
+    await mai.click();
+    await expect(mai).toHaveAttribute('aria-checked', 'true');
     await page.keyboard.press('Escape');
     await expect(picker(page)).toBeHidden();
     await expect(expense(page)).toBeVisible();
+    await expect(shareAmount(expense(page), 'Mai')).toHaveText('CA$29.00');
+    await saveBar(expense(page)).getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(shareAmount(expense(page), 'Mai')).toHaveText('CA$0.00');
     await historyDepth(page, 1);
     await page.goBack();
     await expect(expense(page)).toBeHidden();
     await expectBackLeaves(page, '/privacy');
   });
+
+  test('Save opens space between Add item and Tax & tip without moving the items', async ({ page }) => {
+    const details = expense(page);
+    const add = details.getByRole('button', { name: 'Add item', exact: true });
+    const tax = details.locator('.ei-extras-row');
+    const bar = saveBar(details);
+    const top = (locator: Locator) => locator.evaluate((el) => el.getBoundingClientRect().top);
+    const bottom = (locator: Locator) => locator.evaluate((el) => el.getBoundingClientRect().bottom);
+    await settled(add);
+    const originalAdd = await top(add);
+    const originalTax = await top(tax);
+    await itemRow(details, 'Pho bo tai').getByRole('button', { name: /^Jay · tap to add/ }).click();
+    await expect(bar).toBeVisible();
+    await settled(bar);
+    expect(await top(add)).toBeCloseTo(originalAdd, 0);
+    expect(await bottom(add)).toBeLessThan(await top(bar));
+    expect(await bottom(bar)).toBeLessThan(await top(tax));
+    const openTax = await top(tax);
+    expect(openTax).toBeGreaterThan(originalTax);
+    await itemRow(details, 'Grilled squid').getByRole('button', { name: /^Jay · tap to add/ }).click();
+    await expect(bar).toContainText('2 unsaved changes');
+    expect(await top(tax)).toBeCloseTo(openTax, 0);
+    await bar.getByRole('button', { name: 'Discard' }).click();
+    await expect(bar).toBeHidden();
+    expect(await top(tax)).toBeCloseTo(originalTax, 0);
+  });
+
+  test('Discard restores claims and Back asks before leaving a staged edit', async ({ page }) => {
+    const details = expense(page);
+    const pho = itemRow(details, 'Pho bo tai');
+    const claim = pho.getByRole('button', { name: /^Jay · tap to add/ });
+    const unclaim = pho.getByRole('button', { name: /^Jay · tap to remove/ });
+
+    await claim.click();
+    await expect(unclaim).toHaveAttribute('aria-pressed', 'true');
+    await saveBar(details).getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(claim).toHaveAttribute('aria-pressed', 'false');
+    await expect(saveBar(details)).toBeHidden();
+
+    await claim.click();
+    await page.goBack();
+    await expect(prompt(page)).toBeVisible();
+    await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+    await expect(unclaim).toHaveAttribute('aria-pressed', 'true');
+    await expect(saveBar(details)).toBeVisible();
+    await page.goBack();
+    await prompt(page).getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(details).toBeHidden();
+    await historyDepth(page, 0);
+    await openExpense(page, 'Night market');
+    await expect(claim).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+test('claim actions stay reachable when scrolling a long receipt', async ({ page, api, group }) => {
+  await api.call('POST', `/groups/${group.id}/expenses/itemized`, {
+    title: 'Long receipt',
+    paid_currency: 'CAD',
+    settle_currency: 'CAD',
+    paid_by_member_id: group.members[0].id,
+    expense_date: '2026-12-28',
+    items: Array.from({ length: 24 }, (_, index) => ({
+      description: `Dish ${String(index + 1).padStart(2, '0')}`,
+      quantity: 1,
+      amount_minor: 100,
+    })),
+  });
+  await openApp(page);
+  await openExpense(page, 'Long receipt');
+
+  const details = expense(page);
+  const staged = saveBar(details);
+  const firstClaim = itemRow(details, 'Dish 01').getByRole('button', { name: /^Jay · tap to add/ });
+  const lastClaim = itemRow(details, 'Dish 24').getByRole('button', { name: /^Jay · tap to add/ });
+  await firstClaim.click();
+  await expect(staged).toContainText('1 unsaved change');
+  await expect(staged).toBeInViewport({ ratio: 0.99 });
+  await expect(lastClaim).not.toBeInViewport();
+  await lastClaim.click();
+  await expect(staged).toContainText('2 unsaved changes');
+  await expect(staged).toBeInViewport({ ratio: 0.99 });
+  await expect(itemRow(details, 'Dish 01')).not.toBeInViewport();
+
+  await details.locator('.ei-scroll').evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const history = details.getByRole('button', { name: /Change History/ });
+  await expect(history).toBeInViewport({ ratio: 0.99 });
+  await expect(staged).toBeInViewport({ ratio: 0.99 });
+  const barBottom = await staged.evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(barBottom).toBeLessThanOrEqual(await history.evaluate((el) => el.getBoundingClientRect().top));
+
+  await staged.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(staged).toBeHidden();
+  await expect(lastClaim).toHaveAttribute('aria-pressed', 'false');
+
+  await lastClaim.click();
+  await saveClaims(details);
+  await expect(staged).toBeHidden();
+  await expect(itemRow(details, 'Dish 24').getByRole('button', { name: /^Jay · tap to remove/ }))
+    .toHaveAttribute('aria-pressed', 'true');
+});
+
+test('three staged claims update the Breakdown, then Save makes one request and one history entry', async ({
+  page,
+  api,
+  group,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  await api.call('POST', `/expenses/${id}/items`, { description: 'Mango juice', quantity: 1, amount_minor: 900 });
+  await api.call('PATCH', `/expenses/${id}/itemized`, { tax_minor: 600, tip_minor: 1200 });
+  await openApp(page);
+  await expect(page.getByRole('button', { name: /Night market/ }).locator('.erm-unclaimed svg')).toBeVisible();
+  await openExpense(page, 'Night market');
+  const details = expense(page);
+  const breakdown = details.locator('.ei-people');
+  await expect(breakdown.getByRole('heading', { name: 'Breakdown' })).toBeVisible();
+  await expect(shareAmount(details, group.members[0].display_name)).toHaveText('CA$0.00');
+  await expect(shareAmount(details, 'Unclaimed')).toHaveText('CA$78.00');
+  for (const title of ['Pho bo tai', 'Grilled squid', 'Mango juice']) {
+    await expect(itemRow(details, title).getByRole('img', { name: 'Unclaimed', exact: true })).toBeVisible();
+  }
+  await expect(breakdown.getByText('Tap to assign')).toBeHidden();
+  await expect(breakdown.getByRole('button', { name: 'Everyone' })).toBeHidden();
+  await expect(breakdown.getByRole('button', { name: /Alex Tester/ })).toBeHidden();
+  await breakdown.getByText('Alex Tester').click();
+  await expect(saveBar(details)).toBeHidden();
+
+  const history = details.getByRole('region', { name: 'Change History' });
+  const events = history.getByRole('listitem');
+  await history.getByRole('button', { name: /Change History/ }).click();
+  await expect(history.getByText(/created this expense/i)).toBeVisible();
+  const previousCount = await events.count();
+
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && request.url().endsWith('/claims')) {
+      requests.push(new URL(request.url()).pathname);
+    }
+  });
+  const assignments = [
+    ['Pho bo tai', 'Alex Tester', 'CA$37.70', 'CA$29.00 + CA$8.70 tax & tip'],
+    ['Grilled squid', 'Jay', 'CA$28.60', 'CA$22.00 + CA$6.60 tax & tip'],
+    ['Mango juice', 'Eric', 'CA$11.70', 'CA$9.00 + CA$2.70 tax & tip'],
+  ];
+  for (const [title, member, amount, description] of assignments) {
+    const item = itemRow(details, title);
+    await item.getByRole('button', { name: `${member} · tap to add` }).click();
+    await expect(item.getByRole('img', { name: 'Unclaimed', exact: true })).toBeHidden();
+    await expect(shareAmount(details, member)).toHaveText(amount);
+    await expect(breakdown.getByText(description, { exact: true })).toBeVisible();
+  }
+  await expect(shareAmount(details, 'Unclaimed')).toBeHidden();
+  await expect(saveBar(details)).toContainText('3 unsaved changes');
+  await expect(events).toHaveCount(previousCount);
+  expect(requests).toEqual([]);
+
+  const saved = page.waitForResponse((response) =>
+    response.request().method() === 'PUT' && response.url().endsWith(`/expenses/${id}/claims`),
+  );
+  await saveClaims(details);
+  expect((await saved).ok()).toBe(true);
+  await expect(saveBar(details)).toBeHidden();
+  await expect(events).toHaveCount(previousCount + 1);
+  await expect(history.getByText(/updated claims/i)).toHaveText(
+    /updated claims on Pho bo tai, Grilled squid, Mango juice/i,
+  );
+  expect(requests).toEqual([`/api/v1/expenses/${id}/claims`]);
+
+  await page.goBack();
+  await expect(details).toBeHidden();
+  await expect(page.getByRole('button', { name: /Night market/ })).not.toContainText('unclaimed');
+  await openExpense(page, 'Night market');
+  for (const [, member, amount] of assignments) {
+    await expect(shareAmount(details, member)).toHaveText(amount);
+  }
+});
+
+test('retrying a failed Save keeps the draft and preserves an intervening claim', async ({ page, api, group }) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const receipt = await api.call<ItemizedExpenseDetail>('GET', `/expenses/${id}/itemized`);
+  const phoId = receipt.items.find((item) => item.description === 'Pho bo tai')!.id;
+  const ericId = group.members.find((member) => member.display_name === 'Eric')!.id;
+  await openApp(page);
+  await openExpense(page, 'Night market');
+  const details = expense(page);
+  await page.route(`**/api/v1/expenses/${id}/claims`, (route) => route.fulfill({
+    status: 500,
+    json: { error: { code: 'INTERNAL_ERROR', message: 'Save unavailable' } },
+  }), { times: 1 });
+  const pho = itemRow(details, 'Pho bo tai');
+  await pho.getByRole('button', { name: /^Jay · tap to add/ }).click();
+  await saveClaims(details);
+  await expect(details.getByText('Save unavailable', { exact: true })).toBeVisible();
+  await expect(pho.getByRole('button', { name: /^Jay · tap to remove/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(saveBar(details).getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await api.call('PUT', `/expenses/${id}/items/${phoId}/claims`, { member_ids: [ericId] });
+  await expect(shareAmount(details, 'Eric')).toHaveText('CA$0.00');
+  await saveClaims(details);
+  await expect(saveBar(details)).toBeHidden();
+  await expect(shareAmount(details, 'Jay')).toHaveText('CA$14.50');
+  await expect(shareAmount(details, 'Eric')).toHaveText('CA$14.50');
+});
+
+test('item removal requires touch confirmation and both Undo actions restore the entire item', async ({
+  page,
+  api,
+  group,
+}) => {
+  const created = await api.call<ItemizedExpenseDetail>('POST', `/groups/${group.id}/expenses/itemized`, {
+    title: 'Night market',
+    paid_currency: 'CAD',
+    paid_by_member_id: group.members[0].id,
+    expense_date: '2026-12-28',
+    items: [
+      { description: 'Miyabi Omakase', quantity: 3, amount_minor: 6000 },
+      { description: 'Green tea', quantity: 1, amount_minor: 500 },
+    ],
+  });
+  const { id } = created.expense;
+  const original = created.items.find((item) => item.description === 'Miyabi Omakase')!;
+  const claimed = await api.call<ItemizedExpenseDetail>('PUT', `/expenses/${id}/items/${original.id}/claims`, {
+    unit_index: 2, member_ids: [group.members[1].id, group.members[2].id],
+  });
+  const expected = claimed.items.find((item) => item.id === original.id)!;
+  await openApp(page);
+  await openExpense(page, 'Night market');
+  const details = expense(page);
+  const item = itemRow(details, 'Miyabi Omakase');
+  const remove = item.getByRole('button', { name: 'Remove Miyabi Omakase' });
+  const confirm = item.getByRole('button', { name: 'Confirm removal' });
+
+  const expectRestored = async () => {
+    await expect(item.getByRole('button', { name: 'Expand 3 units of Miyabi Omakase' })).toBeVisible();
+    await expect(item.getByText('CA$60.00', { exact: true })).toBeVisible();
+    const saved = await api.call<ItemizedExpenseDetail>('GET', `/expenses/${id}/itemized`);
+    const restored = saved.items.find(({ description }) => description === original.description);
+    expect(restored).toMatchObject({
+      position: original.position,
+      quantity: original.quantity,
+      amount_minor: original.amount_minor,
+      claims: expected.claims!.map(({ member_id, unit_index }) => ({ member_id, unit_index })),
+    });
+  };
+  await remove.tap();
+  await expect(confirm).toBeVisible();
+  await expect(item).toBeVisible();
+  await item.getByRole('button', { name: 'Cancel removal' }).tap();
+  await expect(confirm).toBeHidden();
+  await expectRestored();
+
+  await remove.tap();
+  await confirm.tap();
+  await expect(item).toBeHidden();
+  await expect(page.getByText('Item removed', { exact: true })).toBeVisible();
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await expect(undo).toHaveAttribute('aria-keyshortcuts', 'Z');
+  await expect(undo.locator('svg')).toBeVisible();
+  await expect(undo).toHaveText('');
+  await undo.tap();
+  await expectRestored();
+
+  await remove.tap();
+  await confirm.tap();
+  await expect(item).toBeHidden();
+  await expect(page.getByText('Item removed', { exact: true })).toBeVisible();
+  await details.getByRole('button', { name: 'Add item' }).click();
+  const name = details.getByPlaceholder(/item/i).first();
+  await name.press('z');
+  await expect(name).toHaveValue('z');
+  await expect(item).toBeHidden();
+  await details.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('z');
+  await expectRestored();
+});
+
+test('a free item is flagged and can be restored after closing the sheet', async ({ page, api, group }) => {
+  const detail = await api.call<ItemizedExpenseDetail>('POST', `/groups/${group.id}/expenses/itemized`, {
+    title: 'Free snack',
+    paid_currency: 'CAD',
+    settle_currency: 'CAD',
+    paid_by_member_id: group.members[0].id,
+    expense_date: '2026-12-28',
+    items: [
+      { description: 'Coffee', amount_minor: 200, member_ids: [group.members[1].id] },
+      { description: 'Cookie', amount_minor: 0 },
+    ],
+  });
+  await openApp(page);
+  await expect(page.getByText('Some items unclaimed')).toBeVisible();
+  await openExpense(page, 'Free snack');
+  await expense(page).getByRole('button', { name: 'Remove Cookie' }).click();
+  await expense(page).getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(page.getByText('Item removed')).toBeVisible();
+  await expense(page).getByRole('button', { name: 'Expenses', exact: true }).click();
+  await expect(expense(page)).toBeHidden();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect.poll(async () => {
+    const restored = await api.call<ItemizedExpenseDetail>('GET', `/expenses/${detail.expense.id}/itemized`);
+    return restored.items.map((item) => item.description);
+  }).toEqual(['Coffee', 'Cookie']);
 });
 
 test('the receipt photo on the public page closes on Back', async ({ api, group, browser, baseURL }) => {
@@ -659,5 +973,72 @@ test.describe('desktop', () => {
     await expect(panel).toHaveAttribute('aria-hidden', 'true');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(await page.evaluate(() => history.length)).toBe(length);
+  });
+
+  test('item actions stay beside the name without shifting the row on hover or confirmation', async ({
+    page,
+    api,
+    group,
+  }) => {
+    const { id } = await api.addItemizedExpense(group, 'Night market');
+    await api.call('POST', `/expenses/${id}/items`, {
+      description: 'Miyabi Omakase', quantity: 3, amount_minor: 6000,
+    });
+    await openApp(page);
+    const expenseRow = page.getByRole('row', { name: /Night market/ });
+    await expect(expenseRow.getByRole('img', { name: '3 unclaimed items' })).toBeVisible();
+    await expenseRow.hover();
+    await page.getByRole('button', { name: 'Open details for Night market' }).click();
+    const panel = page.locator('aside.right-panel');
+    const item = itemRow(panel, 'Miyabi Omakase');
+    const name = item.getByText('Miyabi Omakase', { exact: true });
+    await expect(name).toBeVisible();
+    await page.mouse.move(0, 0);
+    const actions = item.locator('.ei-item-actions');
+    await expect(actions).toHaveCSS('opacity', '0');
+    const positions = () => item.evaluate((element) => {
+      const rowBox = element.getBoundingClientRect();
+      return ['', '.ei-qty', '.ei-item-amt', '.ei-item-sub'].map((selector) => {
+        const { x, y, width, height } = (selector ? element.querySelector(selector)! : element).getBoundingClientRect();
+        return [x - rowBox.x, y - rowBox.y, width, height].map(Math.round);
+      });
+    });
+    await expect(item.locator('.ei-item-top > :first-child')).toHaveClass(/ei-unclaimed-icon/);
+    const atRest = await positions();
+    await name.hover();
+    const edit = item.getByRole('button', { name: 'Edit Miyabi Omakase' });
+    const remove = item.getByRole('button', { name: 'Remove Miyabi Omakase' });
+    await expect(edit).toBeVisible();
+    await expect(remove).toBeVisible();
+    await expect(actions).toHaveCSS('opacity', '1');
+    expect(await positions()).toEqual(atRest);
+    const [nameBox, editBox, removeBox] = await Promise.all([name.boundingBox(), edit.boundingBox(), remove.boundingBox()]);
+    expect(editBox!.x).toBeGreaterThan(nameBox!.x);
+    expect(removeBox!.x).toBeGreaterThan(editBox!.x);
+    expect(Math.abs(editBox!.y + editBox!.height / 2 - (nameBox!.y + nameBox!.height / 2))).toBeLessThan(2);
+
+    await page.mouse.move(0, 0);
+    await remove.focus();
+    await page.keyboard.press('Enter');
+    const confirm = item.getByRole('button', { name: 'Confirm removal' });
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toHaveCSS('color', 'rgb(5, 150, 105)');
+    expect(await positions()).toEqual(atRest);
+    await item.getByRole('button', { name: 'Cancel removal' }).press('Enter');
+    await expect(remove).toBeVisible();
+    await expect(confirm).toBeHidden();
+
+    await item.getByRole('button', { name: 'Expand 3 units of Miyabi Omakase' }).click();
+    await item.locator('.ei-unit').first().getByRole('button', { name: /^Jay · tap to add/ }).click();
+    const partial = item.getByRole('img', { name: 'Unclaimed · 2 of 3 left' });
+    await expect(partial).toBeVisible();
+    await historyDepth(page, 1);
+    await page.goBack();
+    await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+    await expect(partial).toBeVisible();
+    await page.getByRole('row', { name: /Groceries/ }).hover();
+    await page.getByRole('button', { name: 'Open details for Groceries' }).click();
+    await prompt(page).getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(panel.getByRole('heading', { name: 'Groceries' })).toBeVisible();
   });
 });

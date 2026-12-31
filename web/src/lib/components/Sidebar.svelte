@@ -22,6 +22,7 @@
     keyboardFocused?: boolean;
     previewGroupId?: string | null;
     onKeyboardFocusChange?: (focused: boolean) => void;
+    onSelectGroup?: (id: string) => void;
     onMouseSelectGroup?: () => void;
     onTabChange?: (tab: 'groups' | 'archived') => void;
   }
@@ -36,6 +37,7 @@
     keyboardFocused = false,
     previewGroupId = null,
     onKeyboardFocusChange,
+    onSelectGroup,
     onMouseSelectGroup,
     onTabChange,
   }: Props = $props();
@@ -387,7 +389,8 @@
       onMouseSelectGroup?.();
       (e?.currentTarget as HTMLElement | null)?.blur?.();
     }
-    await appState.selectGroup(groupId);
+    if (onSelectGroup) onSelectGroup(groupId);
+    else await appState.selectGroup(groupId);
     onCloseMobile?.();
   }
 

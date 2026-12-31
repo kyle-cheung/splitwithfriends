@@ -202,8 +202,7 @@
     <circle cx="19" cy="12" r="1" />
     <circle cx="5" cy="12" r="1" />
   {:else if name === 'undo'}
-    <path d="M3 7v6h6" />
-    <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+    <path d="m8 4.5-4.5 4.5L8 13.5M3.5 9h12a5 5 0 0 1 0 10H8.5" stroke-width="2.25" />
   {:else if name === 'receipt'}
     <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1-2-1Z" />
     <path d="M8 7h8" />

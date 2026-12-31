@@ -65,11 +65,11 @@ func (l *idempotencyKeyLocker) lock(key string) func() {
 	}
 }
 
-// WithIdempotency wraps a POST handler to deduplicate retries using the Idempotency-Key header.
-// It activates only on POST requests with a non-empty Idempotency-Key and an authenticated Principal.
+// WithIdempotency deduplicates retries on registered POST and batch claim routes.
 func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+		batchClaims := r.Pattern == expenseClaimsPattern
+		if r.Method != http.MethodPost && !batchClaims {
 			next(w, r)
 			return
 		}
@@ -79,7 +79,7 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if len(key) > maxIdempotencyKeyLength {
+		if !batchClaims && len(key) > maxIdempotencyKeyLength {
 			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Idempotency-Key header is too long", nil)
 			return
 		}
@@ -115,10 +115,28 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 
-		// Ensure current full group membership BEFORE checking or replaying any cached
-		// idempotent response so removed members can never replay prior group responses.
+		// Serialize retries that share the same database key, even on different routes.
+		lockKey := fmt.Sprintf("%p|%s|%s", st, p.User.ID, key)
+		unlock := globalIdempotencyLocker.lock(lockKey)
+		defer unlock()
+
+		// Verify current membership before reading a cached response.
 		pathVerified := false
-		if strings.HasPrefix(r.URL.Path, "/api/v1/groups/") {
+		var batchViewerID string
+		var batchCanAssignOthers bool
+		if batchClaims {
+			viewer, canAssignOthers, err := st.CanUserAccessExpense(r.Context(), r.PathValue("id"), p.User.ID)
+			if err != nil {
+				writeItemizedStoreError(w, err)
+				return
+			}
+			if len(key) > maxIdempotencyKeyLength {
+				WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Idempotency-Key header is too long", nil)
+				return
+			}
+			batchViewerID, batchCanAssignOthers = viewer.ID, canAssignOthers
+			pathVerified = true
+		} else if strings.HasPrefix(r.URL.Path, "/api/v1/groups/") {
 			if groupID := strings.TrimSpace(r.PathValue("id")); groupID != "" {
 				if _, err := st.GetMemberByUserID(r.Context(), groupID, p.User.ID); err != nil {
 					if errors.Is(err, store.ErrNotFound) {
@@ -153,11 +171,25 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 
-		// Serialize concurrent retries sharing the same (store, user, method, path, key)
-		// so only one request executes the mutation while siblings wait for its cached response.
-		lockKey := fmt.Sprintf("%p|%s|%s|%s|%s", st, p.User.ID, r.Method, r.URL.Path, key)
-		unlock := globalIdempotencyLocker.lock(lockKey)
-		defer unlock()
+		replay := func(status int, body string) {
+			if batchClaims && status == http.StatusOK {
+				// A former full member can rejoin as a guest. Their old response
+				// can contain other members' payout handles.
+				var cached struct {
+					ViewerID        string `json:"viewer_member_id"`
+					CanAssignOthers bool   `json:"can_assign_others"`
+				}
+				if err := json.Unmarshal([]byte(body), &cached); err != nil ||
+					cached.ViewerID != batchViewerID || (cached.CanAssignOthers && !batchCanAssignOthers) {
+					WriteError(w, http.StatusForbidden, "FORBIDDEN", "Expense access changed since the original request", nil)
+					return
+				}
+			}
+			if !pathVerified && !verifyIdempotentReplayAccess(w, r.Context(), st, p, r.URL.Path, status, body) {
+				return
+			}
+			writeIdempotentReplay(w, status, body)
+		}
 
 		var (
 			storedMethod string
@@ -184,10 +216,7 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 				)
 				return
 			}
-			if !pathVerified && !verifyIdempotentReplayAccess(w, r.Context(), st, p, storedPath, storedCode, storedBody) {
-				return
-			}
-			writeIdempotentReplay(w, storedCode, storedBody)
+			replay(storedCode, storedBody)
 			return
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -240,10 +269,7 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 						)
 						return
 					}
-					if !pathVerified && !verifyIdempotentReplayAccess(w, r.Context(), st, p, pth, c, b) {
-						return
-					}
-					writeIdempotentReplay(w, c, b)
+					replay(c, b)
 					return
 				}
 			}

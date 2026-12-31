@@ -242,6 +242,35 @@ test('says when items are still unclaimed', async ({ page, api }) => {
   expect(await colour(label(page, 'Karaoke'))).not.toBe('grey');
 
   await expectNoOwing(page);
+
+  const receipt = row(page, 'Night market');
+  const pill = receipt.locator('.et-split-pill');
+  const card = page.locator('.et-split-hover-card');
+  await pill.hover();
+  await expect(card).toBeVisible();
+  await expect(pill).not.toHaveAttribute('title');
+  const marker = receipt.getByRole('img', { name: '2 unclaimed items' });
+  await expect(marker).toBeVisible();
+  expect(await colour(marker)).toBe('red');
+  await marker.hover();
+  await expect(card).toHaveText('2 unclaimed items');
+  await page.mouse.move(0, 0);
+  await expect(card).toBeHidden();
+  await marker.focus();
+  await expect(card).toHaveText('2 unclaimed items');
+  await page.keyboard.press('Tab');
+  await expect(card).toBeHidden();
+  await row(page, 'Karaoke').getByRole('img', { name: '1 unclaimed item' }).hover();
+  await expect(card).toHaveText('1 unclaimed item');
+  await receipt.hover();
+  await receipt.getByRole('button', { name: 'Open details for Night market' }).click();
+  const details = page.locator('aside.right-panel');
+  for (const title of ['Dish 1', 'Dish 2']) {
+    await details.locator('.ei-item').filter({ hasText: title }).getByRole('button', { name: 'All', exact: true }).click();
+  }
+  await expect(marker).toBeVisible();
+  await details.locator('.claim-save-bar').getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(receipt.locator('.et-unclaimed-icon')).toBeHidden();
 });
 
 test('a long lender name gives way, but “lent” and the buttons never do', async ({ page, api }) => {

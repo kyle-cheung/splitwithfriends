@@ -14,6 +14,7 @@
     parseToMinor,
     amountPlaceholder,
   } from '../currency';
+  import { getUnitClaimants } from '../itemized';
   import type { EditState } from '../editState';
   import { buildMemberBadgeMap, FALLBACK_MEMBER_BADGE } from '../memberBadges';
   import { confirmDiscard } from '../overlays/stack.svelte';
@@ -21,6 +22,7 @@
   import { extractErrorMessage, getPaymentMethodLabel } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
+    BatchClaimInput,
     DefaultSplitType,
     Expense,
     ExpenseItemInput,
@@ -151,7 +153,7 @@
   let itemizedDetail = $state<ItemizedExpenseDetail | null>(null);
   let loadingItemized = $state(false);
   let itemizedError = $state<string | null>(null);
-  let itemsRef = $state<{ editState: () => EditState } | null>(null);
+  let itemsRef = $state<ReturnType<typeof ExpenseItems> | null>(null);
 
   let itemizedFetchSeq = 0;
   let mutationQueue: Promise<void> = Promise.resolve();
@@ -258,12 +260,12 @@
     const targetExpenseId = expense.id;
     const task = mutationQueue.then(async () => {
       const next = await action();
-      if (seq === mutationSeq && expense.id === targetExpenseId) {
+      if (seq === mutationSeq && expense?.id === targetExpenseId) {
         itemizedFetchSeq += 1;
         itemizedDetail = next;
       }
       if (successToast) toast.success(successToast);
-      if (seq === mutationSeq && expense.id === targetExpenseId) {
+      if (seq === mutationSeq && expense?.id === targetExpenseId) {
         void onRefreshGroup?.();
       }
     });
@@ -272,7 +274,7 @@
       await task;
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not update itemized expense'));
-      if (seq === mutationSeq && expense.id === targetExpenseId) {
+      if (seq === mutationSeq && expense?.id === targetExpenseId) {
         void loadItemization(targetExpenseId, { silent: true });
       }
       throw err;
@@ -296,36 +298,10 @@
     }
   }
 
-  async function handleToggleClaim(
-    itemId: string,
-    memberId: string,
-    on: boolean,
-    unitIndex?: number | null,
-  ): Promise<void> {
-    await applyItemizedMutation(() =>
-      api.itemized.setClaims(expense.id, itemId, {
-        member_id: memberId,
-        on,
-        unit_index: unitIndex ?? null,
-      }),
-    );
-  }
-
-  async function handleSetClaims(
-    itemId: string,
-    memberIds: string[],
-    unitIndex?: number | null,
-    opts?: { all?: boolean },
-  ): Promise<void> {
-    await applyItemizedMutation(() =>
-      api.itemized.setClaims(
-        expense.id,
-        itemId,
-        opts?.all
-          ? { all: true, unit_index: unitIndex ?? null }
-          : { member_ids: memberIds, unit_index: unitIndex ?? null },
-      ),
-    );
+  async function handleBatchSaveClaims(items: BatchClaimInput[]): Promise<boolean> {
+    const id = expense.id;
+    await applyItemizedMutation(() => api.itemized.batchClaims(id, items));
+    return true;
   }
 
   async function handleAddItem(input: ExpenseItemInput): Promise<void> {
@@ -345,10 +321,39 @@
   }
 
   async function handleDeleteItem(itemId: string): Promise<void> {
-    await applyItemizedMutation(
-      () => api.itemized.deleteItem(expense.id, itemId),
-      'Item removed',
-    );
+    const id = expense.id;
+    const item = itemizedDetail?.items.find((it) => it.id === itemId);
+    if (!item) return;
+    const unit_claimants = Object.fromEntries(getUnitClaimants(item));
+    await applyItemizedMutation(() => api.itemized.deleteItem(id, itemId));
+    toast.success('Item removed', {
+      action: {
+        label: 'Undo',
+        icon: 'undo',
+        shortcut: 'Z',
+        onClick: async () => {
+          // The toast can outlive this inspector or a switch to a different expense.
+          const restore = () => api.itemized.addItem(id, {
+            description: item.description,
+            quantity: item.quantity,
+            unit_price_minor: item.unit_price_minor,
+            amount_minor: item.amount_minor,
+            position: item.position,
+            unit_claimants,
+          });
+          if (expense?.id === id) {
+            await applyItemizedMutation(restore).catch(() => {}); // already reported
+          } else {
+            try {
+              await restore();
+              await onRefreshGroup?.();
+            } catch (err) {
+              toast.error(extractErrorMessage(err, 'Could not restore item'));
+            }
+          }
+        },
+      },
+    });
   }
 
   async function handleUpdateCharges(input: {
@@ -449,7 +454,7 @@
 
   /** While true, `expense` should hold still: the split editor would pick up a refreshed split. */
   export function isEditing(): boolean {
-    return mobileEditing;
+    return mobileEditing || Boolean(itemsRef?.claimCount());
   }
 
   /** For the sheet around this, which asks before closing or refuses to. */
@@ -612,7 +617,7 @@
 
   // Includes payments sent to a previous payer: they stay in the ledger.
 
-  // Itemized edits save straight away, so this note stands in for the confirm dialog.
+  // Keep the warning visible while editing the receipt or staging claims.
   let paymentsStayNote = $derived(
     `Changes here adjust balances; the ${payments.length === 1 ? 'payment stays' : 'payments stay'}.`,
   );
@@ -750,7 +755,7 @@
       <button
         type="button"
         class="ei-mobile-edit-btn {mobileEditing ? 'active' : ''}"
-        disabled={saving}
+        disabled={saving || Boolean(itemsRef?.claimCount())}
         onclick={mobileEditing ? cancelMobileEdit : startMobileEdit}
       >
         {#if mobileEditing}
@@ -1007,8 +1012,7 @@
               canAssignOthers={itemizedDetail.can_assign_others}
               canSelfClaim={true}
               variant="inspector"
-              onToggleClaim={handleToggleClaim}
-              onSetClaims={handleSetClaims}
+              onBatchSaveClaims={handleBatchSaveClaims}
               onAddItem={handleAddItem}
               onUpdateItem={handleUpdateItem}
               onDeleteItem={handleDeleteItem}
@@ -1783,6 +1787,10 @@
   /* Footer */
   .ei-scroll:last-child {
     padding-bottom: calc(20px + var(--panel-bottom-inset, 0px));
+  }
+
+  .ei-scroll:has(:global(.claim-save-bar)) {
+    scroll-padding-block: 84px calc(84px + var(--panel-bottom-inset, 0px));
   }
 
   .ei-footer {

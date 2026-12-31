@@ -109,7 +109,7 @@ test('a long email stays inside its box in account settings', async ({ page, api
   expect(Math.max(spill.x, spill.top, spill.bottom)).toBeLessThanOrEqual(0);
 });
 
-test("a guest's first claim goes straight to the amount to pay", async ({ api, group, browser, baseURL }) => {
+test("a guest stages their own claim and sees the payable amount after Save", async ({ api, group, browser, baseURL }) => {
   const id = await addDinner(api, group, 'CAD');
   const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
   const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.10' } });
@@ -118,15 +118,48 @@ test("a guest's first claim goes straight to the amount to pay", async ({ api, g
   await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
 
   const page = await context.newPage();
+  await page.goto('/privacy');
   await page.goto(`/e/${share_token}`);
   const action = page.locator('.se-sfoot-right');
   await expect(action).toHaveText('Tap items above');
+  await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
+  const noraShare = page.locator('.ei-person').filter({ hasText: 'Nora' }).locator('.ei-amt');
+  await expect(noraShare).toHaveText('CA$0.00');
+  const claims: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && request.url().endsWith('/claims')) claims.push(request.url());
+  });
+  const staged = page.locator('.claim-save-bar');
+  await page.getByText('Pho bo tai').click();
+  await expect(staged).toContainText('1 unsaved change');
+  await expect(noraShare).toHaveText('CA$29.00');
+  expect(claims).toEqual([]);
+  await page.goBack();
+  const prompt = page.getByRole('alertdialog', { name: 'Discard changes?' });
+  await prompt.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(staged).toBeVisible();
+  await expect(noraShare).toHaveText('CA$29.00');
 
-  // Everything the footer says from here on, however briefly.
-  await action.evaluate((el) => {
+  // On a short screen, scrolling into Breakdown pins Save below the shared receipt header.
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 340 });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(staged).toBeInViewport({ ratio: 0.99 });
+  await expect.poll(async () => {
+    const header = await page.locator('.se-head').boundingBox();
+    const bar = await staged.boundingBox();
+    return Math.round(bar!.y - header!.y - header!.height);
+  }).toBe(8);
+  await page.setViewportSize(viewport);
+
+  // Record the pay footer when it returns after Save.
+  await page.evaluate(() => {
     const seen: string[] = [];
     Object.assign(window, { footerSaid: seen });
-    new MutationObserver(() => seen.push(el.textContent!.trim())).observe(el, {
+    new MutationObserver(() => {
+      const text = document.querySelector('.se-sfoot-right')?.textContent?.trim();
+      if (text) seen.push(text);
+    }).observe(document.body, {
       childList: true,
       characterData: true,
       subtree: true,
@@ -139,9 +172,11 @@ test("a guest's first claim goes straight to the amount to pay", async ({ api, g
     await held;
     await route.continue();
   });
-  const claimed = page.waitForResponse(/\/claims$/);
-  await page.getByText('Pho bo tai').click();
+  const claimed = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`));
+  await staged.getByRole('button', { name: 'Save', exact: true }).click();
   expect((await claimed).ok()).toBe(true);
+  await expect(staged).toBeHidden();
+  expect(claims).toHaveLength(1);
   await expect(page.locator('.se-f-amt')).toHaveText('CA$29.00');
   await expect(action).toHaveText('Updating…');
   release();
