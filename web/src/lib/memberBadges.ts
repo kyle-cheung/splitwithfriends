@@ -18,22 +18,24 @@ interface BadgeColor {
 }
 
 /**
- * 10-color distinct Linear Light pastel palette (amber, blue, violet, cyan,
- * orange, indigo, sky, fuchsia, yellow, slate). Deliberately excludes green
- * and rose hues so those stay reserved for lent/paid financial semantics.
+ * 12-color muted "Calm Linear" pastel palette (blue, teal, violet, amber,
+ * blush pink, sky, indigo, peach, sage, slate, cyan, warm stone).
+ * Excludes harsh red/rose and neon hues so rose financial amounts stay distinct.
  * High-contrast dark ink on soft pastel fill with a crisp border ring.
  */
 export const MEMBER_BADGE_PALETTE: readonly BadgeColor[] = [
-  { bg: '#fffbeb', fg: '#b45309', ring: '#fde68a', dot: '#d97706' }, // amber
-  { bg: '#eff6ff', fg: '#1d4ed8', ring: '#bfdbfe', dot: '#2563eb' }, // blue
-  { bg: '#f5f3ff', fg: '#6d28d9', ring: '#ddd6fe', dot: '#7c3aed' }, // violet
-  { bg: '#ecfeff', fg: '#0e7490', ring: '#a5f3fc', dot: '#0891b2' }, // cyan
-  { bg: '#fff7ed', fg: '#c2410c', ring: '#fed7aa', dot: '#ea580c' }, // orange
-  { bg: '#eef2ff', fg: '#4338ca', ring: '#c7d2fe', dot: '#4f46e5' }, // indigo
-  { bg: '#f0f9ff', fg: '#0369a1', ring: '#bae6fd', dot: '#0284c7' }, // sky
-  { bg: '#fdf4ff', fg: '#a21caf', ring: '#f5d0fe', dot: '#c026d3' }, // fuchsia
-  { bg: '#fefce8', fg: '#854d0e', ring: '#fef08a', dot: '#ca8a04' }, // yellow
+  { bg: '#eff6ff', fg: '#1e40af', ring: '#bfdbfe', dot: '#3b82f6' }, // blue
+  { bg: '#f0fdfa', fg: '#115e59', ring: '#99f6e4', dot: '#14b8a6' }, // teal
+  { bg: '#f5f3ff', fg: '#5b21b6', ring: '#ddd6fe', dot: '#8b5cf6' }, // violet
+  { bg: '#fffbeb', fg: '#92400e', ring: '#fde68a', dot: '#d97706' }, // amber
+  { bg: '#fdf2f8', fg: '#9d174d', ring: '#fbcfe8', dot: '#ec4899' }, // blush pink
+  { bg: '#f0f9ff', fg: '#075985', ring: '#bae6fd', dot: '#0284c7' }, // sky
+  { bg: '#eef2ff', fg: '#3730a3', ring: '#c7d2fe', dot: '#6366f1' }, // indigo
+  { bg: '#fff7ed', fg: '#9a3412', ring: '#fed7aa', dot: '#ea580c' }, // peach
+  { bg: '#f0fdf4', fg: '#166534', ring: '#bbf7d0', dot: '#22c55e' }, // sage
   { bg: '#f1f5f9', fg: '#334155', ring: '#cbd5e1', dot: '#64748b' }, // slate
+  { bg: '#ecfeff', fg: '#155e75', ring: '#a5f3fc', dot: '#06b6d4' }, // cyan
+  { bg: '#fafaf9', fg: '#57534e', ring: '#d6d3d1', dot: '#78716c' }, // warm stone
 ];
 
 function makeStyle(c: BadgeColor, unclaimed = false): string {
@@ -91,8 +93,8 @@ function normalizedLetters(name: string): string[] {
 
 /**
  * Builds a deterministic per-group badge map with:
- * - Guaranteed unique colors for every member in groups up to 10 people
- *   (sorted by joined_at, id and assigned sequentially mod 10).
+ * - Guaranteed unique colors for every member in groups up to 12 people
+ *   (sorted by joined_at, id and assigned sequentially mod 12).
  * - Neutral, dashed styling for unclaimed seats. They still hold their palette
  *   slot, so claiming a seat never changes anyone else's color.
  * - Automatic 2-character initials disambiguation on collisions
