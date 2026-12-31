@@ -32,14 +32,28 @@
 
   interface Props {
     store: LandingDemoStore;
-    stacked?: boolean;
     /** True from the first scripted tap until the visitor takes over, including gaps between scenarios */
     playing?: boolean;
+    /**
+     * The scenario the phone is showing or switching to. It changes as a switch begins, before the old scenario
+     * has faded out, so the switcher, background and map move with the visitor's tap.
+     */
+    activeScenarioId?: LandingScenarioId;
   }
 
-  let { store, stacked = false, playing = $bindable(false) }: Props = $props();
+  let {
+    store,
+    playing = $bindable(false),
+    activeScenarioId = $bindable(),
+  }: Props = $props();
+
+  /** The composer handle, plus the Escape handler `QuickAddBar` is gaining (kata `aqfk`, workstream A). */
+  type ComposerRef = QuickAddHandle & { handleEscape?: () => boolean };
 
   const SCENARIO_HOLD_MS = 1800;
+  /** A switch fades the old scenario out, swaps it while invisible, holds, then fades the new one in. */
+  const SWAP_OUT_MS = 200;
+  const SWAP_HOLD_MS = 50;
   const FIRST_RUN_DELAY_MS = 900;
   /** Autoplay waits until this much of the action bar, where every script starts, is on screen. */
   const BAR_VISIBLE_RATIO = 0.95;
@@ -47,13 +61,17 @@
   let phoneEl = $state<HTMLElement | null>(null);
   let screenEl = $state<HTMLDivElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
-  let quickAddRef = $state<QuickAddHandle | null>(null);
+  let quickAddRef = $state<ComposerRef | null>(null);
 
   let balancesOpen = $state(false);
   let inspectedExpenseId = $state<string | null>(null);
   let settleRequest = $state.raw<SettleContext | null>(null);
   let cameraOpen = $state(false);
   let receiptExpenseId = $state<string | null>(null);
+  /** The receipt was just scanned and isn't in the list until Add expense. */
+  let receiptIsDraft = $state(false);
+  // post-merge wire: <QuickAddBar onSheetOpenChange={(open) => (composerOpen = open)} />
+  let composerOpen = $state(false);
   let swapping = $state(false);
 
   const choreo = new Choreo(
@@ -67,6 +85,10 @@
   const seenScenarios = new Set<string>();
   let lastWindowKeydownAt = 0;
   let swapTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by every new or cancelled swap, so a superseded one stops at its next step. */
+  let swapToken = 0;
+  /** Where a swap still fading out is going. Pausing then lands there at once, matching the switcher. */
+  let pendingSwapId: LandingScenarioId | null = null;
 
   let inspectedExpense = $derived<Expense | null>(
     inspectedExpenseId
@@ -77,7 +99,7 @@
   // An itemized expense's items, shown here rather than in `ExpenseInspector`, which would fetch them from the API
   let receiptDetail = $derived(receiptExpenseId ? store.itemizedDetail(receiptExpenseId) : null);
   let hasOpenOverlay = $derived(
-    panelOpen || settleRequest !== null || cameraOpen || receiptDetail !== null,
+    panelOpen || settleRequest !== null || cameraOpen || receiptDetail !== null || composerOpen,
   );
   let memberNamesSubtitle = $derived(store.members.map((m) => m.display_name).join(', '));
 
@@ -102,12 +124,21 @@
 
   /* ── Surfaces ─────────────────────────────────────────────────────── */
 
+  /** Scripts only open things while playing, so a call while stopped is the visitor's: autoplay must not wipe it. */
+  function claimForVisitor(): void {
+    if (playing) return;
+    awaitingFirstRun = false;
+    looping = false;
+  }
+
   function openBalances(): void {
+    claimForVisitor();
     closeSurfaces();
     balancesOpen = true;
   }
 
   function openExpense(expense: Expense): void {
+    claimForVisitor();
     closeSurfaces();
     if (expense.split_type === 'itemized') receiptExpenseId = expense.id;
     else inspectedExpenseId = expense.id;
@@ -122,21 +153,44 @@
   function closeSurfaces(): void {
     closePanel();
     cameraOpen = false;
+    closeReceipt();
+  }
+
+  /** Closes the receipt's items. A scan that was never added is dropped, as closing the app's scan sheet does. */
+  function closeReceipt(): void {
+    if (receiptIsDraft) store.discardScannedReceipt();
+    receiptIsDraft = false;
     receiptExpenseId = null;
   }
 
   /** The sample receipt camera, in every scenario. Never the visitor's camera or files, and no API. */
   function openScan(): void {
+    claimForVisitor();
     closeSurfaces();
     cameraOpen = true;
   }
 
   function handleCapture(): void {
     attempt(() => {
-      const expense = store.addScannedReceipt();
+      const expense = store.startScannedReceipt();
       cameraOpen = false;
       receiptExpenseId = expense.id;
+      receiptIsDraft = true;
     }, 'Could not add the receipt');
+  }
+
+  /** Add expense under a fresh scan: the receipt joins the list and the items close onto it. */
+  function finalizeReceipt(): void {
+    attempt(() => {
+      store.finalizeScannedReceipt();
+      receiptIsDraft = false;
+      receiptExpenseId = null;
+    }, 'Could not add the receipt');
+  }
+
+  function deleteReceipt(): void {
+    const id = receiptExpenseId;
+    if (id && attempt(() => store.deleteExpense(id), 'Could not delete expense')) receiptExpenseId = null;
   }
 
   /** Throws back to `ExpenseItems`, which shows the store's error in place, as it does for the API's. */
@@ -157,6 +211,7 @@
   export function pauseDemo(): void {
     if (!playing) return;
     choreo.abort();
+    finishPendingSwap();
     clearSwap();
     choreo.tip.visible = false;
     choreo.tip.down = false;
@@ -167,9 +222,34 @@
   }
 
   function clearSwap(): void {
+    swapToken += 1;
     if (swapTimer !== null) clearTimeout(swapTimer);
     swapTimer = null;
+    pendingSwapId = null;
     swapping = false;
+  }
+
+  /** Lands a swap that is still fading out, so the phone shows the scenario the switcher already does. */
+  function finishPendingSwap(): void {
+    if (pendingSwapId === null || store.scenarioId === pendingSwapId) return;
+    swapScenarioNow(pendingSwapId, { reset: true });
+  }
+
+  function swapScenarioNow(id: LandingScenarioId, options: { reset?: boolean } = {}): void {
+    resetDemoSurface();
+    store.discardScannedReceipt();
+    store.switchScenario(id, options);
+    if (listEl) listEl.scrollTop = 0;
+  }
+
+  /** Resolves true after `ms`, or never if the swap was superseded first. */
+  function swapStep(ms: number, token: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      swapTimer = setTimeout(() => {
+        swapTimer = null;
+        resolve(token === swapToken);
+      }, ms);
+    });
   }
 
   /** Plays the current scenario's script, then moves on to the next scenario. */
@@ -207,7 +287,7 @@
         return;
       }
       await run.wait(SCENARIO_HOLD_MS);
-      startScenario(nextScenarioId(store.scenarioId));
+      void startScenario(nextScenarioId(store.scenarioId));
     } catch (err) {
       if (err !== STOP) throw err;
       // A missing demo target stops the current run itself; an aborted run was already handled.
@@ -226,43 +306,51 @@
     return SCENARIOS[(index + 1) % SCENARIOS.length].id;
   }
 
-  /** Crossfades to a freshly seeded scenario and plays it. */
-  function startScenario(id: string): void {
+  /**
+   * Fades the current scenario out, swaps in a freshly seeded one while the phone is blank, fades it in and plays it.
+   * Sheets close at the start, while their scenario is still the one behind them, so none shows the next one's data.
+   */
+  async function startScenario(id: LandingScenarioId): Promise<void> {
     awaitingFirstRun = false;
     choreo.abort();
     clearSwap();
     choreo.tip.visible = false;
     choreo.tip.down = false;
-    resetDemoSurface();
-    store.switchScenario(id, { reset: true });
+    choreo.clearFaux();
     playing = true;
+    activeScenarioId = id;
+    pendingSwapId = id;
+    const token = swapToken;
+    resetDemoSurface();
     swapping = true;
-    swapTimer = setTimeout(() => {
-      clearSwap();
-      if (listEl) listEl.scrollTop = 0;
-      void runScenario(480);
-    }, 220);
+
+    if (!(await swapStep(SWAP_OUT_MS, token))) return;
+    swapScenarioNow(id, { reset: true });
+    pendingSwapId = null;
+
+    if (!(await swapStep(SWAP_HOLD_MS, token))) return;
+    swapping = false;
+    void runScenario(480);
   }
 
   export function replayDemo(): void {
     looping = !prefersReducedMotion();
-    startScenario(store.scenarioId);
+    void startScenario(store.scenarioId as LandingScenarioId);
   }
 
   /**
    * Picking a scenario keeps the loop going from there. Once the visitor has taken over, an unseen
    * scenario plays once, and a seen one opens as they left it, with any expenses they added.
    */
-  export function selectScenario(id: string): void {
-    if (store.scenarioId === id) return;
+  export function selectScenario(id: LandingScenarioId): void {
+    if ((pendingSwapId ?? store.scenarioId) === id) return;
     if (!prefersReducedMotion() && (playing || !seenScenarios.has(id))) {
-      startScenario(id);
+      void startScenario(id);
       return;
     }
     pauseDemo();
-    resetDemoSurface();
-    store.switchScenario(id);
-    if (listEl) listEl.scrollTop = 0;
+    activeScenarioId = id;
+    swapScenarioNow(id);
   }
 
   /* ── Real component handlers, wired to the in-memory store ────────── */
@@ -327,18 +415,19 @@
     settleRequest = null;
   }
 
-  // Contained sheets leave Escape alone, so the phone closes its topmost one itself
-  function handlePhoneKeydown(e: KeyboardEvent): void {
-    if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.ps-menu, .sp-popover')) {
-      return;
-    }
-    if (settleRequest !== null) {
-      e.preventDefault();
-      settleRequest = null;
-    } else if (panelOpen || cameraOpen || receiptExpenseId !== null) {
-      e.preventDefault();
-      closeSurfaces();
-    }
+  /**
+   * Contained sheets leave Escape alone, so the phone closes its topmost layer itself, one per press. On the window,
+   * so it works after a click on the phone left focus on the page. An open menu or popover takes Escape first.
+   */
+  function handleWindowKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || e.defaultPrevented || !hasOpenOverlay) return;
+    if (document.querySelector('.ps-menu, .sp-popover')) return;
+    if (cameraOpen) cameraOpen = false;
+    else if (settleRequest !== null) settleRequest = null;
+    else if (receiptExpenseId !== null) closeReceipt();
+    else if (panelOpen) closePanel();
+    else if (!quickAddRef?.handleEscape?.()) return;
+    e.preventDefault();
   }
 
   /* ── Takeover & the visibility-gated first run ────────────────────── */
@@ -351,7 +440,7 @@
 
     const el = phoneEl;
     const onTrustedTakeover = (e: Event) => {
-      if (!e.isTrusted || !playing) return;
+      if (!e.isTrusted) return;
       // A finger landing on the phone may just be scrolling the page past it. Touch takes over on
       // `click` instead, which browsers fire for taps but never for scroll gestures.
       // A sheet's top is the exception: a drag there moves the sheet and ends without a click.
@@ -359,7 +448,10 @@
       if (isTouchDown && !(e.target as Element).closest('.sheet-top, [data-sheet-drag]')) return;
       // Programmatic focus during autoplay is not a takeover; only Tab into the phone is.
       if (e.type === 'focusin' && Date.now() - lastWindowKeydownAt > 140) return;
-      pauseDemo();
+      // Before the first run, too: the visitor got there first, so autoplay must not start over their work
+      awaitingFirstRun = false;
+      if (playing) pauseDemo();
+      else looping = false;
     };
     const takeoverEvents = ['pointerdown', 'keydown', 'click', 'focusin'] as const;
     for (const evt of takeoverEvents) {
@@ -397,13 +489,13 @@
   });
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <section
   bind:this={phoneEl}
-  class="phone-frame {stacked ? 'is-stacked' : ''} {playing ? 'is-playing' : ''}"
+  class="phone-frame {playing ? 'is-playing' : ''}"
   aria-label="Interactive Receipt Club demo"
   data-no-overlay-history
-  onkeydown={handlePhoneKeydown}
 >
   <div bind:this={screenEl} class="phone-screen">
     <!-- iOS Status Bar -->
@@ -538,10 +630,13 @@
 
     <DemoReceiptCamera open={cameraOpen} onCapture={handleCapture} onClose={() => (cameraOpen = false)} />
 
-    <!-- An itemized expense: tap who had what. Only claims are wired, so nothing here opens an overlay or the API. -->
+    <!--
+      An itemized expense: tap who had what. A fresh scan joins the list only on Add expense. Only claims and delete
+      are wired, so nothing here opens an overlay or the API.
+    -->
     <Sheet
       open={receiptDetail !== null}
-      onClose={() => (receiptExpenseId = null)}
+      onClose={closeReceipt}
       label={receiptDetail?.expense.title ?? 'Items'}
       contained
       autoFocus={false}
@@ -554,6 +649,7 @@
           currentMemberId={store.currentMemberId}
           canAssignOthers={true}
           variant="sheet"
+          onDeleteExpense={receiptIsDraft ? undefined : async () => deleteReceipt()}
           onToggleClaim={(itemId, memberId, on, unitIndex) =>
             handleSetItemClaims(itemId, { member_id: memberId, on, unit_index: unitIndex ?? null })}
           onSetClaims={(itemId, memberIds, unitIndex, opts) =>
@@ -565,6 +661,15 @@
             )}
         />
       {/if}
+      {#snippet footer()}
+        {#if receiptIsDraft}
+          <button type="button" class="btn btn-primary phone-finalize-btn" data-demo="ei-finalize" onclick={finalizeReceipt}>
+            Add expense
+          </button>
+        {:else}
+          <button type="button" class="btn phone-finalize-btn" onclick={closeReceipt}>Done</button>
+        {/if}
+      {/snippet}
     </Sheet>
 
     <SettleModal
@@ -656,12 +761,6 @@
       0 18px 30px -14px rgba(17, 24, 39, 0.3),
       0 54px 84px -28px rgba(17, 24, 39, 0.36),
       0 0 72px rgba(17, 24, 39, 0.06);
-  }
-
-  .phone-frame.is-stacked {
-    width: 340px;
-    height: 700px;
-    zoom: var(--phone-zoom, 1);
   }
 
   /* Side hardware buttons */
@@ -776,11 +875,22 @@
     flex-direction: column;
     padding-top: 44px;
     background: var(--bg-canvas);
-    transition: opacity 240ms ease;
+    transition:
+      opacity 240ms var(--ease-out),
+      transform 240ms var(--ease-out);
   }
 
+  /* Fading out uses these timings, fading back in the ones above */
   .phone-app.is-swapping {
     opacity: 0;
+    transform: translateY(4px);
+    transition-duration: 200ms;
+    transition-timing-function: ease;
+  }
+
+  .phone-finalize-btn {
+    width: 100%;
+    min-height: 44px;
   }
 
   .phone-gh {

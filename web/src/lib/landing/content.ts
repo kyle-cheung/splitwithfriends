@@ -11,7 +11,7 @@ export const HERO_SUBCOPY =
   'Add what you spent. Receipt Club keeps the tab and shows who owes what.';
 export const HERO_CTA_LABEL = 'Add expense';
 export const HERO_EXAMPLES = [
-  'Ramen in Ebisu $64',
+  'Friday dinner $84',
   'Airport taxi $42',
   'Cabin for the weekend $620',
   'Friday drinks $96',
@@ -71,12 +71,12 @@ export const FAQS: readonly LandingFaq[] = [
   {
     question: 'Can we split a bill unevenly?',
     answer:
-      'Yes. Split equally, by exact amounts or by percentage. For a restaurant bill, scan the receipt and let everyone claim what they ordered.',
+      'Yes. Split equally, by exact amounts or by percentage, or leave out whoever wasn’t there. For a restaurant bill, scan the receipt and tap who had each dish, even a pitcher only some of you shared.',
   },
   {
     question: 'Can I split expenses in different currencies?',
     answer:
-      'Yes. Add each expense in the currency you paid in. Receipt Club tracks every currency exactly and can show an estimated total in your group’s own currency.',
+      'Yes. Add each expense in the currency you paid in, like yen on a trip to Tokyo. Receipt Club tracks every currency exactly, and you can settle an expense in your group’s own currency instead.',
   },
   {
     question: 'How do we pay each other back?',

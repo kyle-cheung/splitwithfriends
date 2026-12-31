@@ -23,8 +23,10 @@
   const SWEEP_MS = 1050;
 
   const receipt = DINNER_RECEIPT;
-  const total =
-    receipt.items.reduce((sum, item) => sum + item.amount_minor, 0) + receipt.tax_minor + receipt.tip_minor;
+  const subtotal = receipt.items.reduce((sum, item) => sum + item.amount_minor, 0);
+  const total = subtotal + receipt.tax_minor + receipt.tip_minor;
+  /** Printed beside Tax and Tip, as a real receipt does. Whole percents of the subtotal. */
+  const percentOf = (minor: number) => `${Math.round((minor * 100) / subtotal)}%`;
   const money = (minor: number) => minorToInputString(minor, receipt.currency);
 
   let reading = $state(false);
@@ -58,7 +60,7 @@
 </script>
 
 {#if open}
-  <div class="drc" role="dialog" aria-label="Scan receipt" transition:fade={{ duration: 180 }}>
+  <div class="drc" role="dialog" aria-label="Scan receipt" transition:fade={{ duration: prefersReducedMotion() ? 0 : 180 }}>
     <span class="drc-badge">Sample receipt</span>
     <button type="button" class="drc-close" aria-label="Close camera" onclick={onClose}>
       <Icon name="x" size={18} strokeWidth={2.2} />
@@ -70,8 +72,9 @@
         <div class="drc-line"><span>{item.description}</span><span>{money(item.amount_minor)}</span></div>
       {/each}
       <hr />
-      <div class="drc-line"><span>Tax</span><span>{money(receipt.tax_minor)}</span></div>
-      <div class="drc-line"><span>Tip</span><span>{money(receipt.tip_minor)}</span></div>
+      <div class="drc-line"><span>Subtotal</span><span>{money(subtotal)}</span></div>
+      <div class="drc-line"><span>Tax {percentOf(receipt.tax_minor)}</span><span>{money(receipt.tax_minor)}</span></div>
+      <div class="drc-line"><span>Tip {percentOf(receipt.tip_minor)}</span><span>{money(receipt.tip_minor)}</span></div>
       <hr />
       <div class="drc-line drc-total"><span>Total</span><span>{money(total)}</span></div>
       <span class="drc-beam" aria-hidden="true"></span>

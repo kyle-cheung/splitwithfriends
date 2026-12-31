@@ -6,6 +6,12 @@ const playing = (page: Page) => page.locator('.phone-frame.is-playing');
 const groupName = (page: Page) => phoneScreen(page).locator('.phone-gh-name');
 const listRow = (page: Page, title: string) =>
   phoneScreen(page).locator('.phone-list').getByText(title).filter({ visible: true }).first();
+const switcher = (page: Page) => page.getByRole('radiogroup', { name: 'Live phone demo scenario' });
+
+async function pickScenario(page: Page, name: string, group: string): Promise<void> {
+  await switcher(page).getByRole('radio', { name }).click();
+  await expect(groupName(page)).toHaveText(group);
+}
 
 /**
  * Every `/api/` request the page makes from now on. The demo must make none. Call it once the page has loaded:
@@ -53,7 +59,8 @@ test('each scenario plays its own script, in order, then loops, without calling 
   const calls = await recordApiCalls(page);
   await phoneScreen(page).scrollIntoViewIfNeeded();
 
-  await expect(groupName(page)).toHaveText('Friday dinners');
+  await expect(groupName(page)).toHaveText('Friday dinner');
+  await expect(phoneScreen(page).locator('[data-demo="ei-finalize"]')).toBeVisible({ timeout: 30_000 });
   await expect(listRow(page, 'Trattoria Rosa')).toBeAttached({ timeout: 30_000 });
   await expect(phoneScreen(page).getByRole('dialog', { name: 'Group balances' })).toBeVisible({ timeout: 10_000 });
   await expect(phoneScreen(page).locator('[data-demo="bp-member-m-you"][aria-expanded="true"]')).toBeVisible();
@@ -61,10 +68,10 @@ test('each scenario plays its own script, in order, then loops, without calling 
   await expect(groupName(page)).toHaveText('Tokyo Trip', { timeout: 20_000 });
   await expect(listRow(page, 'Ramen in Ebisu')).toBeAttached({ timeout: 30_000 });
 
-  await expect(groupName(page)).toHaveText('Night Out Downtown', { timeout: 30_000 });
+  await expect(groupName(page)).toHaveText('Night Out', { timeout: 30_000 });
   await expect(listRow(page, 'Nightcap')).toBeAttached({ timeout: 30_000 });
 
-  await expect(groupName(page)).toHaveText('Friday dinners', { timeout: 30_000 });
+  await expect(groupName(page)).toHaveText('Friday dinner', { timeout: 30_000 });
   expect(calls).toEqual([]);
 });
 
@@ -86,7 +93,7 @@ test.describe('on a short phone screen', () => {
 
     await bar.scrollIntoViewIfNeeded();
     await expect(playing(page)).toHaveCount(1);
-    await expect(sheet(page, 'New expense')).toBeVisible({ timeout: 20_000 });
+    await expect(phoneScreen(page).getByRole('dialog', { name: 'Scan receipt' })).toBeVisible({ timeout: 20_000 });
   });
 });
 
@@ -112,23 +119,38 @@ test('the "Added" toast never covers the new row', async ({ page }) => {
 });
 
 const SWITCHER_LABELS = ['Dinner', 'Tokyo', 'Night out'];
-for (const [width, labels] of [
-  [320, SWITCHER_LABELS],
-  [360, SWITCHER_LABELS],
-  [393, SWITCHER_LABELS],
-  [1280, ['Friday dinner', 'Tokyo trip', 'Night out']],
-] as const) {
-  test(`the scenario switcher fits at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: width > 960 ? 800 : 740 });
+const LAYOUTS = [
+  [320, 740],
+  [360, 740],
+  [393, 852],
+  [412, 915],
+  [1024, 720],
+  [1120, 720],
+  [1280, 656],
+  [1280, 800],
+  [1440, 900],
+] as const;
+
+for (const [width, height] of LAYOUTS) {
+  test(`at ${width}×${height} the switcher fits within the phone and nothing overlaps the footer`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/');
-    const radios = page.getByRole('radiogroup', { name: 'Live phone demo scenario' }).getByRole('radio');
-    await expect(radios).toHaveText([...labels]);
+    const radios = switcher(page).getByRole('radio');
+    await expect(radios).toHaveText(SWITCHER_LABELS);
     await expect(radios.first()).toHaveAttribute('aria-checked', 'true');
 
-    const controls = await box(page.locator('.landing-controls'));
+    const [controls, phone, footer] = [
+      await box(page.locator('.landing-controls')),
+      await box(page.locator('.phone-frame')),
+      await box(page.locator('.landing-legal-foot')),
+    ];
     expect(controls.x).toBeGreaterThanOrEqual(0);
     expect(controls.x + controls.width).toBeLessThanOrEqual(width);
+    expect(controls.width, 'switcher no wider than the phone').toBeLessThanOrEqual(phone.width + 1);
+    for (const [name, b] of [['phone', phone], ['switcher', controls]] as const) {
+      expect(b.y + b.height, `${name} ends above the footer`).toBeLessThanOrEqual(footer.y + 0.5);
+    }
     const clipped = await radios.evaluateAll((els) =>
       els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent?.trim()),
     );
@@ -136,6 +158,45 @@ for (const [width, labels] of [
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   });
 }
+
+test('the hero field drops its example while focused and brings it back on blur', async ({ page }) => {
+  await page.goto('/');
+  const field = page.getByRole('textbox', { name: /What did you spend/ });
+  await expect(field).not.toHaveAttribute('placeholder', '');
+  await field.focus();
+  await expect(field).toHaveAttribute('placeholder', '');
+  await field.blur();
+  await expect(field).not.toHaveAttribute('placeholder', '');
+});
+
+test('each demo has its own ambient scene, set as soon as it is picked', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const root = page.locator('.landing-root');
+  await expect(root).toHaveAttribute('data-scene', 'dinner');
+  const tints: string[] = [];
+  for (const [name, scene] of [['Tokyo', 'tokyo'], ['Night out', 'night'], ['Dinner', 'dinner']] as const) {
+    await switcher(page).getByRole('radio', { name }).click();
+    await expect(root).toHaveAttribute('data-scene', scene);
+    tints.push(await root.evaluate((el) => getComputedStyle(el).getPropertyValue('--paper').trim()));
+  }
+  expect(new Set(tints).size, 'three different paper colours').toBe(3);
+  // The route pulse runs on Tokyo and Night out only, and not at all under reduced motion
+  await expect(page.locator('.map-pulse')).toHaveCount(0);
+});
+
+test('the route pulse shows on Tokyo and Night out only', async ({ page }) => {
+  await page.goto('/');
+  const pulse = page.locator('.map-pulse-dot');
+  await expect(pulse).toHaveCount(0);
+  await switcher(page).getByRole('radio', { name: 'Tokyo' }).click();
+  await expect(pulse).toHaveCount(1);
+  await expect(pulse).toHaveClass(/is-loop/);
+  await switcher(page).getByRole('radio', { name: 'Night out' }).click();
+  await expect(pulse).toHaveClass(/is-once/);
+  await switcher(page).getByRole('radio', { name: 'Dinner' }).click();
+  await expect(pulse).toHaveCount(0);
+});
 
 test('under reduced motion nothing plays and the first scenario rests on its list', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -145,16 +206,17 @@ test('under reduced motion nothing plays and the first scenario rests on its lis
   await expect(playing(page)).toHaveCount(0);
   await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
   await expect(sheet(page, 'New expense')).toHaveCount(0);
-  await expect(groupName(page)).toHaveText('Friday dinners');
-  await expect(listRow(page, 'Thai place')).toBeVisible();
+  await expect(groupName(page)).toHaveText('Friday dinner');
+  await expect(phoneScreen(page).locator('.phone-list [data-demo^="expense-card-"]')).toHaveCount(0);
 });
 
 test('tapping the phone while it plays hands it over where it was', async ({ page }) => {
   await page.goto('/');
   await phoneScreen(page).scrollIntoViewIfNeeded();
+  await pickScenario(page, 'Night out', 'Night Out');
   const composer = sheet(page, 'New expense');
   const title = composer.locator('[data-demo="qa-title"]');
-  await expect(title).toHaveValue(/T/, { timeout: 20_000 });
+  await expect(title).toHaveValue(/N/, { timeout: 20_000 });
   await title.click();
   await expect(playing(page)).toHaveCount(0);
   await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
@@ -173,12 +235,13 @@ test('after taking over, Settle records a payment inside the phone, without call
   await expect(playing(page)).toHaveCount(1);
   const before = await page.evaluate(() => history.length);
 
-  // The script waits a moment before its first tap, so this lands first
+  // On Tokyo, where you owe Jacq. The script waits a moment before its first tap, so this lands first.
+  await pickScenario(page, 'Tokyo', 'Tokyo Trip');
   await phone.locator('[data-demo="bar-balances"]').click();
   await expect(playing(page)).toHaveCount(0);
   const balances = phone.getByRole('dialog', { name: 'Group balances' });
   await balances.locator('[data-demo="bp-member-m-you"]').click();
-  await balances.locator('[data-demo="bp-settle-m-maya"]').click();
+  await balances.locator('[data-demo="bp-settle-m-jacq"]').click();
 
   const settle = phone.getByRole('dialog', { name: 'Record settlement' });
   await expect(settle).toBeVisible();
@@ -194,7 +257,7 @@ test('after taking over, Settle records a payment inside the phone, without call
 
   await settle.locator('[data-demo="settle-submit"]').click();
   await expect(settle).toBeHidden();
-  await expect(phone.locator('.phone-toast')).toContainText('You paid Maya $15.00');
+  await expect(phone.locator('.phone-toast')).toContainText('You paid Jacq $470.00');
   expect(await page.evaluate(() => history.length)).toBe(before);
   expect(calls).toEqual([]);
 });
@@ -204,6 +267,7 @@ test("the demo's expense form opens, cancels and closes inside its phone", async
   await page.goto('/');
   const phone = phoneScreen(page);
   await phone.scrollIntoViewIfNeeded();
+  await pickScenario(page, 'Night out', 'Night Out');
   await phone.locator('.phone-list .et-mobile [role="button"], .phone-list .et-m-row').first().click();
   const detail = phone.getByRole('dialog', { name: 'Expense details' });
   await detail.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -222,6 +286,7 @@ test("a finger on the composer's top stops the demo; one on the list doesn't", a
   await page.goto('/');
   const phone = phoneScreen(page);
   await phone.scrollIntoViewIfNeeded();
+  await pickScenario(page, 'Night out', 'Night Out');
   await expect(sheet(page, 'New expense')).toBeVisible({ timeout: 20_000 });
   // Playwright's WebKit can't drag with touch. A drag is a touch that never becomes a click, so drop the click.
   await page.evaluate(() => window.addEventListener('click', (e) => e.stopImmediatePropagation(), true));

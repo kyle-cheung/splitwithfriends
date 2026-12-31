@@ -4,11 +4,11 @@
  * Faithfully reproduces the Opus 5.6 cartography:
  * - Tokyo Yamanote map: real station coordinates gently projected so the
  *   Yamanote loop rings the right-side phone, with radiating rail lines,
- *   Imperial Palace radial parcels, parks, Sumida River, Tokyo Bay, and a
- *   looping subtle route pulse.
+ *   Imperial Palace radial parcels, parks, Sumida River, Tokyo Bay, and the
+ *   loop the hero's route pulse follows.
  * - Downtown night-out map: two rotated street grids meeting along a diagonal
  *   avenue, waterfront river + piers, squares, and a dotted evening route
- *   connecting Cocktails → Jazz → Ramen → Home.
+ *   following the Night out storyboard: Oysters → Cocktails → Jazz → Nightcap.
  */
 
 export const MAP_VIEWBOX = '-700 -550 1400 1100';
@@ -38,18 +38,11 @@ export interface MapParkRect {
   strokeOpacity: number;
 }
 
-export interface MapPulseTail {
-  length: number;
-  gap: number;
-  opacity: number;
-}
-
+/** A dot that travels a route: round and round for a loop, once then a rest for an open route. */
 export interface MapRoutePulse {
-  id: string;
   d: string;
   loop: boolean;
   durationSec: number;
-  tails: readonly MapPulseTail[];
 }
 
 export interface TokyoStationDot {
@@ -116,12 +109,6 @@ export interface DowntownMapData {
   /** Friday dinner's one pin, on the same streets as the night route. */
   dinnerStop: DowntownStop;
   pulse: MapRoutePulse;
-}
-
-export interface RenderedMapSvg {
-  viewBox: string;
-  baseMarkup: string;
-  pulseMarkup: string;
 }
 
 /* ── Geometry & deterministic PRNG primitives ─────────────────────────── */
@@ -278,25 +265,6 @@ function buildFabric(cells: readonly Point[][], rnd: () => number, gap: number):
     }
   }
   return { baseD, solidD };
-}
-
-function buildPulseSpec(id: string, d: string, loop: boolean, durationSec: number): MapRoutePulse {
-  const rawTails: readonly [number, number][] = [
-    [70, 0.16],
-    [36, 0.26],
-    [13, 0.5],
-  ];
-  return {
-    id,
-    d,
-    loop,
-    durationSec,
-    tails: rawTails.map(([length, opacity]) => ({
-      length,
-      gap: loop ? 1000 - length : 3000,
-      opacity,
-    })),
-  };
 }
 
 /* ── Tokyo Yamanote map ───────────────────────────────────────────────── */
@@ -598,7 +566,7 @@ export function getTokyoMapData(): TokyoMapData {
     loopD,
     stations,
     labels,
-    pulse: buildPulseSpec('landing-pulse-tokyo', loopD, true, 40),
+    pulse: { d: loopD, loop: true, durationSec: 40 },
   };
   return cachedTokyo;
 }
@@ -715,10 +683,10 @@ export function getDowntownMapData(): DowntownMapData {
   });
 
   const stops: DowntownStop[] = [
-    makeStop(routePts[0], 'Cocktails', '8:40', -10, 0, 'end'),
-    makeStop(gridPt(-3, -4), 'Jazz', '10:15', 10, 0, 'start'),
-    makeStop(gridPt(3, -2), 'Ramen', '12:05', 10, 0, 'start'),
-    makeStop(routePts[routePts.length - 1], 'Home', '1:20', -10, 0, 'end'),
+    makeStop(routePts[0], 'Oysters', '8:40', -10, 0, 'end'),
+    makeStop(gridPt(-3, -4), 'Cocktails', '9:30', 10, 0, 'start'),
+    makeStop(gridPt(3, -2), 'Jazz', '10:15', 10, 0, 'start'),
+    makeStop(routePts[routePts.length - 1], 'Nightcap', '1:20', -10, 0, 'end'),
   ];
 
   const makeSquare = (p: Point, width: number, height: number): MapParkRect => ({
@@ -755,73 +723,9 @@ export function getDowntownMapData(): DowntownMapData {
     routeD,
     stops,
     dinnerStop: makeStop(gridPt(-3, -4), 'Trattoria Rosa', 'Fri 7:30', 10, 0, 'start'),
-    pulse: buildPulseSpec('landing-pulse-night', routeD, false, 22),
+    pulse: { d: routeD, loop: false, durationSec: 22 },
   };
   return cachedDowntown;
-}
-
-/* ── Optional SVG markup helpers (same structured data, zero duplication) ─ */
-
-const INK_ATTRS = 'stroke="#111827" fill="none" stroke-linecap="round" stroke-linejoin="round"';
-
-function renderPulseMarkup(pulse: MapRoutePulse): string {
-  const timing = `dur="${pulse.durationSec}s" repeatCount="indefinite"`;
-  const tails = pulse.tails
-    .map(
-      (tail) =>
-        `<path d="${pulse.d}" ${INK_ATTRS} pathLength="1000" stroke-width="2" stroke-opacity="${tail.opacity}" stroke-dasharray="${tail.length} ${tail.gap}"><animate attributeName="stroke-dashoffset" from="${tail.length}" to="${tail.length - 1000}" ${timing}/></path>`,
-    )
-    .join('');
-
-  return `<path id="${pulse.id}" d="${pulse.d}" fill="none"/>${tails}<g><circle r="9" fill="#111827" fill-opacity=".07"><animate attributeName="r" values="6;12;6" dur="3s" repeatCount="indefinite"/></circle><circle r="3.6" fill="#fff" stroke="#111827" stroke-opacity=".7" stroke-width="1.5"/><animateMotion ${timing}><mpath href="#${pulse.id}"/></animateMotion></g>`;
-}
-
-function renderFabricMarkup(layer: MapFabricLayer): string {
-  return `<path d="${layer.baseD}" fill="#fff" fill-opacity=".42" stroke="#111827" stroke-opacity=".085" stroke-width=".6"/><path d="${layer.solidD}" fill="#111827" fill-opacity=".03"/>`;
-}
-
-function renderParkMarkup(park: MapParkRect): string {
-  return `<rect x="${f1(park.x)}" y="${f1(park.y)}" width="${park.width}" height="${park.height}" rx="${park.rx}" transform="rotate(${f1(park.rotateDeg)} ${f1(park.cx)} ${f1(park.cy)})" fill="${park.fill}" stroke="#111827" stroke-opacity="${park.strokeOpacity}" stroke-width=".6"/>`;
-}
-
-export function renderTokyoMapSvg(): RenderedMapSvg {
-  const m = getTokyoMapData();
-  const parksMarkup = m.parks.map(renderParkMarkup).join('');
-  const dotsMarkup = m.stations
-    .map(
-      (s) =>
-        `<circle cx="${f1(s.x)}" cy="${f1(s.y)}" r="${s.r}" fill="#f6f7f9" stroke="#111827" stroke-opacity="${s.major ? 0.55 : 0.36}" stroke-width="${s.major ? 1.4 : 1}"/>`,
-    )
-    .join('');
-  const labelsMarkup = m.labels
-    .map(
-      (l) =>
-        `<text x="${f1(l.x)}" y="${f1(l.y)}" text-anchor="${l.textAnchor}">${l.name}</text><text class="jp" x="${f1(l.x)}" y="${f1(l.jpY)}" text-anchor="${l.textAnchor}">${l.jp}</text>`,
-    )
-    .join('');
-
-  return {
-    viewBox: m.viewBox,
-    baseMarkup: `${renderFabricMarkup(m.fabric)}<path d="${m.roadsD}" ${INK_ATTRS} style="stroke:#eef0f3" stroke-width="4"/><path d="${m.roadsD}" ${INK_ATTRS} stroke-opacity=".07" stroke-width=".7"/>${parksMarkup}<path d="${m.riverD}" ${INK_ATTRS} style="stroke:#dfe4ea" stroke-width="17"/><path d="${m.bayD}" fill="#e1e6eb"/><clipPath id="${m.bayClipId}"><path d="${m.bayD}"/></clipPath><path d="${m.swellD}" clip-path="url(#${m.bayClipId})" ${INK_ATTRS} stroke-opacity=".07" stroke-width=".7"/><path d="${m.coastD}" ${INK_ATTRS} stroke-opacity=".2" stroke-width=".8"/><path d="${m.railLinesD}" ${INK_ATTRS} style="stroke:#eef0f3" stroke-width="3.4"/><path d="${m.railLinesD}" ${INK_ATTRS} stroke-opacity=".2" stroke-width="1"/><path d="${m.loopD}" ${INK_ATTRS} style="stroke:#f6f7f9" stroke-width="7"/><path d="${m.loopD}" ${INK_ATTRS} stroke-opacity=".34" stroke-width="3.4"/><path d="${m.loopD}" ${INK_ATTRS} style="stroke:#f6f7f9" stroke-width="1.5"/>${dotsMarkup}${labelsMarkup}`,
-    pulseMarkup: renderPulseMarkup(m.pulse),
-  };
-}
-
-export function renderDowntownMapSvg(): RenderedMapSvg {
-  const m = getDowntownMapData();
-  const squaresMarkup = m.squares.map(renderParkMarkup).join('');
-  const stopsMarkup = m.stops
-    .map(
-      (s) =>
-        `<circle cx="${f1(s.cx)}" cy="${f1(s.cy)}" r="4.2" fill="#f8f7f6" stroke="#111827" stroke-opacity=".6" stroke-width="1.4"/><text x="${f1(s.labelX)}" y="${f1(s.labelY)}" text-anchor="${s.textAnchor}">${s.name}</text><text x="${f1(s.labelX)}" y="${f1(s.timeY)}" text-anchor="${s.textAnchor}" style="fill-opacity:.4">${s.time}</text>`,
-    )
-    .join('');
-
-  return {
-    viewBox: m.viewBox,
-    baseMarkup: `<clipPath id="${m.upperClipId}"><path d="${m.upperClipD}"/></clipPath><clipPath id="${m.lowerClipId}"><path d="${m.lowerClipD}"/></clipPath><g clip-path="url(#${m.upperClipId})">${renderFabricMarkup(m.upperFabric)}</g><g clip-path="url(#${m.lowerClipId})">${renderFabricMarkup(m.lowerFabric)}</g><path d="${m.avenueD}" ${INK_ATTRS} style="stroke:#f1f0f0" stroke-width="9"/><path d="${m.avenueD}" ${INK_ATTRS} stroke-opacity=".1" stroke-width=".8"/>${squaresMarkup}<path d="${m.waterFillD}" fill="#e4e7ee"/><path d="${m.piersD}" fill="#f1f1f2" stroke="#111827" stroke-opacity=".16" stroke-width=".6"/><path d="${m.riverD}" ${INK_ATTRS} stroke-opacity=".2" stroke-width=".9"/><path d="${m.routeD}" ${INK_ATTRS} style="stroke:#f8f7f6" stroke-width="7"/><path d="${m.routeD}" ${INK_ATTRS} stroke-opacity=".36" stroke-width="1.5" stroke-dasharray="1 5"/>${stopsMarkup}`,
-    pulseMarkup: renderPulseMarkup(m.pulse),
-  };
 }
 
 export function prefersReducedMotion(): boolean {

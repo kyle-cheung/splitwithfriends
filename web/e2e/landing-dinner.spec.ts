@@ -1,5 +1,5 @@
 /**
- * The Friday dinner demo (kata p3j3): scan the sample receipt, tap who had what, rest on People.
+ * The Friday dinner demo (kata p3j3, aqfk): scan the sample receipt, tap who had what, Add expense, then Balances.
  * The demo's camera is a bundled sample. It must never reach the API, the visitor's camera or their files.
  */
 import type { Locator, Page } from '@playwright/test';
@@ -13,6 +13,10 @@ const share = (page: Page, name: string) =>
   receipt(page).locator('.ei-person').filter({ hasText: name }).locator('.ei-amt');
 const claim = (page: Page, item: string, who: string) =>
   receipt(page).locator('[data-demo^="ei-item-"]').filter({ hasText: item }).locator(`[data-demo="ei-claim-${who}"]`);
+const finalize = (page: Page) => receipt(page).locator('[data-demo="ei-finalize"]');
+const rows = (page: Page) => phoneScreen(page).locator('.phone-list [data-demo^="expense-card-"]');
+const balances = (page: Page) => phoneScreen(page).getByRole('dialog', { name: 'Group balances' });
+const member = (page: Page, id: string) => phoneScreen(page).locator(`[data-demo="bp-member-${id}"]`);
 
 interface Leaks {
   api: string[];
@@ -85,30 +89,60 @@ for (const { name, use } of VIEWPORTS) {
   test.describe(`at ${name}`, () => {
     test.use(use);
 
-    test('plays: scan the sample receipt, tap who had what, rest on People', async ({ page }) => {
+    test('plays: scan the receipt, tap who had what, Add expense, then Balances', async ({ page }) => {
       test.setTimeout(60_000);
       const leaks = await openLanding(page);
       const historyBefore = await page.evaluate(() => history.length);
 
+      // A clean group: the receipt is the whole story
+      await expect(phoneScreen(page).locator('.phone-gh-name')).toHaveText('Friday dinner');
+      await expect(phoneScreen(page).locator('.phone-gh')).toContainText('You, Carol, Bajha, Kat');
+      await expect(rows(page)).toHaveCount(0);
+
       await expect(camera(page)).toBeVisible({ timeout: 20_000 });
       await expect(camera(page).getByText('Sample receipt', { exact: true })).toBeVisible();
+      await expect(camera(page)).toContainText('Kölsch pitcher');
+      await expect(camera(page)).toContainText(/Total\s*130\.00/);
       await expectInsidePhone(page, camera(page));
 
       await expect(receipt(page)).toBeVisible({ timeout: 10_000 });
       await expect(camera(page)).toBeHidden();
-      await expect(share(page, 'You')).toHaveText('$104.00');
-      // Totals follow each tap, from the real split math
-      await expect(share(page, 'Maya')).toHaveText('$23.40', { timeout: 10_000 });
-      await expect(share(page, 'You')).toHaveText('$39.00', { timeout: 10_000 });
-      await expect(share(page, 'Maya')).toHaveText('$33.80');
-      await expect(share(page, 'Theo')).toHaveText('$31.20');
+      await expect(share(page, 'You')).toHaveText('$130.00');
+      // Still a draft: nothing in the list until Add expense
+      await expect(rows(page)).toHaveCount(0);
+      // Totals follow each tap, from the real split math. Kat skipped the pitcher.
+      await expect(share(page, 'Kat')).toHaveText('$26.00', { timeout: 10_000 });
+      await expect(share(page, 'You')).toHaveText('$37.70', { timeout: 10_000 });
+      await expect(share(page, 'Carol')).toHaveText('$35.10');
+      await expect(share(page, 'Bajha')).toHaveText('$31.20');
+      await expect(share(page, 'Kat')).toHaveText('$26.00');
+      await expectInsidePhone(page, finalize(page));
 
-      // The script ends on People, scrolled into view inside the sheet
-      const people = receipt(page).locator('[data-demo="ei-people"]');
-      await expect(people).toBeInViewport({ timeout: 5_000 });
-      await expectInsidePhone(page, receipt(page).locator('.ei-person').last());
+      // Add expense closes the items onto the list, with the receipt as its only row
+      await expect(receipt(page)).toBeHidden({ timeout: 10_000 });
+      await expect(rows(page)).toHaveCount(1);
+      await expect(rows(page).first()).toContainText('Trattoria Rosa');
+      await expect(rows(page).first()).toContainText('$130.00');
+      await expect(rows(page).first()).toContainText('You lent');
+      await expect(rows(page).first()).toContainText('$92.30');
+
+      // Then Balances: who owes you what. No settle step.
+      await expect(balances(page)).toBeVisible({ timeout: 10_000 });
+      await expect(member(page, 'm-you')).toContainText('+$92.30');
+      await expect(member(page, 'm-carol')).toContainText('-$35.10');
+      await expect(member(page, 'm-bajha')).toContainText('-$31.20');
+      await expect(member(page, 'm-kat')).toContainText('-$26.00');
+      await expect(member(page, 'm-you')).toHaveAttribute('aria-expanded', 'true', { timeout: 5_000 });
+      const breakdown = phoneScreen(page).getByRole('region', { name: 'You balance breakdown' });
+      for (const owed of ['$35.10', '$31.20', '$26.00']) await expect(breakdown).toContainText(owed);
       await page.waitForTimeout(500);
       await page.screenshot({ path: test.info().outputPath('dinner-rest.png') });
+      await expect(phoneScreen(page).getByRole('dialog', { name: 'Record settlement' })).toHaveCount(0);
+
+      // Then on to the next demo
+      await expect(
+        page.getByRole('radiogroup', { name: 'Live phone demo scenario' }).getByRole('radio', { name: /^Tokyo/ }),
+      ).toHaveAttribute('aria-checked', 'true', { timeout: 15_000 });
 
       expect(await page.evaluate(() => history.length)).toBe(historyBefore);
       await expectNoLeaks(page, leaks);
@@ -116,7 +150,7 @@ for (const { name, use } of VIEWPORTS) {
   });
 }
 
-test('after taking over, assigning and unassigning items changes the totals', async ({ page }) => {
+test('after taking over, assigning items changes the totals and Add expense puts the receipt in the list', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' }); // Nothing autoplays
   const leaks = await openLanding(page);
   const historyBefore = await page.evaluate(() => history.length);
@@ -125,30 +159,50 @@ test('after taking over, assigning and unassigning items changes the totals', as
   await expect(camera(page).getByText('Sample receipt', { exact: true })).toBeVisible();
   await camera(page).getByRole('button', { name: 'Take photo' }).click();
   await expect(receipt(page)).toBeVisible();
-  await expect(share(page, 'You')).toHaveText('$104.00');
+  await expect(share(page, 'You')).toHaveText('$130.00');
 
-  await claim(page, 'Margherita', 'm-maya').click();
-  await expect(share(page, 'Maya')).toHaveText('$23.40');
-  await expect(share(page, 'You')).toHaveText('$80.60');
-  await claim(page, 'Margherita', 'm-maya').click();
-  await expect(share(page, 'You')).toHaveText('$104.00');
-  await expect(share(page, 'Maya')).not.toHaveText('$23.40');
+  await claim(page, 'Margherita pizza', 'm-carol').click();
+  await expect(share(page, 'Carol')).toHaveText('$24.70');
+  await expect(share(page, 'You')).toHaveText('$105.30');
+  await claim(page, 'Margherita pizza', 'm-carol').click();
+  await expect(share(page, 'You')).toHaveText('$130.00');
+  await expect(share(page, 'Carol')).not.toHaveText('$24.70');
+
+  await finalize(page).click();
+  await expect(receipt(page)).toBeHidden();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).first()).toContainText('Trattoria Rosa');
 
   // Reopening the receipt from the list shows its items again, not the plain expense view that would fetch them
-  await receipt(page).getByRole('button', { name: 'Close' }).click();
-  await expect(receipt(page)).toBeHidden();
-  await phoneScreen(page).locator('.phone-list').getByText('Trattoria Rosa').filter({ visible: true }).first().click();
+  await rows(page).first().click();
   await expect(receipt(page)).toBeVisible();
+  await expect(finalize(page)).toHaveCount(0);
   await expect(phoneScreen(page).getByRole('dialog', { name: 'Expense details' })).toHaveCount(0);
-  await receipt(page).locator('[data-demo^="ei-item-"]').filter({ hasText: 'Calamari' }).locator('[data-demo="ei-claim-all"]').click();
-  await expect(share(page, 'Maya')).toHaveText('$10.40');
+  await receipt(page).locator('[data-demo^="ei-item-"]').filter({ hasText: 'Kölsch pitcher' }).locator('[data-demo="ei-claim-all"]').click();
+  await expect(share(page, 'Carol')).toHaveText('$7.80');
 
-  // Escape closes the items, as it does the phone's other sheets
-  await receipt(page).getByRole('button', { name: 'Close' }).focus();
+  // Escape closes the items, as it does the phone's other sheets, wherever focus is
+  await page.locator('.landing-wordmark').click();
   await page.keyboard.press('Escape');
   await expect(receipt(page)).toBeHidden();
+  await expect(rows(page)).toHaveCount(1);
 
   expect(await page.evaluate(() => history.length)).toBe(historyBefore);
+  await expectNoLeaks(page, leaks);
+});
+
+test('closing a scan without Add expense leaves the list as it was', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const leaks = await openLanding(page);
+  await phoneScreen(page).locator('[data-demo="bar-scan"]').click();
+  await camera(page).getByRole('button', { name: 'Take photo' }).click();
+  await expect(receipt(page)).toBeVisible();
+  await claim(page, 'Rigatoni', 'm-kat').click();
+  await expect(share(page, 'Kat')).toHaveText('$27.30');
+
+  await receipt(page).getByRole('button', { name: 'Close' }).first().click();
+  await expect(receipt(page)).toBeHidden();
+  await expect(rows(page)).toHaveCount(0);
   await expectNoLeaks(page, leaks);
 });
 
@@ -166,7 +220,7 @@ test('the camera opens the same sample receipt in every scenario', async ({ page
   await phoneScreen(page).locator('[data-demo="bar-scan"]').click();
   await camera(page).getByRole('button', { name: 'Take photo' }).click();
   await expect(receipt(page)).toBeVisible();
-  await expect(share(page, 'You')).toHaveText('$104.00');
+  await expect(share(page, 'You')).toHaveText('$130.00');
   await expectNoLeaks(page, leaks);
 });
 
@@ -176,13 +230,14 @@ test('a tap on the items while the demo plays hands them over', async ({ page })
   await expect(receipt(page)).toBeVisible({ timeout: 20_000 });
 
   // The script pauses to let the items be read before its first tap, so this lands first
-  await claim(page, 'Rigatoni', 'm-theo').click();
+  await claim(page, 'Rigatoni', 'm-kat').click();
   await expect(playing(page)).toHaveCount(0);
   await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
-  await expect(share(page, 'Theo')).toHaveText('$28.60');
+  await expect(share(page, 'Kat')).toHaveText('$27.30');
   await page.waitForTimeout(2_500);
-  // The script stopped: nothing else got assigned
-  await expect(share(page, 'Theo')).toHaveText('$28.60');
-  await expect(share(page, 'You')).toHaveText('$75.40');
+  // The script stopped: nothing else got assigned, and the receipt is still a draft
+  await expect(share(page, 'Kat')).toHaveText('$27.30');
+  await expect(share(page, 'You')).toHaveText('$102.70');
+  await expect(finalize(page)).toBeVisible();
   await expectNoLeaks(page, leaks);
 });

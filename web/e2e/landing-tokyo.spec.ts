@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, settled, sheet, test } from './fixtures';
 
-// Tokyo trip (kata v01j): pay in yen, convert at the fixed demo rate, settle the whole trip in one dollar payment.
+// Tokyo trip (kata v01j, aqfk): pay in yen, convert at the fixed demo rate, settle your share in one dollar payment.
 // Every number here comes out of the demo store's ledger math, not the script.
 
 const phoneScreen = (page: Page) => page.locator('.phone-screen');
@@ -37,29 +37,34 @@ async function expectInside(inner: Locator, outer: Locator): Promise<void> {
   expect(a.y + a.height).toBeLessThanOrEqual(b.y + b.height + 1);
 }
 
+const OTHERS_AFTER_RAMEN = [
+  ['m-joe', '-$0.68'],
+  ['m-kat', '-$120.68'],
+  ['m-eric', '-$300.68'],
+  ['m-tye', '-$360.68'],
+] as const;
+
 async function expectBalancesBeforePayment(page: Page): Promise<void> {
-  await expect(member(page, 'm-maya')).toContainText('+$483.32');
-  await expect(member(page, 'm-kenji')).toContainText('+$43.32');
-  await expect(member(page, 'm-sora')).toContainText('-$212.68');
-  await expect(member(page, 'm-you')).toContainText('-$313.96');
+  await expect(member(page, 'm-jacq')).toContainText('+$1,199.32');
+  for (const [id, net] of OTHERS_AFTER_RAMEN) await expect(member(page, id)).toContainText(net);
+  await expect(member(page, 'm-you')).toContainText('-$416.60');
 }
 
-/** You owe Maya $313.96 and nobody else. */
-async function expectOneTransferToMaya(page: Page): Promise<void> {
+/** You owe Jacq $416.60 and nobody else: she is the only one the trip owes. */
+async function expectOneTransferToJacq(page: Page): Promise<void> {
   const breakdown = phoneScreen(page).getByRole('region', { name: 'You balance breakdown' });
-  await expect(breakdown).toContainText('Maya');
-  await expect(breakdown).toContainText('$313.96');
+  await expect(breakdown).toContainText('Jacq');
+  await expect(breakdown).toContainText('$416.60');
   await expect(breakdown.locator('[data-demo^="bp-settle-"]')).toHaveCount(1);
-  await expect(breakdown.locator('[data-demo="bp-settle-m-maya"]')).toBeVisible();
+  await expect(breakdown.locator('[data-demo="bp-settle-m-jacq"]')).toBeVisible();
 }
 
-/** Your balance is zero, so Balances drops your row; Maya keeps what Sora still owes her. */
+/** Your balance is zero, so Balances drops your row; Jacq keeps what everyone else still owes her. */
 async function expectSettledUp(page: Page): Promise<void> {
-  await expect(phoneScreen(page).locator('.phone-toast')).toContainText('You paid Maya $313.96');
+  await expect(phoneScreen(page).locator('.phone-toast')).toContainText('You paid Jacq $416.60');
   await expect(member(page, 'm-you')).toHaveCount(0);
-  await expect(member(page, 'm-maya')).toContainText('+$169.36');
-  await expect(member(page, 'm-kenji')).toContainText('+$43.32');
-  await expect(member(page, 'm-sora')).toContainText('-$212.68');
+  await expect(member(page, 'm-jacq')).toContainText('+$782.72');
+  for (const [id, net] of OTHERS_AFTER_RAMEN) await expect(member(page, id)).toContainText(net);
 }
 
 for (const viewport of [
@@ -76,18 +81,20 @@ for (const viewport of [
       const phone = phoneScreen(page);
       const before = await page.evaluate(() => history.length);
 
-      // ¥6,400 at the fixed 0.006675 rate
-      await expect(phone.locator('[data-demo="qa-fx"]')).toContainText('$42.72', { timeout: 15_000 });
-      await expect(phone.getByRole('textbox', { name: 'Settled amount in USD' })).toHaveValue('42.72');
+      await expect(phone.locator('.phone-gh')).toContainText('You, Jacq, Joe, Kat, Eric, Tye');
+      // ¥9,600 at the fixed 0.006675 rate
+      await expect(phone.locator('[data-demo="qa-fx"]')).toContainText('$64.08', { timeout: 15_000 });
+      await expect(phone.getByRole('textbox', { name: 'Settled amount in USD' })).toHaveValue('64.08');
 
+      // $10.68 each, six ways
       const ramen = expenseRow(page, 'Ramen in Ebisu');
-      await expect(ramen).toContainText('$42.72', { timeout: 10_000 });
+      await expect(ramen).toContainText('$64.08', { timeout: 10_000 });
       await expect(ramen).toContainText('You lent');
-      await expect(ramen).toContainText('$32.04');
+      await expect(ramen).toContainText('$53.40');
 
       await expect(phone.getByRole('dialog', { name: 'Group balances' })).toBeVisible({ timeout: 10_000 });
       await expectBalancesBeforePayment(page);
-      await expectOneTransferToMaya(page);
+      await expectOneTransferToJacq(page);
       // Nothing was converted: every balance is already in dollars
       await expect(phone.getByText('Converted to USD')).toHaveCount(0);
 
@@ -122,13 +129,13 @@ for (const viewport of [
       if ((await member(page, 'm-you').getAttribute('aria-expanded')) !== 'true') {
         await member(page, 'm-you').click();
       }
-      await expectOneTransferToMaya(page);
-      await phone.locator('[data-demo="bp-settle-m-maya"]').click();
+      await expectOneTransferToJacq(page);
+      await phone.locator('[data-demo="bp-settle-m-jacq"]').click();
 
       const dialog = settleDialog(page);
       await expect(dialog).toBeVisible();
       await expectInside(dialog, phone);
-      await expect(dialog.getByRole('textbox', { name: /amount/i }).first()).toHaveValue('313.96');
+      await expect(dialog.getByRole('textbox', { name: /amount/i }).first()).toHaveValue('416.60');
       // Payment apps never leave the page
       await expect(dialog.locator('a[href]')).toHaveCount(0);
       await dialog.getByRole('button', { name: 'Open Venmo' }).click();
@@ -143,26 +150,27 @@ for (const viewport of [
   });
 }
 
-test('Settle works by hand in every demo', async ({ page }) => {
+// Friday dinner starts with no expenses, so there is nothing to settle until its receipt is added
+test('Settle works by hand in every demo that starts with a balance', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' }); // Nothing autoplays, so the visitor has the phone
   await page.goto('/');
   const calls = await recordApiCalls(page);
   const phone = phoneScreen(page);
   await phone.scrollIntoViewIfNeeded();
-  const radios = page.getByRole('radiogroup', { name: 'Live phone demo scenario' }).getByRole('radio');
+  const switcher = page.getByRole('radiogroup', { name: 'Live phone demo scenario' });
 
-  for (let i = 0; i < (await radios.count()); i++) {
-    const radio = radios.nth(i);
+  for (const [name, viewerId] of [['Tokyo', 'm-you'], ['Night out', 'm-julian']] as const) {
+    const radio = switcher.getByRole('radio', { name });
     await radio.click();
     await expect(radio).toHaveAttribute('aria-checked', 'true');
 
     await phone.locator('[data-demo="bar-balances"]').click();
     await expect(phone.getByRole('dialog', { name: 'Group balances' })).toBeVisible();
-    await member(page, 'm-you').click();
-    await phone.getByRole('region', { name: 'You balance breakdown' }).locator('[data-demo^="bp-settle-"]').first().click();
+    await member(page, viewerId).click();
+    await phone.getByRole('region', { name: /balance breakdown/ }).locator('[data-demo^="bp-settle-"]').first().click();
 
     const dialog = settleDialog(page);
-    await expect(dialog, await radio.innerText()).toBeVisible();
+    await expect(dialog, name).toBeVisible();
     await expect(dialog.locator('a[href]')).toHaveCount(0);
     await dialog.locator('[data-demo="settle-submit"]').click();
     await expect(dialog).toBeHidden();

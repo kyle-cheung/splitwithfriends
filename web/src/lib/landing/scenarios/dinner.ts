@@ -1,51 +1,36 @@
-/** Friday dinner: everyone pays for what they ate. Script and storyboard: kata `p3j3`. */
+/** Friday dinner: scan one receipt and everyone pays for what they ate. Script and storyboard: kata `p3j3`, `aqfk`. */
 import type { Group, GroupMember } from '../../types';
 import { STOP, type DemoRun } from '../choreo.svelte';
-import { buildSeedExpense, makeMember, type ScenarioState } from '../demoStore.svelte';
+import { makeMember, type ScenarioState } from '../demoStore.svelte';
 import type { DemoStage, ScenarioDef } from './index';
 
-/** Who had each line of `DINNER_RECEIPT`, in order. Calamari was shared. */
-const CLAIMS = ['m-you', 'm-maya', 'm-theo', 'all'] as const;
+/** Who had each dish on `DINNER_RECEIPT`, by its name on the receipt. */
+const DISHES: ReadonlyArray<[item: string, memberId: string]> = [
+  ['Rigatoni', 'm-you'],
+  ['Margherita pizza', 'm-carol'],
+  ['Caesar salad', 'm-bajha'],
+  ['Truffle gnocchi', 'm-kat'],
+];
+/** Kat skipped the beer, so three people share the pitcher at $8.00 each. */
+const PITCHER = 'Kölsch pitcher';
+const PITCHER_DRINKERS = ['m-you', 'm-carol', 'm-bajha'] as const;
 /** The camera's light sweep, plus the items sheet sliding up and a moment to read it. */
-const READ_RECEIPT_MS = 1800;
+const READ_RECEIPT_MS = 1500;
+const CLAIM_BEAT_MS = 260;
 
 function seed(): ScenarioState {
   const groupId = 'p3j3';
   const createdAt = '2026-05-15T18:00:00Z';
   const members: GroupMember[] = [
     makeMember('m-you', groupId, 'You', 'owner', 'venmo', '@you', createdAt),
-    makeMember('m-maya', groupId, 'Maya', 'member', 'venmo', '@maya-chen', createdAt),
-    makeMember('m-theo', groupId, 'Theo', 'member', 'cashapp', '$theo-r', createdAt),
+    makeMember('m-carol', groupId, 'Carol', 'member', 'venmo', '@carol-n', createdAt),
+    makeMember('m-bajha', groupId, 'Bajha', 'member', 'cashapp', '$bajha', createdAt),
+    makeMember('m-kat', groupId, 'Kat', 'member', 'zelle', 'kat@example.com', createdAt),
   ];
-  const memberMap = new Map(members.map((m) => [m.id, m]));
-  const allMemberIds = members.map((m) => m.id);
-
-  // Past Fridays, newest first. Every one is split equally between all three.
-  const past: Array<[id: string, title: string, date: string, payerId: string, amountMinor: number]> = [
-    ['exp-dinner-1', 'Thai place', '2026-06-05', 'm-maya', 7200],
-    ['exp-dinner-2', 'Ramen bar', '2026-05-29', 'm-you', 6300],
-    ['exp-dinner-3', 'Pizza night', '2026-05-22', 'm-theo', 4500],
-    ['exp-dinner-4', 'Dumplings', '2026-05-15', 'm-maya', 5400],
-  ];
-  const expenses = past.map(([id, title, date, payerId, amountMinor]) =>
-    buildSeedExpense({
-      id,
-      groupId,
-      title,
-      date,
-      createdAt: `${date}T21:30:00Z`,
-      payerId,
-      currency: 'USD',
-      amountMinor,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds,
-    }),
-  );
 
   const group: Group = {
     id: groupId,
-    name: 'Friday dinners',
+    name: 'Friday dinner',
     default_currency: 'USD',
     available_currencies: ['USD'],
     default_split_type: 'equal',
@@ -54,6 +39,7 @@ function seed(): ScenarioState {
     members,
   };
 
+  // No past dinners: the one receipt the script scans is the whole story
   return {
     scenarioId: 'dinner',
     emoji: '🍝',
@@ -64,33 +50,54 @@ function seed(): ScenarioState {
     quickAddInitialCurrency: 'USD',
     group,
     members,
-    expenses,
+    expenses: [],
     settlements: [],
   };
 }
 
+/** The items sheet's row for one dish. A missing one ends the run. */
+function itemRow(sheet: HTMLElement, name: string): HTMLElement {
+  const row = [...sheet.querySelectorAll<HTMLElement>('[data-demo^="ei-item-"]')].find((el) =>
+    el.textContent?.includes(name),
+  );
+  if (!row) throw STOP;
+  return row;
+}
+
+async function claim(run: DemoRun, row: HTMLElement, memberId: string, after: number): Promise<void> {
+  const button = row.querySelector<HTMLElement>(`[data-demo="ei-claim-${memberId}"]`);
+  if (!button) throw STOP;
+  await run.tap(button, { after });
+}
+
 /**
- * Scan the sample receipt, tap who had each item, then rest on People: You $39.00, Maya $33.80, Theo $31.20.
+ * Scan the sample receipt, tap who had each dish, share the pitcher between three, then Add expense:
+ * You $37.70, Carol $35.10, Bajha $31.20, Kat $26.00, and "You lent $92.30". Balances shows who owes you.
  * Every tap is a real click on the real `ExpenseItems`, so the totals update as they do in the app.
  */
 async function script(run: DemoRun, stage: DemoStage): Promise<void> {
-  await run.tap('bar-scan', { then: () => stage.openScan(), after: 500 });
+  await run.tap('bar-scan', { then: () => stage.openScan(), after: 360 });
   await run.tap('cam-shutter', { after: 0 });
   await run.wait(READ_RECEIPT_MS);
 
-  const receiptId = stage.store.lastAddedExpenseId;
-  const items = receiptId ? stage.store.itemizedDetail(receiptId)?.items : undefined;
-  if (!items) throw STOP;
-  for (const [i, who] of CLAIMS.entries()) {
-    const row = run.find(`ei-item-${items[i].id}`);
-    const button = row.querySelector<HTMLElement>(`[data-demo="ei-claim-${who}"]`);
-    if (!button) throw STOP;
-    await run.tap(button, { after: 250 });
+  const sheet = run.find('ei-finalize').closest<HTMLElement>('[role="dialog"]');
+  if (!sheet) throw STOP;
+  for (const [item, memberId] of DISHES) {
+    await claim(run, itemRow(sheet, item), memberId, CLAIM_BEAT_MS);
+  }
+  const pitcher = itemRow(sheet, PITCHER);
+  for (const memberId of PITCHER_DRINKERS) {
+    await claim(run, pitcher, memberId, 220);
   }
 
-  await run.wait(300);
+  // A beat on everyone's live total, then commit the receipt to the list
   await run.scrollTo(run.find('ei-people'));
-  await run.wait(1400);
+  await run.wait(900);
+  await run.tap('ei-finalize', { after: 1600 });
+  stage.scrollListTop();
+
+  await run.tap('bar-balances', { then: () => stage.openBalances(), after: 600 });
+  await run.tap(`bp-member-${stage.store.currentMemberId}`, { after: 2200 });
 }
 
 export const dinner = {
