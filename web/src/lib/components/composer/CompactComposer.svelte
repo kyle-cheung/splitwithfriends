@@ -117,6 +117,11 @@
     }
   }
 
+  /** Show the equal-split choices under the form, as when coming back from Items. */
+  export function showSplitChoices(): void {
+    choices = 'split';
+  }
+
   /** Leave the Exact / % view, keeping its values. */
   export async function returnToForm(): Promise<void> {
     if (view === 'form') return;

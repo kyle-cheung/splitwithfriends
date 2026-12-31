@@ -1,5 +1,15 @@
 import type { Page, Request } from '@playwright/test';
-import { type Api, composer, expect, expectBackLeaves, fakeViewport, openApp, openComposer, test } from './fixtures';
+import {
+  type Api,
+  composer,
+  expect,
+  expectBackLeaves,
+  fakeViewport,
+  historyDepth,
+  openApp,
+  openComposer,
+  test,
+} from './fixtures';
 
 /** The phone composer: what fits, what it remembers, and what it sends. */
 
@@ -304,6 +314,97 @@ test('Back leaves the Exact view, then the sheet, then the app', async ({ page, 
   await expect(composer(page)).toBeHidden();
   await page.waitForTimeout(200);
   await expectBackLeaves(page, '/privacy');
+});
+
+test.describe('Items', () => {
+  const items = (page: Page) => page.getByRole('dialog', { name: 'Add items' });
+  const backToSplit = (page: Page) => items(page).getByRole('button', { name: 'Back to split' });
+  // In Exact the sheet is named after the split, so find Items in whichever sheet is up
+  const itemsTab = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Items', exact: true });
+
+  async function openItems(page: Page, mode: 'Equal' | 'Exact'): Promise<void> {
+    await title(page).fill('Dinner');
+    await amount(page).fill('50');
+    await split(page).click();
+    if (mode === 'Exact') await page.getByRole('button', { name: 'Exact', exact: true }).click();
+    await itemsTab(page).click();
+    await expect(items(page)).toBeVisible();
+    await expect(composer(page)).toBeHidden();
+  }
+
+  test('asks only for what the expense still needs', async ({ page, api }) => {
+    await start(page, api);
+    await openItems(page, 'Equal');
+    await items(page).getByRole('tab', { name: 'Enter manually' }).click();
+    // The group is the one the expense was started in
+    await expect(items(page).getByLabel('Destination group')).toHaveCount(0);
+    // The code alone, not the code and the symbol
+    await expect(items(page).getByLabel('Receipt currency')).toHaveText('CAD', { useInnerText: true });
+  });
+
+  test('Back returns to the split it was opened from, draft intact', async ({ page, api }) => {
+    await start(page, api);
+    await openItems(page, 'Exact');
+    await backToSplit(page).click();
+    await expect(items(page)).toBeHidden();
+    await expect(shares(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Back to expense' }).click();
+    await expect(title(page)).toHaveValue('Dinner');
+    await expect(amount(page)).toHaveValue('50');
+
+    await split(page).click();
+    await itemsTab(page).click();
+    await expect(items(page)).toBeVisible();
+    // The sheet and its Split view gave up their two entries; Items keeps one
+    await historyDepth(page, 1);
+    await page.goBack();
+    await expect(items(page)).toBeHidden();
+    await expect(shares(page)).toBeVisible();
+    await page.goBack();
+    await expect(composer(page)).toBeVisible();
+    await page.goBack();
+    await expect(composer(page)).toBeHidden();
+    await page.waitForTimeout(200);
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('Back from an equal split reopens its choices', async ({ page, api }) => {
+    await start(page, api);
+    await openItems(page, 'Equal');
+    await backToSplit(page).click();
+    await expect(composer(page)).toBeVisible();
+    await expect(itemsTab(page)).toBeVisible();
+  });
+
+  test('Back asks before dropping typed items; X closes everything', async ({ page, api }) => {
+    await start(page, api);
+    await openItems(page, 'Equal');
+    await items(page).getByRole('tab', { name: 'Enter manually' }).click();
+    await items(page).getByLabel('Item 1 description').fill('Ramen');
+    await backToSplit(page).click();
+    const prompt = page.getByRole('alertdialog');
+    await expect(prompt).toBeVisible();
+    await prompt.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(items(page).getByLabel('Item 1 description')).toHaveValue('Ramen');
+    await backToSplit(page).click();
+    await prompt.getByRole('button', { name: /discard/i }).click();
+    await expect(items(page)).toBeHidden();
+    await expect(composer(page)).toBeVisible();
+
+    await itemsTab(page).click();
+    await items(page).getByRole('button', { name: 'Close' }).click();
+    await expect(items(page)).toBeHidden();
+    await page.waitForTimeout(300);
+    await expect(composer(page)).toBeHidden();
+  });
+
+  test('the Scan button has no Back: nothing was open before it', async ({ page, group }) => {
+    expect(group.id).toBeTruthy();
+    await openApp(page);
+    await page.getByRole('group', { name: 'Group actions' }).getByRole('button', { name: 'Scan receipt' }).click();
+    await expect(items(page)).toBeVisible();
+    await expect(backToSplit(page)).toHaveCount(0);
+  });
 });
 
 test('X in the Exact view closes the sheet and leaves no history behind', async ({ page, api }) => {

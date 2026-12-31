@@ -22,6 +22,10 @@
     open: boolean;
     /** Must set `open` to false. Called only once closing has been allowed. */
     onClose: () => void;
+    /** Returns to where this was opened from: a ‹ before the title, and browser Back, call this instead of `onClose`. */
+    onBack?: () => void;
+    /** Accessible name for the ‹ button. */
+    backLabel?: string;
     title?: string;
     subtitle?: string;
     /** Accessible name when there's no `title`. */
@@ -61,6 +65,8 @@
   let {
     open,
     onClose,
+    onBack,
+    backLabel = 'Back',
     title,
     subtitle,
     label,
@@ -96,6 +102,7 @@
   const overlay = useOverlay(() => ({
     open: open && !contained,
     onClose,
+    onBack,
     dirty,
     busy,
     back: closeOnBack,
@@ -105,6 +112,11 @@
   export function requestClose(): void {
     if (!contained) overlay.requestClose();
     else if (!busy) onClose();
+  }
+
+  function requestBack(): void {
+    if (!contained) overlay.requestBack();
+    else if (!busy) (onBack ?? onClose)();
   }
 
   const controls: SheetControls = { close: requestClose };
@@ -217,7 +229,18 @@
           {#if header}
             {@render header(controls)}
           {:else if title || headerExtra || !hideCloseButton}
-            <div class={asDialog ? 'modal-header' : 'sheet-header'}>
+            <div class={[asDialog ? 'modal-header' : 'sheet-header', { 'has-back': onBack }]}>
+              {#if onBack}
+                <button
+                  type="button"
+                  class={['btn-icon', { 'sheet-back': !asDialog }]}
+                  aria-label={backLabel}
+                  disabled={busy}
+                  onclick={requestBack}
+                >
+                  <Icon name="chevron-left" size={asDialog ? 15 : 18} />
+                </button>
+              {/if}
               <div class="modal-heading">
                 {#if title}
                   <h2 id={titleId} class={asDialog ? 'modal-title' : 'sheet-title'}>{title}</h2>
@@ -400,9 +423,29 @@
     line-height: 1.3;
   }
 
-  .sheet-close {
+  .sheet-close,
+  .sheet-back {
     width: 44px;
     height: 44px;
+  }
+
+  /* ‹ Title ... X, like the composer's own header */
+  .has-back {
+    gap: 0;
+    justify-content: flex-start;
+  }
+
+  .sheet-header.has-back {
+    padding-left: 4px;
+  }
+
+  .has-back :global(.modal-heading) {
+    flex: 1;
+  }
+
+  .modal-header.has-back {
+    align-items: center;
+    padding-left: 8px;
   }
 
   .sheet-body {

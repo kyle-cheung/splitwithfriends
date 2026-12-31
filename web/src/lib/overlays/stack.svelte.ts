@@ -19,6 +19,11 @@ export interface OverlayOptions {
   busy?: boolean;
   /** Whether Back closes it on a phone. Default true. */
   back?: boolean;
+  /**
+   * Going back returns somewhere instead of just closing: browser Back and `requestBack` call this, not `onClose`.
+   * Must set `open` to false. Called only once going back has been allowed.
+   */
+  onBack?: () => void;
   /** Whether Escape closes it. Default true. */
   escape?: boolean;
 }
@@ -26,6 +31,8 @@ export interface OverlayOptions {
 export interface OverlayHandle {
   /** Close the way a user would: does nothing while busy, asks first when dirty. */
   requestClose: () => void;
+  /** Go back the way browser Back does: `onBack` if given, else the same as `requestClose`. */
+  requestBack: () => void;
   /** Whether nothing is open above it. */
   isTop: () => boolean;
 }
@@ -40,10 +47,16 @@ interface Layer {
 const ESCAPE_OWNERS =
   '.ps-menu, .sp-popover, .ep-popover, .im-backfill-tooltip, .sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"]';
 
+/** The layer asking "Discard changes?", and what discarding does: close it, or go back from it. */
+interface Discarding {
+  layer: Layer;
+  then: () => void;
+}
+
 /** Plain on purpose: an effect's teardown sees a signal's previous value, and would drop a layer just added. */
 let layers: readonly Layer[] = [];
 let openCount = $state(0);
-let discarding = $state.raw<Layer | null>(null);
+let discarding = $state.raw<Discarding | null>(null);
 let history: OverlayHistory | null = null;
 
 function setLayers(next: readonly Layer[]): void {
@@ -51,11 +64,12 @@ function setLayers(next: readonly Layer[]): void {
   openCount = next.length;
 }
 
-function requestLayerClose(layer: Layer): void {
-  const { busy, dirty, onClose } = layer.options();
+function requestLayerClose(layer: Layer, from: 'back' | 'close' = 'close'): void {
+  const { busy, dirty, onClose, onBack } = layer.options();
   if (busy) return;
-  if (dirty) discarding = layer;
-  else onClose();
+  const then = (from === 'back' && onBack) || onClose;
+  if (dirty) discarding = { layer, then };
+  else then();
 }
 
 /** One user action closes one thing: the discard question if it's showing, otherwise the topmost overlay. */
@@ -65,7 +79,7 @@ function dismissTop(from: 'back' | 'escape'): void {
     return;
   }
   const top = layers.at(-1);
-  if (top && (from === 'back' || top.options().escape !== false)) requestLayerClose(top);
+  if (top && (from === 'back' || top.options().escape !== false)) requestLayerClose(top, from === 'back' ? 'back' : 'close');
 }
 
 function handleBack(steps: number): void {
@@ -75,7 +89,7 @@ function handleBack(steps: number): void {
   }
   // Holding the Back button can jump several entries at once. Stop at the first overlay that has to ask.
   for (const layer of layers.slice(-steps).reverse()) {
-    requestLayerClose(layer);
+    requestLayerClose(layer, 'back');
     if (discarding) return;
   }
 }
@@ -109,7 +123,7 @@ export function useOverlay(options: () => OverlayOptions): OverlayHandle {
     setLayers([...layers, layer]);
     return () => {
       setLayers(layers.filter((other) => other !== layer));
-      if (discarding === layer) discarding = null;
+      if (discarding?.layer === layer) discarding = null;
       layer.usesBack = false;
       history?.scheduleSync();
     };
@@ -123,6 +137,7 @@ export function useOverlay(options: () => OverlayOptions): OverlayHandle {
 
   return {
     requestClose: () => requestLayerClose(layer),
+    requestBack: () => requestLayerClose(layer, 'back'),
     isTop: () => !discarding && layers.at(-1) === layer,
   };
 }
@@ -132,7 +147,10 @@ export function useOverlay(options: () => OverlayOptions): OverlayHandle {
  * Returns a function that withdraws the question, for when the form goes away on its own.
  */
 export function confirmDiscard(onDiscard: () => void): () => void {
-  const asking: Layer = { options: () => ({ open: true, onClose: onDiscard }), usesBack: false };
+  const asking: Discarding = {
+    layer: { options: () => ({ open: true, onClose: onDiscard }), usesBack: false },
+    then: onDiscard,
+  };
   discarding = asking;
   return () => {
     if (discarding === asking) discarding = null;
@@ -152,8 +170,8 @@ export const discardPrompt = {
     discarding = null;
   },
   discard(): void {
-    const layer = discarding;
+    const asking = discarding;
     discarding = null;
-    layer?.options().onClose();
+    asking?.then();
   },
 };

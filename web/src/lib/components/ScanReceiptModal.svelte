@@ -36,6 +36,10 @@
     currency?: string;
     paidByMemberId?: string;
     fromQuickAdd?: boolean;
+    /** Itemizing the expense being composed: its group is already chosen, so don't ask for it again. */
+    fromComposer?: boolean;
+    /** Opened from the phone composer sheet, which Back returns to. */
+    backToComposer?: boolean;
     /** Set by camera buttons only: launch the camera once the AI note has been seen. */
     camera?: boolean;
   }
@@ -50,7 +54,11 @@
     activeGroup: Group | null;
     activeMembers: GroupMember[];
     currentUserId: string | null;
+    /** The expense being composed is in `activeGroup`: hide the group picker unless the user moves it elsewhere. */
+    groupChosen?: boolean;
     onClose: () => void;
+    /** Return to the composer this was opened from: a ‹ in the header, and browser Back. */
+    onBack?: () => void;
     onCreated: (result: CreateReceiptFirstResponse) => void | Promise<void>;
   }
 
@@ -90,7 +98,9 @@
     activeGroup,
     activeMembers,
     currentUserId,
+    groupChosen = false,
     onClose,
+    onBack,
     onCreated,
   }: Props = $props();
 
@@ -562,6 +572,9 @@
       newGroupName = defaultGroupNameFor(title, expenseDate);
     }
   });
+
+  // A currency mismatch can still move the receipt to another group, and then the picker shows what happened
+  let showGroupPicker = $derived(!(groupChosen && activeGroup && destinationGroupId === activeGroup.id));
 
   let groupOptions = $derived<PopoverSelectOption[]>([
     {
@@ -1111,6 +1124,8 @@
 <Modal
   {open}
   {onClose}
+  {onBack}
+  backLabel="Back to split"
   mobile="sheet"
   {dirty}
   busy={submitting}
@@ -1496,19 +1511,21 @@
 
       <!-- Destination Group (Group-First or Receipt-First) -->
       <div class="srm-section">
-        <div class="srm-grid-2">
-          <div class="srm-field">
-            <span class="srm-label">Group</span>
-            <PopoverSelect
-              options={groupOptions}
-              value={destinationGroupId}
-              onSelect={(val) => {
-                destinationGroupId = val;
-              }}
-              ariaLabel="Destination group"
-              minWidth={220}
-            />
-          </div>
+        <div class={showGroupPicker ? 'srm-grid-2' : 'srm-grid-1'}>
+          {#if showGroupPicker}
+            <div class="srm-field">
+              <span class="srm-label">Group</span>
+              <PopoverSelect
+                options={groupOptions}
+                value={destinationGroupId}
+                onSelect={(val) => {
+                  destinationGroupId = val;
+                }}
+                ariaLabel="Destination group"
+                minWidth={220}
+              />
+            </div>
+          {/if}
 
           <div class="srm-field">
             <span class="srm-label">Currency</span>
@@ -1524,6 +1541,7 @@
               }}
               ariaLabel="Receipt currency"
               minWidth={150}
+              class="srm-currency"
             />
           </div>
         </div>
@@ -2163,6 +2181,15 @@
     display: grid;
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
     gap: 10px;
+  }
+
+  .srm-grid-1 {
+    display: grid;
+  }
+
+  /* The code says it already; the symbol stays in the menu, where it helps tell currencies apart */
+  .srm-field :global(.srm-currency .ps-trigger-badge) {
+    display: none;
   }
 
   .srm-grid-title {
