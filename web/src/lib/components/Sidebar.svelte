@@ -787,8 +787,10 @@
     }
 
     .cmd-trigger {
+      justify-content: center;
+      width: 36px;
       height: 36px;
-      padding: 0 10px;
+      padding: 0;
     }
   }
 </style>
