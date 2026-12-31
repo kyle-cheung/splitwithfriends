@@ -50,7 +50,6 @@
     unsavedBehind?: boolean;
     /** Show inside the nearest positioned ancestor, as the landing page's demo phone does. */
     contained?: boolean;
-    variant?: 'dialog' | 'sheet';
     autoFocus?: boolean;
     disableExternalLinks?: boolean;
     onExternalLinkBlocked?: (provider: string, handle: string) => void;
@@ -69,7 +68,6 @@
     submitting = false,
     unsavedBehind = false,
     contained = false,
-    variant = 'dialog',
     autoFocus = true,
     disableExternalLinks = false,
     onExternalLinkBlocked,
@@ -473,7 +471,7 @@
 
   function handleViewBalances(): void {
     if (submitting || !onViewBalances) return;
-    if ((dirty || unsavedBehind) && mobileViewport.current) withdrawQuestion = confirmDiscard(onViewBalances);
+    if (!contained && (dirty || unsavedBehind) && mobileViewport.current) withdrawQuestion = confirmDiscard(onViewBalances);
     else onViewBalances();
   }
 
@@ -511,14 +509,14 @@
     try {
       await onSubmit(payload);
     } catch (err) {
-      if (err instanceof APIError) {
-        const isBalanceConflict =
-          err.status === 409 ||
-          err.code === 'ALREADY_SETTLED' ||
-          err.code === 'OVERPAYMENT';
+      // The landing demo throws DemoSettlementError, which carries the same codes as the API.
+      const code = (err as { code?: unknown } | null)?.code;
+      const isConflictCode = code === 'ALREADY_SETTLED' || code === 'OVERPAYMENT';
+      if (err instanceof APIError || isConflictCode) {
+        const isBalanceConflict = (err instanceof APIError && err.status === 409) || isConflictCode;
         submitError = {
-          message: err.message || 'Could not record settlement.',
-          code: err.code,
+          message: (err as Error).message || 'Could not record settlement.',
+          code: typeof code === 'string' ? code : undefined,
           showViewBalances: isBalanceConflict,
         };
       } else if (err instanceof Error) {
@@ -540,7 +538,6 @@
   {open}
   {onClose}
   {contained}
-  {variant}
   {autoFocus}
   mobile="sheet"
   {dirty}
@@ -720,7 +717,6 @@
 
                 <button
                   type="button"
-                  data-demo="settle-copy"
                   class="btn btn-sm"
                   onclick={() =>
                     void copyText(

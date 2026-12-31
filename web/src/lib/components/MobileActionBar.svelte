@@ -30,6 +30,8 @@
     if (hidden || !opener) return;
     const target = opener;
     opener = null;
+    // The landing demo's autoplay opens and closes sheets on its own; never pull page focus into the phone.
+    if (forceMobile) return;
     void tick().then(() => {
       const active = document.activeElement;
       // Leave focus alone if the closing overlay already put it somewhere useful

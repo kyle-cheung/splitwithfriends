@@ -87,7 +87,6 @@
     backLabel?: string;
     hideBackfillNotice?: boolean;
     hideBackfill?: boolean;
-    hideSettle?: boolean;
     hideHistory?: boolean;
     onClose: () => void;
     onUpdateExpense: (
@@ -116,7 +115,6 @@
     backLabel = 'Balances',
     hideBackfillNotice = false,
     hideBackfill = false,
-    hideSettle = false,
     hideHistory = false,
     onClose,
     onUpdateExpense,
@@ -125,8 +123,6 @@
     onVoidSettlement,
     onRefreshGroup,
   }: Props = $props();
-
-  // Landing demo / read-only mode: payment actions (Pay, Void) can't run here.
 
   let voidingSettlementId = $state<string | null>(null);
 
@@ -1059,16 +1055,14 @@
                   {:else if row.isPaid}
                     <span class="ei-badge paid">Paid ✓</span>
                   {:else if row.remaining > 0}
-                    {#if !hideSettle}
-                      <button
-                        type="button"
-                        class="ei-pay-btn"
-                        aria-label={`Record payment from ${row.displayName}`}
-                        onclick={() => onSettleSplit(expense, row.sp.member_id)}
-                      >
-                        Pay
-                      </button>
-                    {/if}
+                    <button
+                      type="button"
+                      class="ei-pay-btn"
+                      aria-label={`Record payment from ${row.displayName}`}
+                      onclick={() => onSettleSplit(expense, row.sp.member_id)}
+                    >
+                      Pay
+                    </button>
                   {:else}
                     <span class="ei-badge muted mono-num">
                       {formatMinor(0, expense.settle_currency)}
@@ -1114,19 +1108,17 @@
                   {/if}
                 </div>
 
-                {#if !hideSettle}
-                  <div class="ei-history-action">
-                    <button
-                      type="button"
-                      class="ei-void-btn"
-                      disabled={voidingSettlementId === payment.id}
-                      title="Void this payment"
-                      onclick={() => void handleVoidSettlement(payment)}
-                    >
-                      {voidingSettlementId === payment.id ? '...' : 'Void'}
-                    </button>
-                  </div>
-                {/if}
+                <div class="ei-history-action">
+                  <button
+                    type="button"
+                    class="ei-void-btn"
+                    disabled={voidingSettlementId === payment.id}
+                    title="Void this payment"
+                    onclick={() => void handleVoidSettlement(payment)}
+                  >
+                    {voidingSettlementId === payment.id ? '...' : 'Void'}
+                  </button>
+                </div>
               </div>
             {/each}
           </div>

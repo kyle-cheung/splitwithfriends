@@ -23,6 +23,7 @@
     FALLBACK_MEMBER_BADGE,
     type MemberBadge,
   } from '../memberBadges';
+  import { usesHistory } from '../overlays/popover';
   import { useOverlay } from '../overlays/stack.svelte';
   import { mobileViewport } from '../overlays/viewport';
   import type { EditState } from '../editState';
@@ -326,7 +327,12 @@
     dirty: mobileViewport.current && addingPerson && newPersonName.trim() !== '',
     busy: submittingPerson || resettingLink || deletingExpense,
   }));
-  useOverlay(() => ({ open: picker !== null && pickerTarget !== null, onClose: () => (picker = null) }));
+  // The picker is portaled, so ask the component root whether it may touch browser history (the landing phone may not).
+  useOverlay(() => ({
+    open: picker !== null && pickerTarget !== null,
+    onClose: () => (picker = null),
+    back: usesHistory(rootEl),
+  }));
   let peopleOpen = $state(false);
   let isNarrowViewport = $state(
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,

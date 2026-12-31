@@ -35,8 +35,6 @@
     letter-spacing: -0.012em;
     white-space: nowrap;
     background: rgba(17, 24, 39, 0.92);
-    -webkit-backdrop-filter: blur(6px) saturate(1.6);
-    backdrop-filter: blur(6px) saturate(1.6);
     box-shadow:
       0 0 0 0.5px rgba(17, 24, 39, 0.8),
       0 1px 2px rgba(17, 24, 39, 0.2),
@@ -57,8 +55,6 @@
   @media (prefers-reduced-transparency: reduce) {
     .glass-button {
       background: var(--action-primary);
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
     }
   }
 

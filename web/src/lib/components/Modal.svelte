@@ -18,7 +18,6 @@
     ariaLabel?: string;
     /** Show as a sheet inside the nearest positioned ancestor: no portal, history, page lock or Escape. */
     contained?: boolean;
-    variant?: 'dialog' | 'sheet';
     autoFocus?: boolean;
     /** `sheet` shows this as the shared mobile sheet below 768px. Desktop looks the same either way. */
     mobile?: 'dialog' | 'sheet';
@@ -44,7 +43,6 @@
     hideCloseButton = false,
     ariaLabel,
     contained = false,
-    variant = 'dialog',
     autoFocus = true,
     mobile = 'dialog',
     closeOnBack = mobile === 'sheet',
@@ -139,6 +137,7 @@
     {title}
     {subtitle}
     {contained}
+    blocking={!contained}
     label={ariaLabel}
     dialog={size}
     dirty={asksFirst}
@@ -157,7 +156,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     {@attach portal}
-    class="modal-backdrop {variant === 'sheet' ? 'modal-variant-sheet' : ''}"
+    class="modal-backdrop"
     onpointerdown={handleBackdropPointerDown}
     onclick={handleBackdropClick}
   >
@@ -304,22 +303,6 @@
     flex-shrink: 0;
   }
 
-  :global(.modal-backdrop.modal-variant-sheet) {
-    align-items: flex-end;
-    padding: 0;
-  }
-
-  :global(.modal-backdrop.modal-variant-sheet .modal-card) {
-    width: 100%;
-    max-width: 100%;
-    max-height: 90%;
-    border-radius: 16px 16px 0 0;
-    border-left: none;
-    border-right: none;
-    border-bottom: none;
-    animation: modalSheetIn 180ms var(--ease-out);
-  }
-
   @keyframes modalFadeIn {
     from {
       opacity: 0;
@@ -340,21 +323,9 @@
     }
   }
 
-  @keyframes modalSheetIn {
-    from {
-      opacity: 0;
-      transform: translateY(16px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
     :global(.modal-backdrop),
-    :global(.modal-card),
-    :global(.modal-backdrop.modal-variant-sheet .modal-card) {
+    :global(.modal-card) {
       animation: none;
     }
   }

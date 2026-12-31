@@ -58,6 +58,22 @@ export interface FormatMinorOptions {
   showCode?: boolean;
 }
 
+// One formatter per decimal count: building an Intl.NumberFormat is far slower than using one.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
+function numberFormat(decimals: number): Intl.NumberFormat {
+  const key = String(decimals);
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    numberFormats.set(key, format);
+  }
+  return format;
+}
+
 /**
  * Format an integer minor-unit amount (e.g. 1250 USD -> "$12.50", 50000 VND -> "₫50,000").
  */
@@ -71,10 +87,7 @@ export function formatMinor(
   const factor = Math.pow(10, info.decimals);
   const absMajor = Math.abs(safeMinor) / factor;
 
-  const formattedNumber = absMajor.toLocaleString('en-US', {
-    minimumFractionDigits: info.decimals,
-    maximumFractionDigits: info.decimals,
-  });
+  const formattedNumber = numberFormat(info.decimals).format(absMajor);
 
   const sign = safeMinor < 0 ? '-' : options.signed && safeMinor > 0 ? '+' : '';
   const suffix = options.showCode ? ` ${info.code}` : '';

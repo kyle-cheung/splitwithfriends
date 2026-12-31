@@ -221,6 +221,8 @@ export class Choreo {
     else if (!focus) el.click();
 
     await tick();
+    // Stopped meanwhile: the visitor may have taken over, so leave their focus alone
+    if (!alive()) throw STOP;
     const now = document.activeElement;
     if (phone && now instanceof HTMLElement && phone.contains(now)) {
       if (outside?.isConnected) outside.focus({ preventScroll: true });

@@ -275,6 +275,10 @@
     background: var(--bg-canvas);
   }
 
+  .cc-fields {
+    container: cc-fields / inline-size;
+  }
+
   /* The extra row still has to fit above the keyboard */
   .tight .cc-form,
   .tight .cc-fields {
@@ -427,6 +431,28 @@
 
   .cc-pill :global(svg) {
     flex: none;
+  }
+
+  /* 320px phones, including the landing page's demo phone: tighten so "Joe split Equally, 5 of 6" fits whole */
+  @container cc-fields (max-width: 330px) {
+    .cc-sentence {
+      gap: 5px;
+      font-size: 13px;
+    }
+
+    .cc-pill {
+      gap: 3px;
+      padding: 0 9px;
+    }
+
+    .cc-chip-payer {
+      min-width: 44px;
+    }
+
+    .cc-chip-split {
+      flex: 0 1 auto;
+      max-width: none;
+    }
   }
 
   .cc-chip:focus-visible {

@@ -7,9 +7,9 @@
  */
 
 export interface PaperGrainOptions {
-  /** Maximum backing-store width in pixels (default: 1920). */
+  /** Maximum backing-store width in pixels (default: 960). */
   maxWidth?: number;
-  /** Maximum devicePixelRatio multiplier applied to backing store (default: 2). */
+  /** Maximum devicePixelRatio multiplier applied to backing store (default: 1). */
   maxDpr?: number;
   /** Ink alpha (0–255) for stipple dots (default: 30, matching rgba(17,24,39,0.118)). */
   dotAlpha?: number;
@@ -22,8 +22,9 @@ export interface AttachPaperGrainOptions extends PaperGrainOptions {
   debounceMs?: number;
 }
 
-const DEFAULT_MAX_WIDTH = 1920;
-const DEFAULT_MAX_DPR = 2;
+// The grain is drawn `image-rendering: pixelated`, so a CSS-pixel backing store keeps its look at a fraction of the cost
+const DEFAULT_MAX_WIDTH = 960;
+const DEFAULT_MAX_DPR = 1;
 const DEFAULT_DOT_ALPHA = 30;
 const DEFAULT_DEBOUNCE_MS = 160;
 

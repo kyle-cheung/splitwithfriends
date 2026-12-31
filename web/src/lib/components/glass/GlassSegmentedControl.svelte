@@ -3,7 +3,6 @@
   A `value` that matches no option hides the pill.
 -->
 <script lang="ts" generics="T extends string">
-  import { untrack } from 'svelte';
   import GlassRim from './GlassRim.svelte';
 
   interface Props {
@@ -19,17 +18,6 @@
   let groupEl = $state<HTMLDivElement | null>(null);
   let selectedIndex = $derived(options.findIndex((o) => o.value === value));
   let pillIndex = $derived(Math.max(0, selectedIndex));
-
-  // The pill's leading edge moves faster than its trailing edge, so it needs to know its direction
-  let movesForward = $state(false);
-  let previousIndex = 0;
-  $effect.pre(() => {
-    const next = pillIndex;
-    untrack(() => {
-      movesForward = next > previousIndex;
-      previousIndex = next;
-    });
-  });
 
   const KEY_STEPS: Record<string, number> = {
     ArrowLeft: -1,
@@ -57,7 +45,7 @@
   style:--index={pillIndex}
 >
   <span
-    class={['glass-pill', { forward: movesForward, 'is-hidden': selectedIndex === -1 }]}
+    class={['glass-pill', { 'is-hidden': selectedIndex === -1 }]}
     aria-hidden="true"
   >
     <GlassRim />
@@ -85,15 +73,15 @@
     height: 100%;
   }
 
+  /* Slides on the compositor: one column wide, translated by whole columns */
   .glass-pill {
-    --lead: 260ms;
-    --trail: 460ms;
     position: absolute;
     z-index: 0;
     top: 0;
     bottom: 0;
-    left: calc(100% * var(--index) / var(--count));
-    right: calc(100% * (var(--count) - 1 - var(--index)) / var(--count));
+    left: 0;
+    width: calc(100% / var(--count));
+    transform: translateX(calc(var(--index) * 100%));
     border-radius: 999px;
     background: linear-gradient(
       180deg,
@@ -101,8 +89,6 @@
       rgba(255, 255, 255, 0.62) 48%,
       rgba(255, 255, 255, 0.7) 100%
     );
-    -webkit-backdrop-filter: brightness(1.03);
-    backdrop-filter: brightness(1.03);
     box-shadow:
       inset 0 2px 3px -1px #ffffff,
       inset 0 -3px 5px -2px rgba(71, 105, 145, 0.3),
@@ -110,19 +96,10 @@
       0 1px 2px rgba(17, 24, 39, 0.14),
       0 5px 10px -4px rgba(17, 24, 39, 0.28);
     transition:
-      left var(--lead) var(--ease-out),
-      right var(--trail) var(--ease-out),
+      transform 320ms var(--ease-out),
       opacity 200ms ease,
       scale 200ms var(--ease-out);
     pointer-events: none;
-  }
-
-  .glass-pill.forward {
-    transition:
-      left var(--trail) var(--ease-out),
-      right var(--lead) var(--ease-out),
-      opacity 200ms ease,
-      scale 200ms var(--ease-out);
   }
 
   .glass-segmented:active .glass-pill {
@@ -139,7 +116,7 @@
     position: relative;
     z-index: 1;
     height: 100%;
-    padding: 0 16px;
+    padding: var(--glass-option-padding, 0 14px);
     border-radius: 999px;
     color: var(--ink-primary);
     font-size: var(--glass-label-size, 13px);
@@ -156,8 +133,6 @@
   @media (prefers-reduced-transparency: reduce) {
     .glass-pill {
       background: #ffffff;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
     }
   }
 
@@ -169,8 +144,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .glass-pill,
-    .glass-pill.forward {
+    .glass-pill {
       transition-duration: 0.01ms;
     }
   }

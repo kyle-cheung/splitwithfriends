@@ -141,12 +141,13 @@
 
   function slide(node: HTMLElement, { opening }: { opening: boolean }): TransitionConfig {
     if (asDialog || prefersReducedMotion.current) return { duration: 0 };
-    // Leaving mid-drag carries on from where the finger let go.
-    const from = new DOMMatrixReadOnly(getComputedStyle(node).transform).m42;
+    // Opening always starts from rest, so skip the forced layout read. Leaving mid-drag carries on from where the
+    // finger let go; the drag offset is usually cleared by then, so fall back to reading the transform.
+    const from = opening ? 0 : (dragOffset ?? new DOMMatrixReadOnly(getComputedStyle(node).transform).m42);
     return {
       duration: opening ? 260 : 180,
       easing: opening ? cubicOut : cubicIn,
-      css: (_t, u) => `transform: translateY(calc(${from * (1 - u)}px + ${u * 100}%))`,
+      css: (_t, u) => `transform: translate3d(0, calc(${from * (1 - u)}px + ${u * 100}%), 0)`,
     };
   }
 

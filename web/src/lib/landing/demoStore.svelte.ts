@@ -10,7 +10,7 @@
  * It knows nothing about any one scenario: each `landing/scenarios/*.ts` file passes in its own seed.
  */
 
-import { formatMinor, getCurrencyInfo, parseToMinor } from '../currency';
+import { formatMinor, parseToMinor } from '../currency';
 import { compileItemized } from '../itemized';
 import type {
   CreateExpensePayload,
@@ -71,7 +71,7 @@ export class DemoSettlementError extends Error {
 
 /**
  * The receipt the demo's camera shows, in every scenario. A bundled sample: the demo never reads a real photo.
- * The camera draws it and `addScannedReceipt` turns it into an itemized expense, so the two can't disagree.
+ * The camera draws it and `startScannedReceipt` turns it into an itemized expense, so the two can't disagree.
  */
 export const DINNER_RECEIPT = {
   merchant: 'Trattoria Rosa',
@@ -118,6 +118,14 @@ export interface LandingDemoStore {
   addExpense(input: CreateExpenseInput): Expense;
   /** Adds `DINNER_RECEIPT` as an itemized expense paid by you, with nothing claimed yet. */
   addScannedReceipt(): Expense;
+  /**
+   * Starts a draft of `DINNER_RECEIPT` paid by you, with nothing claimed yet. The draft takes claims and shows in
+   * `itemizedDetail`, but stays out of the expenses and balances until `finalizeScannedReceipt`.
+   */
+  startScannedReceipt(): Expense;
+  /** Adds the draft receipt to the group, undoably. Null when there is no draft. */
+  finalizeScannedReceipt(): Expense | null;
+  discardScannedReceipt(): void;
   /** Changes who had an item, taking the same input as the API's claims endpoint. */
   setItemClaims(expenseId: string, itemId: string, input: SetItemClaimsInput): void;
   /** What `ExpenseItems` shows for an itemized expense, or null for any other. */
@@ -127,7 +135,6 @@ export interface LandingDemoStore {
   recordSettlement(input: CreateSettlementInput): Settlement;
   voidSettlement(id: string): void;
   undo(): void;
-  clearLastAddedHighlight(): void;
   showToast(
     message: string,
     options?: { undoable?: boolean; kind?: 'success' | 'error' | 'info'; durationMs?: number },
@@ -140,10 +147,6 @@ export interface LandingDemoStore {
 
 export const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
 export const TOTAL_BASIS_POINTS = 10_000;
-
-export function currencyDecimals(currency: string): number {
-  return getCurrencyInfo(currency).decimals;
-}
 
 function cmpCodepoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -829,6 +832,8 @@ export interface ScenarioState {
   today: string;
   defaultExpenseDate: string;
   quickAddInitialCurrency: string;
+  /** The member the visitor plays. Defaults to `m-you`. */
+  currentMemberId?: string;
   group: Group;
   members: GroupMember[];
   expenses: StoredExpense[];
@@ -970,10 +975,15 @@ export function createLandingDemoStore(
   // Each scenario as it was last left, so switching back keeps what the visitor added
   const presets = new Map<string, ScenarioState>(scenarios.map((s) => [s.id, s.seed()]));
 
-  let activeState = $state<ScenarioState>(cloneScenarioState(presets.get(initialScenario) ?? seedFor(initialScenario)));
+  // Raw: every change replaces the state (and whatever inside it changed), so deep proxies would only cost time
+  let activeState = $state.raw<ScenarioState>(
+    cloneScenarioState(presets.get(initialScenario) ?? seedFor(initialScenario)),
+  );
   let lastAddedExpenseId = $state<string | null>(null);
-  let undoStack = $state<Array<{ state: ScenarioState; lastAddedExpenseId: string | null }>>([]);
+  let undoStack = $state.raw<Array<{ state: ScenarioState; lastAddedExpenseId: string | null }>>([]);
   let toast = $state<LandingDemoToast | null>(null);
+  /** A scanned receipt being split before it is added. Never in `activeState`, so never in the ledger. */
+  let draftReceipt = $state.raw<{ expense: StoredExpense; itemized: StoredItemized } | null>(null);
 
   let expSeq = 100;
   let settleSeq = 100;
@@ -997,6 +1007,9 @@ export function createLandingDemoStore(
   let expensesWithPaid = $derived(
     activeState.expenses.map((e) => withPaidMinor(e, activeState.settlements)),
   );
+
+  let currentMemberId = $derived(activeState.currentMemberId ?? 'm-you');
+  let currentUserId = $derived(`u-demo-${currentMemberId}`);
 
   let groupWithTotals = $derived.by<Group>(() => ({
     ...activeState.group,
@@ -1100,6 +1113,7 @@ export function createLandingDemoStore(
             : 'selected_members';
       }
     } else if (splitType === 'exact') {
+      validateUniqueMemberIds(rawSplits.map((s) => s.member_id));
       const exact: Record<string, number> = {};
       for (const s of rawSplits) {
         const val = s.share_minor ?? s.input_value_minor ?? 0;
@@ -1109,6 +1123,7 @@ export function createLandingDemoStore(
       inputMap = exact;
       resolvedScope = 'selected_members';
     } else if (splitType === 'percentage') {
+      validateUniqueMemberIds(rawSplits.map((s) => s.member_id));
       const bps: Record<string, number> = {};
       for (const s of rawSplits) {
         const val = s.input_value_minor ?? 0;
@@ -1141,6 +1156,7 @@ export function createLandingDemoStore(
     activeState = cloneScenarioState(next);
     lastAddedExpenseId = null;
     undoStack = [];
+    draftReceipt = null;
     dismissToast();
   }
 
@@ -1183,7 +1199,7 @@ export function createLandingDemoStore(
       split_type: input.split_type,
       split_scope: splitScope,
       expense_date: input.expense_date?.trim() || activeState.defaultExpenseDate,
-      created_by: 'u-demo-m-you',
+      created_by: currentUserId,
       created_at: nowIso,
       updated_at: nowIso,
       deleted_at: null,
@@ -1246,6 +1262,7 @@ export function createLandingDemoStore(
       input.settle_amount_minor !== undefined
         ? input.settle_amount_minor
         : input.paid_amount_minor !== undefined &&
+            existing.settle_currency === existing.paid_currency &&
             existing.settle_amount_minor === existing.paid_amount_minor
           ? paidAmountMinor
           : existing.settle_amount_minor;
@@ -1269,19 +1286,25 @@ export function createLandingDemoStore(
       settleAmountMinor !== existing.settle_amount_minor;
 
     if (needsSplitRecompute) {
-      const splitInputs =
-        input.splits ??
-        existing.splits.map((sp) => ({
-          member_id: sp.member_id,
-          share_minor: sp.share_minor,
-          input_value_minor: sp.input_value_minor ?? undefined,
-        }));
+      const scope =
+        input.split_scope ?? (input.split_type === 'equal' ? existing.split_scope : undefined);
+      // Everyone, not whoever the old splits happened to name
+      const splitsEveryone =
+        input.splits === undefined && splitType === 'equal' && (scope ?? existing.split_scope) === 'all_group';
+      const splitInputs = splitsEveryone
+        ? []
+        : (input.splits ??
+          existing.splits.map((sp) => ({
+            member_id: sp.member_id,
+            share_minor: sp.share_minor,
+            input_value_minor: sp.input_value_minor ?? undefined,
+          })));
 
       const built = buildExpenseSplits(
         existing.id,
         settleAmountMinor,
         splitType,
-        input.split_scope ?? (input.split_type === 'equal' ? existing.split_scope : undefined),
+        splitsEveryone ? 'all_group' : scope,
         splitInputs,
       );
       nextSplits = built.splits;
@@ -1354,13 +1377,10 @@ export function createLandingDemoStore(
     showToast(`Deleted ${existing.title}`, { undoable: true, kind: 'success' });
   }
 
-  /** Commits a recompiled itemized expense and its receipt, after checking the ledger still balances. */
+  /** Commits an added itemized expense's changed receipt, after checking the ledger still balances. */
   function commitItemized(expense: StoredExpense, itemized: StoredItemized): StoredExpense {
     const compiled = compileStoredItemized(expense, itemized, activeState.members);
-    const exists = activeState.expenses.some((e) => e.id === expense.id);
-    const nextExpenses = exists
-      ? activeState.expenses.map((e) => (e.id === expense.id ? compiled : e))
-      : [compiled, ...activeState.expenses];
+    const nextExpenses = activeState.expenses.map((e) => (e.id === expense.id ? compiled : e));
     computeLedgerState(
       activeState.group,
       activeState.members,
@@ -1377,9 +1397,9 @@ export function createLandingDemoStore(
     return compiled;
   }
 
-  function addScannedReceipt(): Expense {
+  function startScannedReceipt(): Expense {
     const currency = assertAllowedCurrency(DINNER_RECEIPT.currency);
-    const payerId = resolveMemberOrThrow('m-you', 'Payer').id;
+    const payerId = resolveMemberOrThrow(currentMemberId, 'Payer').id;
     const expenseId = `exp-demo-${++expSeq}`;
     const nowIso = new Date().toISOString();
     const items: ExpenseItem[] = DINNER_RECEIPT.items.map((item, i) => ({
@@ -1408,19 +1428,59 @@ export function createLandingDemoStore(
       split_type: 'itemized',
       split_scope: 'selected_members',
       expense_date: activeState.defaultExpenseDate,
-      created_by: 'u-demo-m-you',
+      created_by: currentUserId,
       created_at: nowIso,
       updated_at: nowIso,
       deleted_at: null,
       splits: [],
     };
-    const compiled = commitItemized(expense, {
+    const itemized: StoredItemized = {
       items,
       tax_minor: DINNER_RECEIPT.tax_minor,
       tip_minor: DINNER_RECEIPT.tip_minor,
-    });
-    lastAddedExpenseId = expenseId;
+    };
+    const compiled = compileStoredItemized(expense, itemized, activeState.members);
+    draftReceipt = { expense: compiled, itemized };
+    dismissToast();
     return withPaidMinor(compiled, activeState.settlements);
+  }
+
+  function finalizeScannedReceipt(): Expense | null {
+    if (!draftReceipt) return null;
+    const compiled = compileStoredItemized(draftReceipt.expense, draftReceipt.itemized, activeState.members);
+    const nextExpenses = [compiled, ...activeState.expenses];
+    // Verify ledger conservation before committing.
+    computeLedgerState(
+      activeState.group,
+      activeState.members,
+      nextExpenses,
+      activeState.settlements,
+      activeState.today,
+    );
+
+    pushUndoSnapshot();
+    dismissToast();
+    activeState = {
+      ...activeState,
+      expenses: nextExpenses,
+      itemized: { ...activeState.itemized, [compiled.id]: draftReceipt.itemized },
+    };
+    lastAddedExpenseId = compiled.id;
+    draftReceipt = null;
+    persistScenario();
+    showToast(`Added ${compiled.title}`, { undoable: true, kind: 'success' });
+    return withPaidMinor(compiled, activeState.settlements);
+  }
+
+  function discardScannedReceipt(): void {
+    draftReceipt = null;
+  }
+
+  function addScannedReceipt(): Expense {
+    startScannedReceipt();
+    const added = finalizeScannedReceipt();
+    if (!added) throw new Error('Could not add the receipt.');
+    return added;
   }
 
   /** Who had each unit after `input`, for the units it covers: all of them unless it names one. */
@@ -1442,7 +1502,7 @@ export function createLandingDemoStore(
     for (const u of units) {
       const current = (item.claims ?? []).filter((c) => c.unit_index === u).map((c) => c.member_id);
       if (input.all) next.set(u, groupIds);
-      else if (input.member_ids) next.set(u, [...input.member_ids]);
+      else if (input.member_ids) next.set(u, [...new Set(input.member_ids)]);
       else if (input.member_id && input.on) next.set(u, [...new Set([...current, input.member_id])]);
       else if (input.member_id) next.set(u, current.filter((id) => id !== input.member_id));
       else throw new Error('Say who had this item.');
@@ -1450,12 +1510,14 @@ export function createLandingDemoStore(
     return next;
   }
 
-  function setItemClaims(expenseId: string, itemId: string, input: SetItemClaimsInput): void {
-    const expense = activeState.expenses.find((e) => e.id === expenseId && !e.deleted_at);
-    const itemized = activeState.itemized?.[expenseId];
-    const item = itemized?.items.find((it) => it.id === itemId);
-    if (!expense || !itemized || !item) throw new Error('Item not found.');
-
+  /** The receipt with one item's claims changed. */
+  function withItemClaims(
+    itemized: StoredItemized,
+    itemId: string,
+    input: SetItemClaimsInput,
+  ): StoredItemized {
+    const item = itemized.items.find((it) => it.id === itemId);
+    if (!item) throw new Error('Item not found.');
     const changed = nextUnitClaimants(item, input);
     const kept = (item.claims ?? []).filter((c) => !changed.has(c.unit_index));
     const added = [...changed].flatMap(([unit_index, memberIds]) =>
@@ -1466,15 +1528,31 @@ export function createLandingDemoStore(
       claims: [...kept, ...added],
       updated_at: new Date().toISOString(),
     };
-    commitItemized(expense, {
-      ...itemized,
-      items: itemized.items.map((it) => (it.id === itemId ? nextItem : it)),
-    });
+    return { ...itemized, items: itemized.items.map((it) => (it.id === itemId ? nextItem : it)) };
+  }
+
+  function setItemClaims(expenseId: string, itemId: string, input: SetItemClaimsInput): void {
+    if (draftReceipt && draftReceipt.expense.id === expenseId) {
+      const itemized = withItemClaims(draftReceipt.itemized, itemId, input);
+      draftReceipt = {
+        expense: compileStoredItemized(draftReceipt.expense, itemized, activeState.members),
+        itemized,
+      };
+      return;
+    }
+    const expense = activeState.expenses.find((e) => e.id === expenseId && !e.deleted_at);
+    const itemized = activeState.itemized?.[expenseId];
+    if (!expense || !itemized) throw new Error('Item not found.');
+    commitItemized(expense, withItemClaims(itemized, itemId, input));
+    dismissToast();
   }
 
   function itemizedDetail(expenseId: string): ItemizedExpenseDetail | null {
-    const expense = expensesWithPaid.find((e) => e.id === expenseId && !e.deleted_at);
-    const itemized = activeState.itemized?.[expenseId];
+    const draft = draftReceipt && draftReceipt.expense.id === expenseId ? draftReceipt : null;
+    const expense = draft
+      ? withPaidMinor(draft.expense, activeState.settlements)
+      : expensesWithPaid.find((e) => e.id === expenseId && !e.deleted_at);
+    const itemized = draft ? draft.itemized : activeState.itemized?.[expenseId];
     if (!expense || !itemized) return null;
     return {
       expense,
@@ -1489,7 +1567,7 @@ export function createLandingDemoStore(
       }),
       has_receipt: false,
       receipt_id: null,
-      viewer_member_id: 'm-you',
+      viewer_member_id: currentMemberId,
       can_assign_others: true,
     };
   }
@@ -1505,7 +1583,7 @@ export function createLandingDemoStore(
     }
 
     const toMemberId = expense ? expense.paid_by_member_id : (input.to_member_id ?? '');
-    const currency = expense?.settle_currency ?? inputCurrency ?? activeState.group.default_currency;
+    const currency = expense?.settle_currency || inputCurrency || activeState.group.default_currency;
     if (expense && input.to_member_id && input.to_member_id !== toMemberId) {
       throw new Error('A payment for an expense must go to the member who paid for it.');
     }
@@ -1550,7 +1628,7 @@ export function createLandingDemoStore(
       expense_id: expense?.id ?? null,
       payment_method: input.payment_method,
       note: input.note?.trim() || null,
-      created_by: 'u-demo-m-you',
+      created_by: currentUserId,
       created_at: new Date().toISOString(),
       voided_at: null,
     };
@@ -1559,7 +1637,7 @@ export function createLandingDemoStore(
     activeState = { ...activeState, settlements: [settlement, ...activeState.settlements] };
     persistScenario();
 
-    const toLabel = toMember.id === 'm-you' ? 'you' : toMember.display_name;
+    const toLabel = toMember.id === currentMemberId ? 'you' : toMember.display_name;
     showToast(
       `${fromMember.display_name} paid ${toLabel} ${formatMinor(amountMinor, currency)}`,
       { undoable: true, kind: 'success' },
@@ -1590,12 +1668,9 @@ export function createLandingDemoStore(
     undoStack = undoStack.slice(0, -1);
     activeState = cloneScenarioState(prev.state);
     lastAddedExpenseId = prev.lastAddedExpenseId;
+    draftReceipt = null;
     persistScenario();
     dismissToast();
-  }
-
-  function clearLastAddedHighlight(): void {
-    lastAddedExpenseId = null;
   }
 
   function destroy(): void {
@@ -1631,10 +1706,10 @@ export function createLandingDemoStore(
       return activeState.members;
     },
     get currentMemberId() {
-      return 'm-you';
+      return currentMemberId;
     },
     get currentUserId() {
-      return 'u-demo-m-you';
+      return currentUserId;
     },
     get expenses() {
       return expensesWithPaid;
@@ -1664,6 +1739,9 @@ export function createLandingDemoStore(
     switchScenario,
     addExpense,
     addScannedReceipt,
+    startScannedReceipt,
+    finalizeScannedReceipt,
+    discardScannedReceipt,
     setItemClaims,
     itemizedDetail,
     updateExpense,
@@ -1671,7 +1749,6 @@ export function createLandingDemoStore(
     recordSettlement,
     voidSettlement,
     undo,
-    clearLastAddedHighlight,
     showToast,
     dismissToast,
     destroy,

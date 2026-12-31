@@ -1192,7 +1192,8 @@
       </div>
     </div>
   {:else}
-    <!-- Desktop Flat Linear Table -->
+    <!-- Desktop Flat Linear Table (never mounted in the landing demo phone) -->
+    {#if !forceMobile}
     <div
       class="et-desktop {selectedIds.length > 0 ? 'has-selection' : ''}"
       role="table"
@@ -1613,6 +1614,7 @@
         {/each}
       </div>
     </div>
+    {/if}
 
     <!-- Portaled Split Participant & Share Breakdown Hover Card -->
     {#if splitHoverData}
@@ -2906,10 +2908,6 @@
 
   /* Phone list */
   .et-mobile {
-    display: none;
-  }
-
-  .et-wrap.et-force-mobile .et-desktop {
     display: none;
   }
 
