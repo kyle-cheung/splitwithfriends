@@ -7,10 +7,10 @@
   import {
     appState,
     extractErrorMessage,
-    getInitials,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { buildMemberBadgeMap, FALLBACK_MEMBER_BADGE } from '../memberBadges';
   import type { Expense } from '../types';
   import { focusInView } from '../focusInView';
   import { canShare, shareLink } from '../share';
@@ -97,6 +97,8 @@
   }
 
   let shareUrl = $derived(resolveInviteUrl(inviteUrl, inviteToken));
+
+  let memberBadgeMap = $derived(buildMemberBadgeMap(appState.members));
 
   let unclaimedCount = $derived(appState.members.filter((m) => !m.user_id).length);
   let visibleStackMembers = $derived(appState.members.slice(0, MAX_STACK_AVATARS));
@@ -780,8 +782,12 @@
       >
         <span class="avatar-stack" aria-hidden="true">
           {#each visibleStackMembers as member (member.id)}
-            <span class="inv-avatar {!member.user_id ? 'unclaimed' : ''}">
-              {getInitials(member.display_name)}
+            {const badge = $derived(memberBadgeMap.get(member.id) ?? FALLBACK_MEMBER_BADGE)}
+            <span
+              class="inv-avatar {!member.user_id ? 'unclaimed' : ''}"
+              style={member.user_id ? badge.style : undefined}
+            >
+              {badge.initials}
             </span>
           {/each}
           {#if overflowMemberCount > 0}
@@ -810,9 +816,13 @@
         <div class="roster-clip">
           <div class="roster-list">
             {#each appState.members as member (member.id)}
+              {const badge = $derived(memberBadgeMap.get(member.id) ?? FALLBACK_MEMBER_BADGE)}
               <div class="inv-member-row">
-                <span class="inv-avatar {!member.user_id ? 'unclaimed' : ''}">
-                  {getInitials(member.display_name)}
+                <span
+                  class="inv-avatar {!member.user_id ? 'unclaimed' : ''}"
+                  style={member.user_id ? badge.style : undefined}
+                >
+                  {badge.initials}
                 </span>
 
                 <div class="inv-member-meta">
@@ -1378,9 +1388,9 @@
     justify-content: center;
     font-size: 9.5px;
     font-weight: 600;
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-    border: 1px solid var(--bg-hover);
+    background: var(--av-bg);
+    color: var(--av-ink);
+    border: 1px solid var(--av-ring);
   }
 
   .inv-avatar.unclaimed {

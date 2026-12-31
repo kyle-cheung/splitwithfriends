@@ -189,7 +189,6 @@
       : false,
   );
   let autoCollapsedForCompact = false;
-  let rightPanelModeBeforeInspect: 'balances' | 'hidden' = 'balances';
 
   let activeGroup = $derived(appState.activeGroup);
   let currentMemberId = $derived(appState.currentMember?.id ?? null);
@@ -756,12 +755,9 @@
   }
 
   function handleCloseInspector(): void {
-    if (compactDesktop && rightPanelModeBeforeInspect === 'hidden') {
-      blurIfInsideRightPanel();
-      appState.setRightPanelMode('hidden');
-    } else {
-      appState.inspectExpense(null);
-    }
+    autoCollapsedForCompact = false;
+    blurIfInsideRightPanel();
+    appState.setRightPanelMode('hidden');
   }
 
   async function focusQuickAdd(): Promise<void> {
@@ -903,9 +899,6 @@
     pendingFocusFirstExpense = false;
     appState.lastCreatedExpenseId = null;
     appState.setFocusedExpenseById(expense.id);
-    if (appState.rightPanelMode !== 'inspector') {
-      rightPanelModeBeforeInspect = appState.rightPanelMode;
-    }
     appState.inspectExpense(expense.id);
     if (isMobileViewport()) {
       mobilePanel = 'expense';
@@ -1833,7 +1826,7 @@
             settlements={appState.settlements}
             saving={savingExpense}
             syncVersion={appState.lastGroupSyncAt}
-            backLabel={closeSheet ? 'Expenses' : 'Balances'}
+            backLabel="Expenses"
             onClose={closeSheet ?? handleCloseInspector}
             onUpdateExpense={handleUpdateExpense}
             onDeleteExpense={handleDeleteExpense}

@@ -15,6 +15,7 @@
     amountPlaceholder,
   } from '../currency';
   import type { EditState } from '../editState';
+  import { buildMemberBadgeMap, FALLBACK_MEMBER_BADGE } from '../memberBadges';
   import { confirmDiscard } from '../overlays/stack.svelte';
   import { activePaymentsFor, includesFutureMembers, remainingShareMinor } from '../payments';
   import { extractErrorMessage, getPaymentMethodLabel } from '../stores/app.svelte';
@@ -112,7 +113,7 @@
     saving = false,
     syncVersion = 0,
     forceMobile = false,
-    backLabel = 'Balances',
+    backLabel = 'Expenses',
     hideBackfillNotice = false,
     hideBackfill = false,
     hideHistory = false,
@@ -586,6 +587,8 @@
     return `1 ${expense.paid_currency} = ${formatted} ${expense.settle_currency}`;
   });
 
+  let memberBadgeMap = $derived(buildMemberBadgeMap(members));
+
   let participantRows = $derived.by(() =>
     (expense.splits ?? []).map((sp) => {
       const isPayer = sp.member_id === expense.paid_by_member_id;
@@ -602,6 +605,7 @@
         isPaid,
         pctLabel,
         displayName: memberDisplayName(sp.member_id, sp.member_name),
+        badge: memberBadgeMap.get(sp.member_id) ?? FALLBACK_MEMBER_BADGE,
       };
     }),
   );
@@ -756,7 +760,7 @@
           <span>Edit</span>
         {/if}
       </button>
-      <kbd class="ei-desktop-only" title="Press Esc to return to Balances">Esc</kbd>
+      <kbd class="ei-desktop-only" title="Press Esc to close">Esc</kbd>
     </div>
   </header>
 
@@ -1033,20 +1037,25 @@
             {#each participantRows as row (row.sp.member_id)}
               <div class="ei-part-row">
                 <div class="ei-part-left">
-                  <span class="ei-part-name" title={row.displayName}>
-                    {row.displayName}
+                  <span class="ei-part-avatar" style={row.badge.style} aria-hidden="true">
+                    {row.badge.initials}
                   </span>
-                  <span class="ei-part-share mono-num">
-                    {formatMinor(row.sp.share_minor, expense.settle_currency)}
-                    {#if row.pctLabel}
-                      <span class="ei-part-pct">({row.pctLabel})</span>
-                    {/if}
-                    {#if row.sp.paid_minor > 0 && row.sp.paid_minor !== row.sp.share_minor}
-                      <span class="ei-part-partial">
-                        · {formatMinor(row.sp.paid_minor, expense.settle_currency)} paid
-                      </span>
-                    {/if}
-                  </span>
+                  <div class="ei-part-text">
+                    <span class="ei-part-name" title={row.displayName}>
+                      {row.displayName}
+                    </span>
+                    <span class="ei-part-share mono-num">
+                      {formatMinor(row.sp.share_minor, expense.settle_currency)}
+                      {#if row.pctLabel}
+                        <span class="ei-part-pct">({row.pctLabel})</span>
+                      {/if}
+                      {#if row.sp.paid_minor > 0 && row.sp.paid_minor !== row.sp.share_minor}
+                        <span class="ei-part-partial">
+                          · {formatMinor(row.sp.paid_minor, expense.settle_currency)} paid
+                        </span>
+                      {/if}
+                    </span>
+                  </div>
                 </div>
 
                 <div class="ei-part-right">
@@ -1583,6 +1592,30 @@
   }
 
   .ei-part-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .ei-part-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    width: 24px;
+    height: 24px;
+    border: 1px solid var(--av-ring);
+    border-radius: 50%;
+    background: var(--av-bg);
+    color: var(--av-ink);
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .ei-part-text {
     display: flex;
     flex-direction: column;
     gap: 1px;

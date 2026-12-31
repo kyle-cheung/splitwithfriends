@@ -263,8 +263,7 @@
     peerId: string;
     displayName: string;
     rawDisplayName: string;
-    avatarColor: string;
-    unclaimed: boolean;
+    avatarStyle: string;
     initials: string;
     items: CounterpartyTransferItem[];
     convertedNetMinor: number;
@@ -286,8 +285,7 @@
     member: UnifiedMemberSummary;
     breakdownId: string;
     isYou: boolean;
-    avatarColor: string;
-    unclaimed: boolean;
+    avatarStyle: string;
     initials: string;
     primaryAmountText: string;
     primaryAmountPrefix: string;
@@ -445,8 +443,7 @@
         peerId: bucket.peerId,
         displayName,
         rawDisplayName: bucket.rawDisplayName,
-        avatarColor: badge?.dot ?? FALLBACK_MEMBER_BADGE.dot,
-        unclaimed: badge?.unclaimed ?? false,
+        avatarStyle: badge?.style ?? FALLBACK_MEMBER_BADGE.style,
         initials: badge?.initials ?? getInitials(bucket.rawDisplayName),
         items: sortedItems,
         convertedNetMinor,
@@ -712,8 +709,7 @@
       member: m,
       breakdownId: breakdownDomId(m.member_id),
       isYou,
-      avatarColor: badge?.dot ?? FALLBACK_MEMBER_BADGE.dot,
-      unclaimed: badge?.unclaimed ?? false,
+      avatarStyle: badge?.style ?? FALLBACK_MEMBER_BADGE.style,
       initials: badge?.initials ?? getInitials(m.display_name),
       primaryAmountText,
       primaryAmountPrefix,
@@ -1851,8 +1847,8 @@
   <div class="bp-ledger-row">
     <div class="bp-ledger-main">
       <span
-        class={['bp-peer-avatar', peer.unclaimed && 'unclaimed']}
-        style="--peer-color: {peer.avatarColor}"
+        class="bp-peer-avatar"
+        style={peer.avatarStyle}
         aria-hidden="true"
       >
         {peer.initials}
@@ -2111,9 +2107,22 @@
   class="bp-root {forceMobile ? 'bp-force-mobile' : ''} {compact ? 'bp-compact' : ''}"
 >
   <!-- Panel Header -->
-  <header class="bp-header" data-sheet-drag>
+  <header class={['bp-header', !effectiveMobile && onClose && 'bp-header-collapsible']} data-sheet-drag>
     <div class="bp-header-left">
-      <span class="bp-title">Balances</span>
+      {#if !effectiveMobile && onClose}
+        <button
+          type="button"
+          class="bp-title bp-title-btn"
+          aria-label="Balances, hide panel"
+          title="Hide balances (B)"
+          onclick={onClose}
+        >
+          <Icon name="chevron-left" size={14} strokeWidth={2} />
+          Balances
+        </button>
+      {:else}
+        <span class="bp-title">Balances</span>
+      {/if}
       {#if headerSpendInfo.hasSpend}
         {#if headerSpendInfo.extraCount > 0}
           <button
@@ -2241,15 +2250,7 @@
                 onclick={() => void handleRowClick(row.member.member_id)}
               >
                 <span class="bp-member-left">
-                  <span class={['bp-avatar', row.unclaimed && 'unclaimed']} aria-hidden="true">
-                    <span class="bp-avatar-initials">{row.initials}</span>
-                    {#if !row.unclaimed}
-                      <span
-                        class="bp-avatar-dot"
-                        style="background: {row.avatarColor}"
-                      ></span>
-                    {/if}
-                  </span>
+                  <span class="bp-avatar" style={row.avatarStyle} aria-hidden="true">{row.initials}</span>
                   <span class="bp-member-identity">
                     <span class="bp-member-name-row">
                       <span class="bp-member-name" title={row.member.display_name}>
@@ -2564,11 +2565,20 @@
     flex-shrink: 0;
   }
 
+  .bp-header-collapsible {
+    padding-inline: 8px 6px;
+    gap: 4px;
+  }
+
   .bp-header-left {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
+  }
+
+  .bp-header-collapsible .bp-header-left {
+    gap: 5px;
   }
 
   .bp-title {
@@ -2577,6 +2587,21 @@
     letter-spacing: -0.01em;
     color: var(--ink-primary);
     flex-shrink: 0;
+  }
+
+  .bp-title-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    margin-left: -4px;
+    padding: 0 3px;
+    border-radius: var(--radius-sm);
+    transition: background var(--dur-fast) ease;
+  }
+
+  .bp-title-btn:hover {
+    background: var(--bg-hover);
   }
 
   .bp-total-spend {
@@ -2603,6 +2628,15 @@
       background var(--dur-fast) ease,
       border-color var(--dur-fast) ease,
       color var(--dur-fast) ease;
+  }
+
+  .bp-header-collapsible .bp-total-spend-btn {
+    padding-inline: 4px;
+  }
+
+  .bp-header-collapsible .bp-total-spend-btn > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .bp-total-spend-btn:hover {
@@ -2711,6 +2745,12 @@
     transition:
       background var(--dur-fast) ease,
       color var(--dur-fast) ease;
+  }
+
+  .bp-header-collapsible .bp-close-btn {
+    flex-shrink: 0;
+    gap: 4px;
+    padding-inline: 4px;
   }
 
   .bp-close-btn:hover {
@@ -2891,48 +2931,25 @@
     flex: 1;
   }
 
-  .bp-avatar {
-    position: relative;
-    width: 24px;
-    height: 24px;
+  .bp-avatar,
+  :global(.bp-peer-avatar) {
     border-radius: 50%;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
+    background: var(--av-bg);
+    color: var(--av-ink);
+    border: 1px solid var(--av-ring);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-  }
-
-  .bp-avatar.unclaimed {
-    border: 1px dashed #9ca3af;
-  }
-
-  .bp-avatar-initials {
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: -0.02em;
     line-height: 1;
   }
 
-  .bp-avatar-dot {
-    position: absolute;
-    right: -1px;
-    bottom: -1px;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    border: 1.5px solid #fafbfc;
-  }
-
-  .bp-member-btn:hover .bp-avatar-dot,
-  .bp-member-btn.active .bp-avatar-dot {
-    border-color: var(--bg-canvas);
-  }
-
-  .bp-member-btn.pinned .bp-avatar-dot {
-    border-color: var(--bg-selected);
+  .bp-avatar {
+    width: 24px;
+    height: 24px;
   }
 
   .bp-member-identity {
@@ -3253,25 +3270,6 @@
   :global(.bp-peer-avatar) {
     width: 22px;
     height: 22px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    line-height: 1;
-    background: var(--bg-subtle);
-    background: color-mix(in srgb, var(--peer-color, #6b7280) 12%, #ffffff);
-    color: var(--ink-secondary);
-    color: color-mix(in srgb, var(--peer-color, #6b7280) 76%, #111827);
-  }
-
-  :global(.bp-peer-avatar.unclaimed) {
-    background: var(--bg-subtle);
-    border: 1px dashed #9ca3af;
-    color: var(--ink-secondary);
   }
 
   :global(.bp-peer-name) {
