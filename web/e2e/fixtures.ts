@@ -25,7 +25,7 @@ export class Api {
     private origin: string,
   ) {}
 
-  async call<T>(method: 'GET' | 'POST' | 'PATCH', path: string, data?: unknown): Promise<T> {
+  async call<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH', path: string, data?: unknown): Promise<T> {
     const res = await this.request.fetch(`/api/v1${path}`, {
       method,
       data,

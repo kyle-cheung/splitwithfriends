@@ -11,6 +11,10 @@ export function remainingShareMinor(split: Pick<ExpenseSplit, 'share_minor' | 'p
   return Math.max(0, split.share_minor - split.paid_minor);
 }
 
+export function isFullyPaid(split: Pick<ExpenseSplit, 'share_minor' | 'paid_minor'>): boolean {
+  return split.paid_minor > 0 && remainingShareMinor(split) === 0;
+}
+
 /** Active payments made for one expense, including any sent to a previous payer. */
 export function activePaymentsFor(expenseId: string, settlements: Settlement[]): Settlement[] {
   return settlements.filter((s) => s.expense_id === expenseId && !s.voided_at);
