@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import GlassButton from './glass/GlassButton.svelte';
   import { getGoogleAuthStartUrl } from '../api/client';
   import { detectHomeCurrency } from '../detectCurrency';
 
@@ -7,8 +8,8 @@
     nextPath?: string;
     disabled?: boolean;
     compact?: boolean;
-    variant?: 'primary' | 'outline';
-    pill?: boolean;
+    /** `glass` is a GlassButton, so the parent sets its size. */
+    variant?: 'glass' | 'outline';
     label?: string;
     /** Default currency for a new account; detected from the browser when omitted. */
     currency?: string;
@@ -19,7 +20,6 @@
     disabled = false,
     compact = false,
     variant = 'outline',
-    pill = false,
     label = 'Continue with Google',
     currency,
   }: Props = $props();
@@ -61,13 +61,8 @@
   }
 </script>
 
-<button
-  type="button"
-  class="google-btn {variant === 'primary' ? 'variant-primary' : 'variant-outline'} {compact ? 'compact' : ''} {pill ? 'pill' : ''}"
-  disabled={disabled || redirecting}
-  onclick={handleContinueWithGoogle}
->
-  <span class="google-mark-wrap" aria-hidden="true">
+{#snippet content()}
+  <span class={['google-mark-wrap', variant === 'glass' && 'on-disc']} aria-hidden="true">
     <svg
       class="google-mark"
       width="16"
@@ -94,14 +89,33 @@
     </svg>
   </span>
   <span>{redirecting ? 'Redirecting to Google…' : label}</span>
-</button>
+{/snippet}
+
+{#if variant === 'glass'}
+  <GlassButton disabled={disabled || redirecting} onclick={handleContinueWithGoogle}>
+    {@render content()}
+  </GlassButton>
+{:else}
+  <button
+    type="button"
+    class={['google-btn', { compact }]}
+    disabled={disabled || redirecting}
+    onclick={handleContinueWithGoogle}
+  >
+    {@render content()}
+  </button>
+{/if}
 
 <style>
   .google-btn {
     width: 100%;
     height: 42px;
     padding: 0 16px;
+    border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    box-shadow: var(--shadow-xs);
     font-size: 13.5px;
     font-weight: 500;
     letter-spacing: -0.01em;
@@ -116,52 +130,12 @@
       transform var(--dur-fast) ease;
   }
 
-  .google-btn.pill {
-    height: 44px;
-    border-radius: var(--radius-full);
-  }
-
   .google-btn.compact {
     height: 36px;
     font-size: 12.5px;
   }
 
-  .google-btn.variant-primary {
-    border: 1px solid #0b111d;
-    background: var(--action-primary);
-    color: var(--ink-inverse);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.14),
-      0 2px 6px -2px rgba(17, 24, 39, 0.3);
-  }
-
-  .google-btn.variant-primary:hover:not(:disabled) {
-    background: var(--action-primary-hover);
-  }
-
-  .google-btn.variant-primary .google-mark-wrap {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: #ffffff;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .google-btn.variant-primary .google-mark {
-    width: 13px;
-    height: 13px;
-  }
-
-  .google-btn.variant-outline {
-    border: 1px solid var(--border-strong);
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
-    box-shadow: var(--shadow-xs);
-  }
-
-  .google-btn.variant-outline:hover:not(:disabled) {
+  .google-btn:hover:not(:disabled) {
     background: var(--bg-sidebar);
     border-color: #9ca3af;
   }
@@ -191,10 +165,22 @@
     flex-shrink: 0;
   }
 
+  /* Google's colours need white behind them on dark glass */
+  .on-disc {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: #ffffff;
+  }
+
+  .on-disc .google-mark {
+    width: 14px;
+    height: 14px;
+  }
+
   @media (max-width: 767px) {
     .google-btn,
-    .google-btn.compact,
-    .google-btn.pill {
+    .google-btn.compact {
       height: 46px;
       font-size: 14px;
     }

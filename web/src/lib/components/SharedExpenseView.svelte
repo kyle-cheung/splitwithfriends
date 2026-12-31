@@ -6,21 +6,27 @@
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
   import PaymentWarningModal from './PaymentWarningModal.svelte';
-  import { APIError, api } from '../api/client';
+  import SignupCodeStep from './SignupCodeStep.svelte';
+  import TurnstileCheck from './TurnstileCheck.svelte';
+  import { APIError, api, isPendingSignup } from '../api/client';
   import { formatMinor, minorToInputString } from '../currency';
   import {
     buildMemberBadgeMap,
     getFallbackBadge,
     type MemberBadge,
   } from '../memberBadges';
+  import { readPendingSignup } from '../pendingSignup';
+  import { signupErrorMessage } from '../signupErrors';
   import {
     appState,
     extractErrorMessage,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
+  import { TurnstileError } from '../turnstile';
   import type {
     GroupMember,
     ItemizedExpenseDetail,
+    PendingSignup,
     Settlement,
     SharedExpenseResponse,
     User,
@@ -109,12 +115,23 @@
   let expenseItemsRef = $state<{ openReceipt: () => void } | null>(null);
 
   // Inline Auth card state
-  let authMode = $state<'login' | 'register'>('login');
+  /** A signup waiting for its emailed code, including one from before a reload. */
+  let pendingSignup = $state<PendingSignup | null>(readPendingSignup());
+  let authMode = $state<'login' | 'register'>(untrack(() => (pendingSignup ? 'register' : 'login')));
   let authName = $state('');
   let authEmail = $state('');
   let authPassword = $state('');
   let authSubmitting = $state(false);
   let authError = $state('');
+  let turnstile = $state<TurnstileCheck | null>(null);
+  let codeStepBusy = $state(false);
+  /** Cloudflare must not see this page until someone chooses email signup by using its form. */
+  let signupFormUsed = $state(false);
+  let codeStep = $state<SignupCodeStep | null>(null);
+  let turnstileSiteKey = $derived(appState.authProviders.turnstile_site_key);
+  let codeStepVisible = $derived(
+    appState.authProviders.password && authMode === 'register' && pendingSignup !== null,
+  );
 
   // Seat picker state
   let joiningSeat = $state(false);
@@ -374,7 +391,9 @@
 
     identityBarEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (!currentUser) {
-      if (authMode === 'register') {
+      if (codeStepVisible) {
+        codeStep?.focus();
+      } else if (authMode === 'register') {
         authNameInputEl?.focus({ preventScroll: true });
       } else {
         authEmailInputEl?.focus({ preventScroll: true });
@@ -409,32 +428,67 @@
       return;
     }
 
+    const submittedMode = authMode;
     authSubmitting = true;
     try {
-      const res =
-        authMode === 'login'
-          ? await api.auth.login({
-              email: trimmedEmail,
-              password: authPassword,
-            })
-          : await api.auth.register({
-              name: trimmedName,
-              email: trimmedEmail,
-              password: authPassword,
-            });
-      authPassword = '';
-      await onAuthenticated(res.user);
-      await loadShared(token, true);
+      if (submittedMode === 'login') {
+        const { user } = await api.auth.login({ email: trimmedEmail, password: authPassword });
+        await finishAuth(user);
+        return;
+      }
+      signupFormUsed = true;
+      await tick();
+      const turnstileToken = await turnstile?.getToken();
+      const res = await api.auth.register({
+        name: trimmedName,
+        email: trimmedEmail,
+        password: authPassword,
+        ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+      });
+      if (isPendingSignup(res)) {
+        pendingSignup = res;
+        return;
+      }
+      await finishAuth(res.user);
     } catch (err) {
-      authError = extractErrorMessage(
-        err,
-        authMode === 'login'
-          ? 'Sign in failed. Check your email and password.'
-          : 'Could not create your account.',
-      );
+      if (submittedMode === 'login') {
+        authError = extractErrorMessage(err, 'Sign in failed. Check your email and password.');
+        return;
+      }
+      turnstile?.reset();
+      // Cancelled means they left the form while the check was running.
+      if (err instanceof TurnstileError && err.reason === 'cancelled') return;
+      authError = signupErrorMessage(err, {
+        googleEnabled: appState.authProviders.google,
+        botCheck: Boolean(turnstileSiteKey),
+      });
     } finally {
       authSubmitting = false;
     }
+  }
+
+  /** Listens for taps and typing, not focus: tapping an item moves focus here without anyone choosing to sign up. */
+  function handleFormUse(): void {
+    if (authMode === 'register') signupFormUsed = true;
+  }
+
+  async function finishAuth(user: User): Promise<void> {
+    authPassword = '';
+    pendingSignup = null;
+    await onAuthenticated(user);
+    await loadShared(token, true);
+  }
+
+  async function verifySignup(verificationId: string, code: string): Promise<void> {
+    const { user } = await api.auth.verifySignup(verificationId, code);
+    await finishAuth(user);
+  }
+
+  /** Back to the form with what was typed. After a reload, only the email is still known. */
+  function restartSignup(reason = ''): void {
+    authEmail = authEmail || (pendingSignup?.email ?? '');
+    pendingSignup = null;
+    authError = reason;
   }
 
   async function handleJoinSeat(seatId?: string): Promise<void> {
@@ -723,6 +777,7 @@
                     type="button"
                     role="tab"
                     aria-selected={authMode === 'login'}
+                    disabled={codeStepBusy}
                     class={[authMode === 'login' && 'se-seg-on']}
                     onclick={() => {
                       authMode = 'login';
@@ -747,7 +802,16 @@
               {/if}
             </div>
 
-            {#if appState.authProviders.google}
+            {#if codeStepVisible && pendingSignup}
+              <SignupCodeStep
+                bind:this={codeStep}
+                bind:pending={pendingSignup}
+                bind:busy={codeStepBusy}
+                verify={verifySignup}
+                onRestart={restartSignup}
+                compact
+              />
+            {:else if appState.authProviders.google}
               <div class="se-oauth-block">
                 <GoogleContinueButton
                   compact
@@ -762,8 +826,13 @@
               {/if}
             {/if}
 
-            {#if appState.authProviders.password}
-              <form class="se-auth-form" onsubmit={handleAuthSubmit}>
+            {#if appState.authProviders.password && !codeStepVisible}
+              <form
+                class="se-auth-form"
+                onsubmit={handleAuthSubmit}
+                onpointerdown={handleFormUse}
+                oninput={handleFormUse}
+              >
                 {#if authMode === 'register'}
                   <input
                     bind:this={authNameInputEl}
@@ -800,7 +869,10 @@
                 {#if authError}
                   <div class="se-inline-err" role="alert">{authError}</div>
                 {/if}
-                <div class="se-auth-foot">
+                <div>
+                  {#if authMode === 'register' && signupFormUsed && turnstileSiteKey}
+                    <TurnstileCheck bind:this={turnstile} siteKey={turnstileSiteKey} />
+                  {/if}
                   <button
                     type="submit"
                     class="btn btn-primary se-auth-submit"
@@ -1415,11 +1487,6 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
-  }
-
-  .se-auth-foot {
-    display: flex;
-    justify-content: flex-end;
   }
 
   .se-auth-submit {

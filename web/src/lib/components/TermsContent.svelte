@@ -56,15 +56,17 @@
 
   <h2 id="your-account">2. Your account</h2>
   <p>
-    Sign in with Google or with an email address and password. Use an email address that belongs to you,
-    keep your password private, and tell us if you think someone else has access.
+    Sign in with Google or with an email address and password. Use an email address that belongs to you:
+    to create an account by email, you enter a code we send there. Keep your password private, and tell us
+    if you think someone else has access.
   </p>
   <p>
     If you sign in with Google using the same verified email address as an existing {LEGAL_CONFIG.productName}
-    account that used a password, we link your Google account to it. Because password signups aren't verified
-    by email, that first-time link also removes the old password, signs out existing sessions, revokes
-    existing API tokens, and clears saved payout details so nobody else can retain access. After linking,
-    use Google to sign in and re-add your payout details in Settings if needed.
+    account that used a password, we link your Google account to it. We now verify email addresses at signup,
+    but older password accounts were never verified. So for every password account, that first-time link also
+    removes the old password, signs out existing sessions, revokes existing API tokens, and clears saved
+    payout details so nobody else can retain access. After linking, use Google to sign in and re-add your
+    payout details in Settings if needed.
   </p>
   <p>
     There is no self-service password reset yet. If you get locked out, email us. We may need to confirm

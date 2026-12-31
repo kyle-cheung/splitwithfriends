@@ -48,6 +48,7 @@
       <li>People in your groups can see what you add there, including your payout handle.</li>
       <li>Receipt photos you scan are sent to an AI provider, and stored by us if the scan succeeds.</li>
       <li>We use Google sign-in only to create your account and sign you in.</li>
+      <li>If you sign up by email, Resend delivers your code and Cloudflare Turnstile checks for bots.</li>
       <li>To get a copy of your data or delete your account, email {LEGAL_CONFIG.contactEmail}.</li>
     </ul>
   </aside>
@@ -56,6 +57,12 @@
   <p>
     <strong>Your account.</strong> Your name and email address. If you use a password, we store a bcrypt
     hash of it, not the password itself.
+  </p>
+  <p>
+    <strong>Email signups you haven't finished.</strong> Until you enter the code we email you, we hold your
+    name, email address, password hash, currency and any payout details you entered, plus a hash of the code.
+    We also keep a short-lived record of when we sent codes to an address, to limit how many it gets. This
+    applies even if someone else typed in your address.
   </p>
   <p>
     <strong>Google sign-in, if you use it.</strong> Your Google account ID, name and email address. If
@@ -262,6 +269,25 @@
           </tr>
         {/if}
         <tr>
+          <td><strong>Cloudflare Turnstile</strong></td>
+          <td>Checking for bots, only if you choose to sign up by email</td>
+          <td>
+            <p>
+            Your IP address and browser and device signals. It runs on the page where you sign up, which can
+            be an invite or bill link page, so it may also see that page's address. See Cloudflare's
+            <a href="https://www.cloudflare.com/turnstile-privacy-policy/" target="_blank" rel="noopener noreferrer">Turnstile Privacy Addendum</a>.</p>
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Resend</strong></td>
+          <td>Emailing your signup code</td>
+          <td>
+            <p>
+            Your email address and the message containing the code. See
+            <a href="https://resend.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">Resend's Privacy Policy</a>.</p>
+          </td>
+        </tr>
+        <tr>
           <td><strong>{aiProviderName}</strong></td>
           <td>Reading receipt photos</td>
           <td>The photo and our standard instructions. We don't attach your name, email address or group.</td>
@@ -357,6 +383,15 @@
           <td>Remembers which group you had open</td>
           <td>Until you sign out or clear your browser data</td>
         </tr>
+        <tr>
+          <td>Unfinished email signup</td>
+          <td>Session storage</td>
+          <td>
+            Keeps the code step open if the page reloads. Holds your email address, a signup ID and code
+            times, never your password.
+          </td>
+          <td>Until you finish or restart signup, or close the tab</td>
+        </tr>
       </tbody>
     </table>
   </div>
@@ -383,6 +418,14 @@
         <tr>
           <td><strong>Account and payout details</strong></td>
           <td>Until you delete your account. You can change or clear payout details at any time in Settings.</td>
+        </tr>
+        <tr>
+          <td><strong>Unfinished email signups</strong></td>
+          <td>They expire after 1 hour, and are deleted during cleanup when someone next signs up by email.</td>
+        </tr>
+        <tr>
+          <td><strong>Record of codes sent to an address</strong></td>
+          <td>Used for 1 hour to limit emails, then deleted during the same cleanup.</td>
         </tr>
         <tr>
           <td><strong>Groups, expenses and repayments</strong></td>

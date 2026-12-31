@@ -22,6 +22,8 @@ func main() {
 
 	cfg := config.Load()
 
+	logSignupConfig(logger, cfg)
+
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		logger.Error("failed to open sqlite store", "db_path", cfg.DBPath, "error", err)
@@ -82,4 +84,19 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("server stopped cleanly")
+}
+
+// logSignupConfig points out email signup settings that leave it off or less protected.
+func logSignupConfig(logger *slog.Logger, cfg config.Config) {
+	if !cfg.PasswordAuthEnabled() {
+		return
+	}
+	switch mode := cfg.SignupMode(); {
+	case mode == config.SignupUnavailable:
+		logger.Error("email signup is off until these variables are set", "missing", cfg.MissingSignupVars())
+	case mode == config.SignupDirect && cfg.IsProduction():
+		logger.Warn("email signup does not verify addresses; set RESEND_API_KEY and EMAIL_FROM to require a code")
+	case mode == config.SignupWithCode && !cfg.TurnstileEnabled() && cfg.IsProduction():
+		logger.Warn("email signup has no bot check; set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY")
+	}
 }

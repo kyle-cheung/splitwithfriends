@@ -31,6 +31,12 @@ type Config struct {
 	ReceiptUserDailyLimit       int
 	ReceiptGlobalDailyLimit     int
 	CloudflareWebAnalyticsToken string
+	ResendAPIKey                string
+	EmailFrom                   string
+	ResendBaseURL               string
+	TurnstileSiteKey            string
+	TurnstileSecretKey          string
+	TurnstileBaseURL            string
 }
 
 // Load reads application configuration from environment variables with sensible defaults.
@@ -99,6 +105,12 @@ func Load() Config {
 		ReceiptUserDailyLimit:       receiptUserDailyLimit,
 		ReceiptGlobalDailyLimit:     receiptGlobalDailyLimit,
 		CloudflareWebAnalyticsToken: cloudflareWebAnalyticsToken,
+		ResendAPIKey:                getEnv("RESEND_API_KEY", ""),
+		EmailFrom:                   getEnv("EMAIL_FROM", ""),
+		ResendBaseURL:               strings.TrimRight(getEnv("RESEND_BASE_URL", "https://api.resend.com"), "/"),
+		TurnstileSiteKey:            getEnv("TURNSTILE_SITE_KEY", ""),
+		TurnstileSecretKey:          getEnv("TURNSTILE_SECRET_KEY", ""),
+		TurnstileBaseURL:            strings.TrimRight(getEnv("TURNSTILE_BASE_URL", "https://challenges.cloudflare.com"), "/"),
 	}
 }
 

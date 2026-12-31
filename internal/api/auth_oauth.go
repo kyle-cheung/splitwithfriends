@@ -36,15 +36,23 @@ type oauthStatePayload struct {
 type authProvidersResponse struct {
 	Google   bool `json:"google"`
 	Password bool `json:"password"`
+	// EmailVerification reports whether signing up by email needs an emailed code.
+	EmailVerification bool   `json:"email_verification"`
+	TurnstileSiteKey  string `json:"turnstile_site_key,omitempty"`
 }
 
 // AuthProviders handles GET /api/v1/auth/providers.
 func (h *AuthHandlers) AuthProviders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	WriteJSON(w, http.StatusOK, authProvidersResponse{
-		Google:   h.googleClient != nil,
-		Password: h.cfg.PasswordAuthEnabled(),
-	})
+	res := authProvidersResponse{
+		Google:            h.googleClient != nil,
+		Password:          h.cfg.PasswordAuthEnabled(),
+		EmailVerification: h.cfg.PasswordAuthEnabled() && h.mailer != nil,
+	}
+	if res.EmailVerification && h.botCheck != nil {
+		res.TurnstileSiteKey = h.cfg.TurnstileSiteKey
+	}
+	WriteJSON(w, http.StatusOK, res)
 }
 
 // GoogleStart handles GET /api/v1/auth/google/start?next=...&currency=...

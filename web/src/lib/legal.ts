@@ -28,7 +28,7 @@ export const LEGAL_CONFIG: LegalConfig = {
   operatorLegalName: 'Kyle Cheung',
   contactEmail: 'support@receiptclub.app',
   domain: 'receiptclub.app',
-  effectiveDate: 'December 30, 2026',
+  effectiveDate: 'December 31, 2026',
   governingLaw: 'California, United States',
   courtLocation: 'San Francisco, California',
   hostingRegion: 'United States (Railway US West)',
