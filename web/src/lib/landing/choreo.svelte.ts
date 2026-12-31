@@ -56,11 +56,20 @@ export interface TipState {
   glideMs: number;
 }
 
+interface WaitEntry {
+  id: ReturnType<typeof setTimeout> | null;
+  remaining: number;
+  startedAt: number;
+  resolve: () => void;
+  reject: (reason: unknown) => void;
+}
+
 export class Choreo {
   tip = $state<TipState>({ x: 268, y: 580, visible: false, down: false, instant: false, glideMs: GLIDE_MS });
 
   #token = 0;
-  #waits = new Map<ReturnType<typeof setTimeout>, (reason: unknown) => void>();
+  #paused = false;
+  #waits = new Set<WaitEntry>();
   #screen: () => HTMLElement | null;
   #phone: () => HTMLElement | null;
 
@@ -69,12 +78,45 @@ export class Choreo {
     this.#phone = phone;
   }
 
+  get isPaused(): boolean {
+    return this.#paused;
+  }
+
+  /** Freezes all pending waits in place so `resume()` can pick up with their remaining time. */
+  pause(): void {
+    if (this.#paused) return;
+    this.#paused = true;
+    const now = Date.now();
+    for (const entry of this.#waits) {
+      if (entry.id !== null) {
+        clearTimeout(entry.id);
+        entry.id = null;
+      }
+      entry.remaining = Math.max(0, entry.remaining - (now - entry.startedAt));
+    }
+  }
+
+  /** Resumes waits frozen by `pause()`. */
+  resume(): void {
+    if (!this.#paused) return;
+    this.#paused = false;
+    const now = Date.now();
+    for (const entry of this.#waits) {
+      entry.startedAt = now;
+      entry.id = setTimeout(() => {
+        this.#waits.delete(entry);
+        entry.resolve();
+      }, entry.remaining);
+    }
+  }
+
   /** Ends the current run now: its pending waits reject instead of waiting for their timers. */
   abort(): void {
+    this.#paused = false;
     this.#token += 1;
-    for (const [id, reject] of this.#waits) {
-      clearTimeout(id);
-      reject(STOP);
+    for (const entry of this.#waits) {
+      if (entry.id !== null) clearTimeout(entry.id);
+      entry.reject(STOP);
     }
     this.#waits.clear();
   }
@@ -153,11 +195,20 @@ export class Choreo {
         reject(STOP);
         return;
       }
-      const id = setTimeout(() => {
-        this.#waits.delete(id);
-        resolve();
-      }, ms);
-      this.#waits.set(id, reject);
+      const entry: WaitEntry = {
+        id: null,
+        remaining: Math.max(0, ms),
+        startedAt: Date.now(),
+        resolve,
+        reject,
+      };
+      this.#waits.add(entry);
+      if (!this.#paused) {
+        entry.id = setTimeout(() => {
+          this.#waits.delete(entry);
+          resolve();
+        }, entry.remaining);
+      }
     });
   }
 

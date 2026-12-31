@@ -80,7 +80,7 @@ export const DINNER_RECEIPT = {
     { description: 'Rigatoni', amount_minor: 2200 },
     { description: 'Margherita pizza', amount_minor: 2400 },
     { description: 'Caesar salad', amount_minor: 2000 },
-    { description: 'Kölsch pitcher', amount_minor: 2400 },
+    { description: 'Sangria pitcher', amount_minor: 2400 },
   ],
   // 10% tax and 20% tip on the $90.00 subtotal: $117.00, so every share is exactly 1.3 times its items
   tax_minor: 900,

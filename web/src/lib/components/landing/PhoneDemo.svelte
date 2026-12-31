@@ -88,6 +88,8 @@
   let swapToken = 0;
   /** Where a swap still fading out is going. Pausing then lands there at once, matching the switcher. */
   let pendingSwapId: LandingScenarioId | null = null;
+  /** Whether the fingertip was shown when Pause froze the run, so Play restores it cleanly. */
+  let tipWasVisibleOnPause = false;
 
   let inspectedExpense = $derived<Expense | null>(
     inspectedExpenseId
@@ -126,6 +128,7 @@
   /** Scripts only open things while playing, so a call while stopped is the visitor's: autoplay must not wipe it. */
   function claimForVisitor(): void {
     if (playing) return;
+    if (choreo.isPaused) stopForTakeover();
     awaitingFirstRun = false;
     looping = false;
   }
@@ -206,9 +209,9 @@
 
   /* ── Autoplay ─────────────────────────────────────────────────────── */
 
-  /** Stops the loop where it is and hands the phone to the visitor. */
-  export function pauseDemo(): void {
-    if (!playing) return;
+  /** Ends the current run permanently and hands the phone to the visitor (takeover or tab switch). */
+  function stopForTakeover(): void {
+    tipWasVisibleOnPause = false;
     choreo.abort();
     finishPendingSwap();
     clearSwap();
@@ -218,6 +221,21 @@
     seenScenarios.add(store.scenarioId);
     playing = false;
     looping = false;
+  }
+
+  /** Pauses the current run in place so pressing Play picks up where it left off. */
+  export function pauseDemo(): void {
+    if (!playing) return;
+    if (pendingSwapId !== null || swapping) {
+      stopForTakeover();
+      return;
+    }
+    tipWasVisibleOnPause = choreo.tip.visible;
+    choreo.pause();
+    choreo.tip.visible = false;
+    choreo.tip.down = false;
+    screenEl?.querySelectorAll('.demo-press').forEach((el) => el.classList.remove('demo-press'));
+    playing = false;
   }
 
   function clearSwap(): void {
@@ -334,6 +352,12 @@
 
   export function replayDemo(): void {
     looping = !prefersReducedMotion();
+    if (choreo.isPaused) {
+      playing = true;
+      choreo.tip.visible = tipWasVisibleOnPause;
+      choreo.resume();
+      return;
+    }
     void startScenario(store.scenarioId as LandingScenarioId);
   }
 
@@ -347,7 +371,7 @@
       void startScenario(id);
       return;
     }
-    pauseDemo();
+    stopForTakeover();
     activeScenarioId = id;
     swapScenarioNow(id);
   }
@@ -449,7 +473,7 @@
       if (e.type === 'focusin' && Date.now() - lastWindowKeydownAt > 140) return;
       // Before the first run, too: the visitor got there first, so autoplay must not start over their work
       awaitingFirstRun = false;
-      if (playing) pauseDemo();
+      if (playing || choreo.isPaused) stopForTakeover();
       else looping = false;
     };
     const takeoverEvents = ['pointerdown', 'keydown', 'click', 'focusin'] as const;

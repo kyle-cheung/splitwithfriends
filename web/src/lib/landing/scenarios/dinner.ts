@@ -6,16 +6,16 @@ import type { DemoStage, ScenarioDef } from './index';
 
 /**
  * Who had each dish on `DINNER_RECEIPT`, by its name on the receipt, in the order the script taps them: one person,
- * two, everyone with one tap on `All`, then three of four (Kat skipped the beer).
+ * two, everyone with one tap on `All`, then `All` minus Kat on the pitcher.
  */
-const CLAIMS: ReadonlyArray<[item: string, who: ReadonlyArray<string> | 'all']> = [
-  ['Rigatoni', ['m-you']],
-  ['Margherita pizza', ['m-carol', 'm-kat']],
-  ['Caesar salad', 'all'],
-  ['Kölsch pitcher', ['m-you', 'm-carol', 'm-bahja']],
+const CLAIMS: ReadonlyArray<[item: string, taps: ReadonlyArray<string>]> = [
+  ['Rigatoni', ['ei-claim-m-you']],
+  ['Margherita pizza', ['ei-claim-m-carol', 'ei-claim-m-kat']],
+  ['Caesar salad', ['ei-claim-all']],
+  ['Sangria pitcher', ['ei-claim-all', 'ei-claim-m-kat']],
 ];
-/** The camera's light sweep, plus the items sheet sliding up and a moment to read it. */
-const READ_RECEIPT_MS = 1050;
+/** The camera's 1050ms light sweep, plus the items sheet's 260ms slide-up and a beat to read it before measuring coordinates. */
+const READ_RECEIPT_MS = 1500;
 /** A short glide and beat between taps on the same row, then a slightly longer beat before the next item. */
 const CLAIM_GLIDE_MS = 260;
 const CLAIM_BEAT_MS = 120;
@@ -86,9 +86,8 @@ async function script(run: DemoRun, stage: DemoStage): Promise<void> {
   const sheet = run.find('ei-finalize').closest<HTMLElement>('[role="dialog"]');
   if (!sheet) throw STOP;
   let first = true;
-  for (const [item, who] of CLAIMS) {
+  for (const [item, hooks] of CLAIMS) {
     const row = itemRow(sheet, item);
-    const hooks = who === 'all' ? ['ei-claim-all'] : who.map((id) => `ei-claim-${id}`);
     for (const [i, hook] of hooks.entries()) {
       // The first tap glides in at the normal pace, which leaves the items a moment to be read
       await claim(run, row, hook, {

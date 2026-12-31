@@ -101,7 +101,7 @@ for (const { name, use } of VIEWPORTS) {
 
       await expect(camera(page)).toBeVisible({ timeout: 20_000 });
       await expect(camera(page).getByText('Sample receipt', { exact: true })).toBeVisible();
-      await expect(camera(page)).toContainText('Kölsch pitcher');
+      await expect(camera(page)).toContainText('Sangria pitcher');
       await expect(camera(page)).toContainText(/Subtotal\s*90\.00/);
       await expect(camera(page)).toContainText(/Total\s*117\.00/);
       await expect(camera(page)).not.toContainText('Truffle gnocchi');
@@ -112,6 +112,11 @@ for (const { name, use } of VIEWPORTS) {
       await expect(share(page, 'You')).toHaveText('$117.00');
       // Still a draft: nothing in the list until Add expense
       await expect(rows(page)).toHaveCount(0);
+      // First claim must visually land on Rigatoni's YO button (after the sheet finishes sliding up), never Margherita
+      const rigatoniYou = claim(page, 'Rigatoni', 'm-you');
+      const pizzaCarol = claim(page, 'Margherita pizza', 'm-carol');
+      await expect(rigatoniYou).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+      await expect(pizzaCarol).toHaveAttribute('aria-pressed', 'false');
       // Totals follow each tap, from the real split math: Rigatoni is yours, Carol and Kat split the pizza,
       // everyone shares the salad, and Kat skipped the pitcher
       await expect(share(page, 'Kat')).toHaveText('$22.10', { timeout: 10_000 });
@@ -181,7 +186,7 @@ test('after taking over, assigning items changes the totals and Add expense puts
   await expect(receipt(page)).toBeVisible();
   await expect(finalize(page)).toHaveCount(0);
   await expect(phoneScreen(page).getByRole('dialog', { name: 'Expense details' })).toHaveCount(0);
-  await receipt(page).locator('[data-demo^="ei-item-"]').filter({ hasText: 'Kölsch pitcher' }).locator('[data-demo="ei-claim-all"]').click();
+  await receipt(page).locator('[data-demo^="ei-item-"]').filter({ hasText: 'Sangria pitcher' }).locator('[data-demo="ei-claim-all"]').click();
   await expect(share(page, 'Carol')).toHaveText('$7.80');
 
   // Escape closes the items, as it does the phone's other sheets, wherever focus is
@@ -242,5 +247,25 @@ test('a tap on the items while the demo plays hands them over', async ({ page })
   await expect(share(page, 'Kat')).toHaveText('$28.60');
   await expect(share(page, 'You')).toHaveText('$88.40');
   await expect(finalize(page)).toBeVisible();
+  await expectNoLeaks(page, leaks);
+});
+
+test('first scripted tap lands visually on Rigatoni YO, not Margherita', async ({ page }) => {
+  test.setTimeout(40_000);
+  const leaks = await openLanding(page);
+  await expect(receipt(page)).toBeVisible({ timeout: 20_000 });
+
+  const rigatoniYou = claim(page, 'Rigatoni', 'm-you');
+  const tip = page.locator('.phone-tip');
+  // Wait for the fingertip press on Rigatoni's YO button (it adds .demo-press while pressing)
+  await expect(rigatoniYou).toHaveClass(/demo-press/, { timeout: 10_000 });
+
+  const [tipBox, btnBox] = [await box(tip), await box(rigatoniYou)];
+  const tipCenterY = tipBox.y + tipBox.height / 2;
+  const tipCenterX = tipBox.x + tipBox.width / 2;
+  expect(tipCenterX, 'fingertip X inside Rigatoni YO').toBeGreaterThanOrEqual(btnBox.x - 4);
+  expect(tipCenterX, 'fingertip X inside Rigatoni YO').toBeLessThanOrEqual(btnBox.x + btnBox.width + 4);
+  expect(tipCenterY, 'fingertip Y inside Rigatoni YO').toBeGreaterThanOrEqual(btnBox.y - 4);
+  expect(tipCenterY, 'fingertip Y inside Rigatoni YO').toBeLessThanOrEqual(btnBox.y + btnBox.height + 4);
   await expectNoLeaks(page, leaks);
 });

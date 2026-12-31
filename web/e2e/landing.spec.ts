@@ -299,3 +299,52 @@ test("a finger on the composer's top stops the demo; one on the list doesn't", a
   await expect(playing(page)).toHaveCount(0);
   await expect(sheet(page, 'New expense')).toBeVisible();
 });
+
+test('pausing and pressing play resumes from where it stopped, unless the visitor took over', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto('/');
+  const phone = phoneScreen(page);
+  await phone.scrollIntoViewIfNeeded();
+  await pickScenario(page, 'Night out', 'Night Out');
+
+  const composer = sheet(page, 'New expense');
+  const title = composer.locator('[data-demo="qa-title"]');
+  // Let the script type at least a few characters of "Nightcap", then pause
+  await expect(title).toHaveValue(/^Ni/, { timeout: 20_000 });
+  await page.getByRole('button', { name: 'Pause demo' }).click();
+  await expect(playing(page)).toHaveCount(0);
+  await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
+
+  const pausedValue = await title.inputValue();
+  await page.waitForTimeout(900);
+  // Still frozen in place on the open composer
+  await expect(composer).toBeVisible();
+  await expect(title).toHaveValue(pausedValue);
+
+  // Pressing Play resumes without closing the composer or clearing what was already typed
+  await page.getByRole('button', { name: 'Play demo' }).click();
+  await expect(playing(page)).toHaveCount(1);
+  await expect(composer).toBeVisible();
+  await expect(title).toHaveValue('Nightcap', { timeout: 10_000 });
+  await expect(listRow(page, 'Nightcap')).toBeAttached({ timeout: 20_000 });
+
+  // Pausing and then tapping inside the phone takes over, so Play restarts cleanly
+  await pickScenario(page, 'Dinner', 'Friday dinner');
+  await expect(phone.getByRole('dialog', { name: 'Trattoria Rosa' })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Pause demo' }).click();
+  await expect(playing(page)).toHaveCount(0);
+
+  // Visitor taps inside the phone while paused -> takeover aborts the paused run
+  await phone
+    .getByRole('dialog', { name: 'Trattoria Rosa' })
+    .locator('[data-demo^="ei-item-"]')
+    .filter({ hasText: 'Rigatoni' })
+    .locator('[data-demo="ei-claim-m-kat"]')
+    .click();
+
+  await page.getByRole('button', { name: 'Play demo' }).click();
+  await expect(playing(page)).toHaveCount(1);
+  // Restarted fresh: items sheet closed and camera opens again
+  await expect(phone.getByRole('dialog', { name: 'Trattoria Rosa' })).toBeHidden({ timeout: 5_000 });
+  await expect(phone.getByRole('dialog', { name: 'Scan receipt' })).toBeVisible({ timeout: 15_000 });
+});
