@@ -70,7 +70,10 @@ export function expenseRowText(expense: Expense, viewerId: string | null, payerN
   }
 
   const mine = shares.find((s) => s.member_id === viewerId);
-  if (!mine) return { ...nothing, before: 'You weren’t in this split' };
+  if (!mine) {
+    // While items are left, the viewer may still pick theirs.
+    return { ...nothing, before: hasUnclaimedItems(expense) ? ITEMS_UNCLAIMED : 'You weren’t in this split' };
+  }
   const paid = isFullyPaid(mine);
   return {
     ...nothing,

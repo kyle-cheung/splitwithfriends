@@ -165,6 +165,9 @@ test('mentions unclaimed items once', async ({ page, api }) => {
   await trip.addItemized('Hot pot', 'Alex', [['Mai'], []]);
   await trip.addItemized('Seafood', 'Mai', [['Alex'], []]);
   await trip.addItemized('Brunch', 'Alex', [['Mai'], ['Eric']]);
+  // Alex hasn't picked anything yet, which isn't the same as not being part of it.
+  await trip.addItemized('Karaoke', 'Mai', [['Eric'], []]);
+  await trip.addItemized('Bus', 'Mai', [['Eric'], ['Mai']]);
   await open(page, 'Night market');
 
   const unclaimed = (title: string) => row(page, title).getByText('Some items unclaimed');
@@ -175,6 +178,9 @@ test('mentions unclaimed items once', async ({ page, api }) => {
   await expect(row(page, 'Seafood')).toContainText('Mai lent you CA$20.00');
   await expect(unclaimed('Seafood')).toHaveCount(1);
   await expect(row(page, 'Brunch')).toContainText('You lent CA$40.00');
+  await expect(unclaimed('Karaoke')).toHaveCount(1);
+  await expect(row(page, 'Karaoke')).not.toContainText('You');
+  await expect(row(page, 'Bus')).toContainText('You weren’t in this split');
   await expect(unclaimed('Brunch')).toHaveCount(0);
 });
 
