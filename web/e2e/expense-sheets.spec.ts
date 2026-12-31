@@ -168,7 +168,7 @@ test.describe('from the list', () => {
     await api.addExpense(group, 'Villa', 90000, 1);
     await page.reload();
     await openExpense(page);
-    await expense(page).getByRole('button', { name: /^Record payment/ }).first().click();
+    await expense(page).getByRole('button', { name: /^Record settlement/ }).first().click();
     await page.getByRole('button', { name: /view balances/i }).click();
     await expect(balances(page)).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(1);
@@ -183,7 +183,7 @@ test.describe('from the list', () => {
     await api.addExpense(group, 'Car', 90000, 0);
     await page.reload();
     await openExpense(page);
-    await expense(page).getByRole('button', { name: /^Record payment/ }).first().click();
+    await expense(page).getByRole('button', { name: /^Record settlement/ }).first().click();
     const note = page.getByLabel('Note (optional)');
     await note.fill('Cash');
     await page.getByRole('button', { name: /view balances/i }).click();
@@ -192,6 +192,64 @@ test.describe('from the list', () => {
     await page.getByRole('button', { name: /view balances/i }).click();
     await prompt(page).getByRole('button', { name: 'Discard' }).click();
     await expect(balances(page)).toBeVisible();
+  });
+
+  test('Settle modal title and viewer disambiguation match who is paying whom', async ({
+    page,
+    api,
+    group,
+  }) => {
+    const selfName = group.members[0].display_name;
+    const payerName = group.members[1].display_name;
+    const otherName = group.members[2].display_name;
+    // Expense paid by group.members[1] split across all three members.
+    await api.addExpense(group, 'Villa', 90000, 1);
+    await page.reload();
+
+    // 1. Someone else paying you (Groceries was paid by self)
+    await openExpense(page, 'Groceries');
+    const settleOther = expense(page).getByRole('button', {
+      name: `Record settlement from ${payerName}`,
+    });
+    await expect(settleOther).toHaveText('Settle');
+    await settleOther.click();
+    const modal = sheet(page, 'Settle this expense');
+    await expect(modal).toBeVisible();
+    await expect(modal.locator('.sm-route-names')).toHaveText(
+      new RegExp(`${payerName}\\s+pays\\s+${selfName} \\(you\\)`),
+    );
+    await expect(modal.getByText('Your payment details')).toBeVisible();
+    await expect(modal.getByText("You haven't saved a payment handle yet.")).toBeVisible();
+    await expect(modal.getByText(`How did ${payerName} settle?`)).toBeVisible();
+    await modal.getByRole('button', { name: 'Cancel' }).click();
+    await expect(modal).toBeHidden();
+    await expense(page).getByRole('button', { name: 'Expenses' }).click();
+
+    // 2. You paying someone else, and recording on behalf of two other members (Villa was paid by payerName)
+    await openExpense(page, 'Villa');
+    await expense(page)
+      .getByRole('button', { name: `Record settlement from ${selfName} (you)` })
+      .click();
+    await expect(modal).toBeVisible();
+    await expect(modal.locator('.sm-route-names')).toHaveText(
+      new RegExp(`${selfName} \\(you\\)\\s+pays\\s+${payerName}`),
+    );
+    await expect(modal.getByText(`Send payment to ${payerName}`)).toBeVisible();
+    await expect(modal.getByText(`${payerName} hasn't saved a payment handle yet.`)).toBeVisible();
+    await expect(modal.getByText('How did you settle?')).toBeVisible();
+    await modal.getByRole('button', { name: 'Cancel' }).click();
+    await expect(modal).toBeHidden();
+
+    await expense(page)
+      .getByRole('button', { name: `Record settlement from ${otherName}` })
+      .click();
+    await expect(modal).toBeVisible();
+    await expect(modal.locator('.sm-route-names')).toHaveText(
+      new RegExp(`${otherName}\\s+pays\\s+${payerName}`),
+    );
+    await expect(modal.locator('.sm-route-names')).not.toContainText('(you)');
+    await expect(modal.getByText(`Payment details for ${payerName}`)).toBeVisible();
+    await expect(modal.getByText(`How did ${otherName} settle?`)).toBeVisible();
   });
 
   test('header and form controls are at least 44px', async ({ page }) => {
@@ -397,7 +455,7 @@ test.describe('itemized', () => {
 
   test('a paid one can still be deleted from the menu', async ({ page, api, group }) => {
     await expense(page).getByRole('button', { name: /^Jay · tap to add/ }).first().click();
-    await expect(expense(page).getByRole('button', { name: 'Pay', exact: true })).toBeVisible();
+    await expect(expense(page).getByRole('button', { name: 'Settle', exact: true })).toBeVisible();
     const { expenses } = await api.call<{ expenses: { id: string; title: string }[] }>(
       'GET',
       `/groups/${group.id}/expenses`,
@@ -442,7 +500,8 @@ test.describe('itemized', () => {
     await expense(page).getByRole('button', { name: 'Add item' }).click();
     const name = expense(page).getByPlaceholder(/item/i).first();
     await name.fill('Mango juice');
-    await expense(page).getByRole('button', { name: 'Pay', exact: true }).click();
+    await expense(page).getByRole('button', { name: 'Settle', exact: true }).click();
+    await expect(sheet(page, 'Settle this expense')).toBeVisible();
     const viewBalances = page.getByRole('button', { name: /view balances/i });
     await viewBalances.click();
     await prompt(page).getByRole('button', { name: 'Keep editing' }).click();

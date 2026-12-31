@@ -2154,7 +2154,7 @@
                   onSettleMember(row.member.id, row.remainingMinor);
                 }}
               >
-                Pay
+                Settle
               </button>
             {/if}
           </div>

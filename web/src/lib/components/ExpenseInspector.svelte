@@ -1067,10 +1067,10 @@
                     <button
                       type="button"
                       class="ei-pay-btn"
-                      aria-label={`Record payment from ${row.displayName}`}
+                      aria-label={`Record settlement from ${row.displayName}`}
                       onclick={() => onSettleSplit(expense, row.sp.member_id)}
                     >
-                      Pay
+                      Settle
                     </button>
                   {:else}
                     <span class="ei-badge muted mono-num">

@@ -127,6 +127,13 @@
   let toMember = $derived(
     context ? (members.find((m) => m.id === context.toMemberId) ?? null) : null,
   );
+  let isFromCurrentUser = $derived(
+    Boolean(fromMember && currentMemberId && fromMember.id === currentMemberId),
+  );
+  let isToCurrentUser = $derived(
+    Boolean(toMember && currentMemberId && toMember.id === currentMemberId),
+  );
+  let canLaunchPaymentApp = $derived(isFromCurrentUser || !currentMemberId);
 
   let recipientPreferredMethod = $derived<RecordedPaymentMethod | null>(
     toMember?.payment_method ? (toMember.payment_method as RecordedPaymentMethod) : null,
@@ -213,7 +220,7 @@
   let amountValidationError = $derived.by<string | null>(() => {
     if (!context) return null;
     if (context.amountMinor <= 0) {
-      return `There's nothing left to ${context.expense ? 'pay for this expense' : 'settle'}.`;
+      return `There's nothing left to ${context.expense ? 'settle for this expense' : 'settle'}.`;
     }
 
     const raw = amountInput.trim();
@@ -257,7 +264,7 @@
       return 'Amount exceeds the maximum supported limit.';
     }
     if (parsedMinorRaw > context.amountMinor) {
-      return `Exceeds the ${formatMinor(context.amountMinor, currency)} left to ${context.expense ? 'pay for this expense' : 'settle'}.`;
+      return `Exceeds the ${formatMinor(context.amountMinor, currency)} left to ${context.expense ? 'settle for this expense' : 'settle'}.`;
     }
     return null;
   });
@@ -415,7 +422,7 @@
       : base;
   });
 
-  // Pills for "How did you pay?": recipient's preferred method (if set and not cash) + Cash, plus PopoverSelect for any other method
+  // Pills for settlement method: recipient's preferred method (if set and not cash) + Cash, plus PopoverSelect for any other method
   let otherMethodOptions = $derived<PopoverSelectOption[]>(
     (['etransfer', 'venmo', 'cashapp', 'zelle'] as RecordedPaymentMethod[])
       .filter((m) => m !== recipientPreferredMethod)
@@ -435,24 +442,42 @@
       validMinor > 0,
   );
 
-  function formatMemberLabel(member: GroupMember | null): string {
-    if (!member) return 'Member';
-    if (
-      member.id === currentMemberId &&
-      member.display_name.trim().toLowerCase() !== 'you'
-    ) {
-      return `${member.display_name} (you)`;
-    }
-    return member.display_name;
+  function memberDisplayName(member: GroupMember | null): string {
+    return member?.display_name ?? 'Member';
   }
 
-  function fromLabel(): string {
-    return formatMemberLabel(fromMember);
+  function showYouSuffix(member: GroupMember | null): boolean {
+    return Boolean(
+      member &&
+        currentMemberId &&
+        member.id === currentMemberId &&
+        member.display_name.trim().toLowerCase() !== 'you',
+    );
   }
 
-  function toLabel(): string {
-    return formatMemberLabel(toMember);
-  }
+  let fromName = $derived(memberDisplayName(fromMember));
+  let toName = $derived(memberDisplayName(toMember));
+  let showFromYouTag = $derived(showYouSuffix(fromMember));
+  let showToYouTag = $derived(showYouSuffix(toMember));
+  let routeVerb = $derived(fromName.trim().toLowerCase() === 'you' ? 'pay' : 'pays');
+
+  let paymentDetailsLabel = $derived.by(() => {
+    if (isToCurrentUser) return 'Your payment details';
+    if (canLaunchPaymentApp) return `Send payment to ${toMember?.display_name ?? 'recipient'}`;
+    return toMember ? `Payment details for ${toMember.display_name}` : 'Recipient payment details';
+  });
+
+  let noHandleMessage = $derived.by(() => {
+    if (isToCurrentUser) return "You haven't saved a payment handle yet.";
+    if (toMember) return `${toMember.display_name} hasn't saved a payment handle yet.`;
+    return 'No payment handle saved yet.';
+  });
+
+  let paymentMethodLabel = $derived.by(() => {
+    if (isFromCurrentUser) return 'How did you settle?';
+    if (fromMember) return `How did ${fromMember.display_name} settle?`;
+    return 'How was this settled?';
+  });
 
   function handleAmountFocus(e: FocusEvent & { currentTarget: HTMLInputElement }): void {
     justFocusedAmount = true;
@@ -543,7 +568,7 @@
   {dirty}
   busy={submitting}
   size="md"
-  title={context?.expense ? 'Pay for this expense' : 'Record settlement'}
+  title={context?.expense ? 'Settle this expense' : 'Record settlement'}
   subtitle={context?.expense ? context.expense.title : group.name}
 >
   {#if context}
@@ -558,9 +583,13 @@
       <!-- Payer -> Recipient Banner -->
       <div class="sm-route">
         <div class="sm-route-names">
-          <span class="sm-person">{fromLabel()}</span>
-          <span class="sm-pays-tag">pays</span>
-          <span class="sm-person">{toLabel()}</span>
+          <span class="sm-person">
+            {fromName}{#if showFromYouTag}{' '}<span class="sm-you-tag">(you)</span>{/if}
+          </span>
+          <span class="sm-pays-tag">{routeVerb}</span>
+          <span class="sm-person">
+            {toName}{#if showToYouTag}{' '}<span class="sm-you-tag">(you)</span>{/if}
+          </span>
         </div>
         <span class="sm-mode-pill">
           {context.expense ? 'Single expense' : 'Balance'}
@@ -651,7 +680,7 @@
 
       <!-- Recipient Payment Method Helper -->
       <div class="sm-field">
-        <span class="sm-label">Send payment to {toMember?.display_name ?? 'recipient'}</span>
+        <span class="sm-label">{paymentDetailsLabel}</span>
 
         {#if recipientPreferredMethod && recipientPreferredMethod !== 'cash' && recipientHandle}
           <div class="sm-helper-card">
@@ -672,7 +701,7 @@
               </div>
 
               <div class="sm-helper-actions">
-                {#if recipientPreferredMethod === 'venmo' && venmoUrl}
+                {#if canLaunchPaymentApp && recipientPreferredMethod === 'venmo' && venmoUrl}
                   {#if disableExternalLinks}
                     <button
                       type="button"
@@ -690,7 +719,7 @@
                       Open Venmo
                     </a>
                   {/if}
-                {:else if recipientPreferredMethod === 'cashapp' && cashAppUrl}
+                {:else if canLaunchPaymentApp && recipientPreferredMethod === 'cashapp' && cashAppUrl}
                   {#if disableExternalLinks}
                     <button
                       type="button"
@@ -756,7 +785,7 @@
               </div>
             {/if}
 
-            {#if (recipientPreferredMethod === 'venmo' && !venmoUrl) || (recipientPreferredMethod === 'cashapp' && !cashAppUrl)}
+            {#if canLaunchPaymentApp && ((recipientPreferredMethod === 'venmo' && !venmoUrl) || (recipientPreferredMethod === 'cashapp' && !cashAppUrl))}
               <div class="sm-currency-note">
                 <Icon name="alert-circle" size={12} />
                 <span>Handle contains unsupported characters for a direct app link.</span>
@@ -780,15 +809,15 @@
         {:else}
           <div class="sm-no-handle">
             <Icon name="info" size={13} />
-            <span>No payment handle saved yet.</span>
+            <span>{noHandleMessage}</span>
           </div>
         {/if}
       </div>
 
-      <!-- How Did You Pay? Pill Selector -->
+      <!-- Settlement Method Pill Selector -->
       <div class="sm-field">
-        <span class="sm-label">How did you pay?</span>
-        <div class="sm-method-pills" role="radiogroup" aria-label="Payment method">
+        <span class="sm-label">{paymentMethodLabel}</span>
+        <div class="sm-method-pills" role="radiogroup" aria-label="Settlement method">
           {#if recipientPreferredMethod && recipientPreferredMethod !== 'cash'}
             <button
               type="button"
@@ -902,6 +931,11 @@
   .sm-person {
     font-weight: 600;
     color: var(--ink-primary);
+  }
+
+  .sm-you-tag {
+    font-weight: 400;
+    color: var(--ink-muted);
   }
 
   .sm-pays-tag {
