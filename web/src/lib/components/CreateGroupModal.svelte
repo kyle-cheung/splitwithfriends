@@ -1158,15 +1158,33 @@
     }
 
     .friend-chip-box {
-      padding: 4px 4px 4px 10px;
+      min-height: 48px;
+      padding: 1px 4px 1px 10px;
+    }
+
+    .friend-chips {
+      row-gap: 0;
+    }
+
+    .friend-chip {
+      height: 34px;
+      margin: 5px 0;
+      padding-right: 0;
+      gap: 0;
+    }
+
+    .friend-chip-remove {
+      width: 44px;
+      height: 44px;
     }
 
     .friend-inline-input {
-      height: 34px;
+      height: 44px;
     }
 
     .friend-box-action {
       height: 36px;
+      margin-bottom: 4px;
       padding: 0 12px;
     }
 
@@ -1203,8 +1221,7 @@
     }
 
     .cg-form :global(.cg-add-currency-select) {
-      min-height: 36px;
-      height: auto;
+      height: 36px;
       padding: 0 10px;
       border-color: var(--border-hairline);
     }

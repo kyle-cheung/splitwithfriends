@@ -929,7 +929,7 @@
     }
 
     .tab-btn {
-      height: 38px;
+      height: 44px;
       font-size: 12px;
     }
 
@@ -947,6 +947,19 @@
 
     .revoke-btn {
       height: 38px;
+    }
+
+    .settings-legal-row {
+      row-gap: 0;
+      padding-top: 4px;
+    }
+
+    .settings-legal-row a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
     }
   }
 </style>

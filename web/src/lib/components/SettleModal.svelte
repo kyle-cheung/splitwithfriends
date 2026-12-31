@@ -1420,4 +1420,25 @@
     border-color: var(--action-primary);
     color: var(--ink-inverse);
   }
+
+  @media (max-width: 767px) {
+    .sm-amount-box,
+    .sm-cur-badge {
+      height: 46px;
+    }
+
+    .sm-amount-input {
+      height: 44px;
+    }
+
+    .sm-method-pills {
+      gap: 8px;
+    }
+
+    .sm-method-pills .sm-pill,
+    .sm-method-pills :global(.ps-trigger.compact) {
+      height: 36px;
+      padding: 0 12px;
+    }
+  }
 </style>

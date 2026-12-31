@@ -777,6 +777,10 @@
       height: 44px;
     }
 
+    .sb-top-actions {
+      gap: 8px;
+    }
+
     .cmd-trigger {
       height: 36px;
       padding: 0 10px;
