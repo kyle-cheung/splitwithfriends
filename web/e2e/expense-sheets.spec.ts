@@ -157,6 +157,23 @@ test.describe('from the list', () => {
     await expectBackLeaves(page, '/privacy');
   });
 
+  test('"View balances" asks before dropping a half-filled settlement', async ({ page, api, group }) => {
+    // Both people are owed money overall, so settling is allowed but comes with a heads-up.
+    await api.addExpense(group, 'Villa', 90000, 1);
+    await api.addExpense(group, 'Car', 90000, 0);
+    await page.reload();
+    await openExpense(page);
+    await expense(page).getByRole('button', { name: 'Settle' }).first().click();
+    const note = page.getByLabel('Note (optional)');
+    await note.fill('Cash');
+    await page.getByRole('button', { name: /view balances/i }).click();
+    await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+    await expect(note).toHaveValue('Cash');
+    await page.getByRole('button', { name: /view balances/i }).click();
+    await prompt(page).getByRole('button', { name: 'Discard' }).click();
+    await expect(balances(page)).toBeVisible();
+  });
+
   test('header and form controls are at least 44px', async ({ page }) => {
     const tooSmall = (root: Locator, selector: string) =>
       root.locator(selector).evaluateAll((els) =>
@@ -265,6 +282,27 @@ test.describe('editing', () => {
     await expectBackLeaves(page, '/privacy');
   });
 
+  test("saving a title keeps an amount someone else changed meanwhile", async ({ page, api, group }) => {
+    const expenses = () =>
+      api.call<{ expenses: { id: string; title: string; settle_amount_minor: number }[] }>(
+        'GET',
+        `/groups/${group.id}/expenses`,
+      );
+    const { id } = (await expenses()).expenses.find((e) => e.title === 'Groceries')!;
+    await api.call('PATCH', `/expenses/${id}`, {
+      paid_amount_minor: 9000,
+      settle_amount_minor: 9000,
+      split_type: 'equal',
+      split_scope: 'all_group',
+      splits: group.members.map((m) => ({ member_id: m.id })),
+    });
+    await expense(page).getByLabel('Title').fill('Weekly shop');
+    await expense(page).getByRole('button', { name: 'Save changes' }).click();
+    await expect(expense(page).getByRole('heading', { name: 'Weekly shop' })).toBeVisible();
+    const saved = (await expenses()).expenses.find((e) => e.id === id)!;
+    expect(saved).toMatchObject({ title: 'Weekly shop', settle_amount_minor: 9000 });
+  });
+
   test('the save bar and the focused field stay above the keyboard', async ({ page }) => {
     await settled(expense(page));
     await expense(page).getByLabel('Date').focus();
@@ -333,6 +371,21 @@ test.describe('itemized', () => {
     await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
     await historyDepth(page, 0);
     await expectBackLeaves(page, '/privacy');
+  });
+
+  test('a half-typed person asks before the menu closes', async ({ page }) => {
+    await nested['overflow menu'].open(page);
+    await menu(page).getByRole('menuitem', { name: 'Add person' }).click();
+    const name = menu(page).locator('input');
+    await name.fill('Rob');
+    await historyDepth(page, 2);
+    await page.goBack();
+    await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+    await expect(name).toHaveValue('Rob');
+    await page.mouse.click(190, 8);
+    await prompt(page).getByRole('button', { name: 'Discard' }).click();
+    await expect(menu(page)).toBeHidden();
+    await expect(expense(page)).toBeVisible();
   });
 
   test('a half-typed item asks, and survives switching to edit and back', async ({ page }) => {

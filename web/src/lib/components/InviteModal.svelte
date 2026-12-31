@@ -586,7 +586,7 @@
   size="md"
   mobile="sheet"
   dirty={allNamesToSubmit.length > 0}
-  busy={addingMember}
+  busy={addingMember || rotating}
 >
   <div class="inv-content">
     {#if errorMessage}
@@ -845,7 +845,7 @@
   </div>
 
   {#snippet footer({ close })}
-    <button type="button" class="btn" disabled={addingMember} onclick={close}>Done</button>
+    <button type="button" class="btn" disabled={addingMember || rotating} onclick={close}>Done</button>
   {/snippet}
 </Modal>
 

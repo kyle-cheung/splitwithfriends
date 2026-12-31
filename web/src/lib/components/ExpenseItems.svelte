@@ -24,6 +24,7 @@
     type MemberBadge,
   } from '../memberBadges';
   import { useOverlay } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
   import type { EditState } from '../editState';
   import type {
     ExpenseItem,
@@ -317,7 +318,12 @@
     open: receiptLightboxOpen && Boolean(detail.receipt_id),
     onClose: () => (receiptLightboxOpen = false),
   }));
-  useOverlay(() => ({ open: menuOpen && showOverflowMenu, onClose: closeMenu }));
+  const menuOverlay = useOverlay(() => ({
+    open: menuOpen && showOverflowMenu,
+    onClose: closeMenu,
+    dirty: mobileViewport.current && addingPerson && newPersonName.trim() !== '',
+    busy: submittingPerson || resettingLink || deletingExpense,
+  }));
   useOverlay(() => ({ open: picker !== null && pickerTarget !== null, onClose: () => (picker = null) }));
   let peopleOpen = $state(false);
   let isNarrowViewport = $state(
@@ -519,9 +525,9 @@
     };
   });
 
-  // Overflow menu outside click
+  // Overflow menu outside click. As a sheet it has a backdrop, which asks before dropping a typed name.
   $effect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen || isNarrowViewport) return;
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -2522,7 +2528,7 @@
 {#if menuOpen && showOverflowMenu && isNarrowViewport}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div {@attach portal} class="ei-sheet-backdrop" onclick={closeMenu}></div>
+  <div {@attach portal} class="ei-sheet-backdrop" onclick={menuOverlay.requestClose}></div>
   <div
     {@attach portal}
     bind:this={menuEl}
