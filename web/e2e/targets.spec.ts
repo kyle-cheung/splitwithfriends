@@ -224,7 +224,7 @@ for (const width of [393, 360]) {
       await api.addExpense(group, 'Villa', 90000, 1);
       await openApp(page);
       await row(page, 'Groceries').click();
-      await expense(page).getByRole('button', { name: /^Record payment/ }).first().click();
+      await expense(page).getByRole('button', { name: /^Record settlement/ }).first().click();
       await expect(page.getByRole('button', { name: 'View balances' })).toBeVisible();
       await check('settle, heads-up', page.getByRole('dialog').last());
     });
@@ -237,7 +237,7 @@ for (const width of [393, 360]) {
       await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
       await expense(page).getByRole('button', { name: 'Expand 3 units of Bia hoi' }).click();
       await expense(page).getByRole('button', { name: /^Jay · tap to add/ }).first().click();
-      await expect(expense(page).getByRole('button', { name: 'Pay', exact: true })).toBeVisible();
+      await expect(expense(page).getByRole('button', { name: 'Settle', exact: true })).toBeVisible();
       await check('itemized', expense(page));
       await expense(page).getByRole('button', { name: 'More actions' }).click();
       await check('itemized menu', page.getByRole('menu', { name: 'More actions' }));

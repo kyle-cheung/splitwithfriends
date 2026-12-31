@@ -1578,10 +1578,10 @@
                   <button
                     type="button"
                     class="et-settle-kbd-btn"
-                    title={row.quickSettleMemberId === currentMemberId ? 'Pay for this expense (S)' : 'Record payment (S)'}
+                    title={row.quickSettleMemberId === currentMemberId ? 'Settle this expense (S)' : 'Record settlement (S)'}
                     aria-label={row.quickSettleMemberId === currentMemberId
-                      ? `Pay for ${row.expense.title}`
-                      : `Record payment for ${row.expense.title}`}
+                      ? `Settle ${row.expense.title}`
+                      : `Record settlement for ${row.expense.title}`}
                     onclick={(e) => {
                       e.stopPropagation();
                       if (row.quickSettleMemberId) {

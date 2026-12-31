@@ -96,7 +96,7 @@ const amount = (page: Page, title: string): Locator => share(page, title).locato
 const label = (page: Page, title: string): Locator => share(page, title).locator('.et-share-label');
 const breakdown = (page: Page, title: string) => share(page, title).locator('[title]').first().getAttribute('title');
 const settleButton = (page: Page, title: string): Locator =>
-  row(page, title).getByRole('button', { name: /^(Pay for|Record payment for) / });
+  row(page, title).getByRole('button', { name: /^(Settle |Record settlement for )/ });
 
 async function open(page: Page, title: string): Promise<void> {
   await page.goto('/');
@@ -161,9 +161,9 @@ test('says who lent what, in colour, with the breakdown on hover', async ({ page
   await expect(share(page, 'Dinner')).not.toContainText(/[+−-]\s*CA/);
   await expect(share(page, 'Massage')).not.toContainText(/[+−-]\s*CA/);
 
-  await expect(settleButton(page, 'Massage')).toHaveAttribute('title', 'Pay for this expense (S)');
-  await expect(settleButton(page, 'Dinner')).toHaveAttribute('title', 'Record payment (S)');
-  await expect(settleButton(page, 'Museum')).toHaveAttribute('title', 'Record payment (S)');
+  await expect(settleButton(page, 'Massage')).toHaveAttribute('title', 'Settle this expense (S)');
+  await expect(settleButton(page, 'Dinner')).toHaveAttribute('title', 'Record settlement (S)');
+  await expect(settleButton(page, 'Museum')).toHaveAttribute('title', 'Record settlement (S)');
   await expect(settleButton(page, 'Souvenir')).toHaveCount(0);
 
   await expectNoOwing(page);
