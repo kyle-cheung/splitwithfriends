@@ -213,6 +213,7 @@
           <button
             bind:this={splitBtnEl}
             type="button"
+            data-demo="qa-split"
             class="cc-chip cc-chip-split {choices === 'split' ? 'open' : ''} {editor.draft.isValid ? '' : 'invalid'}"
             aria-label="Split: {splitLabel}"
             aria-expanded={choices === 'split'}

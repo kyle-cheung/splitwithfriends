@@ -1,15 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import GlassButton from '../glass/GlassButton.svelte';
   import GlassRim from '../glass/GlassRim.svelte';
   import GlassSegmentedControl from '../glass/GlassSegmentedControl.svelte';
   import GlassSurface from '../glass/GlassSurface.svelte';
   import LegalLinks from '../LegalLinks.svelte';
   import PhoneDemo from './PhoneDemo.svelte';
-  import {
-    createLandingDemoStore,
-    type LandingScenarioId,
-  } from '../../landing/demoStore.svelte';
+  import { createLandingDemoStore } from '../../landing/demoStore.svelte';
+  import { SCENARIOS, type LandingScenarioId } from '../../landing/scenarios';
   import {
     HERO_CTA_LABEL,
     HERO_EXAMPLES,
@@ -23,14 +22,16 @@
     getTokyoMapData,
     MAP_VIEWBOX,
     prefersReducedMotion,
+    type DowntownStop,
   } from '../../landing/maps';
   import { interceptLinkClick } from '../../navigation';
   import { startTypewriter } from '../../landing/typewriter';
 
-  const DEMO_SCENARIOS: readonly { value: LandingScenarioId; label: string }[] = [
-    { value: 'tokyo', label: 'Tokyo trip' },
-    { value: 'night', label: 'Night out' },
-  ];
+  // Three full names don't fit beside the play button on the narrowest phones
+  const narrowSwitcher = new MediaQuery('max-width: 399px');
+  let demoScenarioOptions = $derived(
+    SCENARIOS.map((s) => ({ value: s.id, label: narrowSwitcher.current ? s.shortLabel : s.label })),
+  );
 
   interface Props {
     onStartAuth: (mode: 'login' | 'register', expenseText?: string) => void;
@@ -39,7 +40,7 @@
 
   let { onStartAuth, onNavigateHowItWorks }: Props = $props();
 
-  const store = createLandingDemoStore('tokyo');
+  const store = createLandingDemoStore(SCENARIOS);
   const tokyoMap = getTokyoMapData();
   const downtownMap = getDowntownMapData();
 
@@ -47,7 +48,7 @@
   let phoneDemoRef = $state<{
     replayDemo: () => void;
     pauseDemo: () => void;
-    selectScenario: (id: LandingScenarioId) => void;
+    selectScenario: (id: string) => void;
   } | null>(null);
   let demoPlaying = $state(false);
 
@@ -166,6 +167,29 @@
     <!-- Full-bleed architectural maps behind the right-hand phone stage -->
     <div class="map-backdrop" aria-hidden="true">
       <svg class="map-svg" viewBox={MAP_VIEWBOX}>
+        {#snippet mapStop(stop: DowntownStop)}
+          <circle
+            cx={stop.cx.toFixed(1)}
+            cy={stop.cy.toFixed(1)}
+            r="4.2"
+            fill="#f8f7f6"
+            stroke="#111827"
+            stroke-opacity="0.6"
+            stroke-width="1.4"
+          />
+          <text x={stop.labelX.toFixed(1)} y={stop.labelY.toFixed(1)} text-anchor={stop.textAnchor}>
+            {stop.name}
+          </text>
+          <text
+            class="map-time"
+            x={stop.labelX.toFixed(1)}
+            y={stop.timeY.toFixed(1)}
+            text-anchor={stop.textAnchor}
+          >
+            {stop.time}
+          </text>
+        {/snippet}
+
         <!-- Tokyo Yamanote Map -->
         <g class="map-scene map-tokyo">
           <path
@@ -315,7 +339,8 @@
         </g>
 
         <!-- Downtown Night-Out Map -->
-        <g class="map-scene map-night">
+        <!-- Downtown streets, shared by Friday dinner and Night out -->
+        <g class="map-scene map-streets">
           <clipPath id={downtownMap.upperClipId}>
             <path d={downtownMap.upperClipD} />
           </clipPath>
@@ -397,7 +422,13 @@
             stroke-linecap="round"
             stroke-linejoin="round"
           />
+        </g>
 
+        <g class="map-scene map-dinner">
+          {@render mapStop(downtownMap.dinnerStop)}
+        </g>
+
+        <g class="map-scene map-night">
           <path
             d={downtownMap.routeD}
             fill="none"
@@ -418,30 +449,7 @@
           />
 
           {#each downtownMap.stops as stop (stop.name)}
-            <circle
-              cx={stop.cx.toFixed(1)}
-              cy={stop.cy.toFixed(1)}
-              r="4.2"
-              fill="#f8f7f6"
-              stroke="#111827"
-              stroke-opacity="0.6"
-              stroke-width="1.4"
-            />
-            <text
-              x={stop.labelX.toFixed(1)}
-              y={stop.labelY.toFixed(1)}
-              text-anchor={stop.textAnchor}
-            >
-              {stop.name}
-            </text>
-            <text
-              class="map-time"
-              x={stop.labelX.toFixed(1)}
-              y={stop.timeY.toFixed(1)}
-              text-anchor={stop.textAnchor}
-            >
-              {stop.time}
-            </text>
+            {@render mapStop(stop)}
           {/each}
         </g>
       </svg>
@@ -560,10 +568,10 @@
         <!-- Stacked, the capsule sits mostly on bare paper: the lens would streak the grain -->
         <GlassSurface refract={!isStacked}>
           <GlassSegmentedControl
-            options={DEMO_SCENARIOS}
+            options={demoScenarioOptions}
             value={store.scenarioId}
             label="Live phone demo scenario"
-            onSelect={(id) => phoneDemoRef?.selectScenario(id)}
+            onSelect={(id: LandingScenarioId) => phoneDemoRef?.selectScenario(id)}
           />
 
           <span class="landing-controls-divider" aria-hidden="true"></span>
@@ -717,24 +725,21 @@
     mask-image: linear-gradient(180deg, transparent 0%, #000000 12%, #000000 88%, transparent 100%);
   }
 
+  /* Every scene rests hidden and slightly enlarged; the active scene's layers fade in and settle */
   .map-scene {
+    opacity: 0;
+    transform: scale(1.04);
     transition:
       opacity 1s ease,
       transform 1.4s var(--ease-out);
     transform-origin: 700px 550px;
   }
 
-  .landing-root[data-map='tokyo'] .map-night,
-  .landing-root[data-map='night'] .map-tokyo {
-    opacity: 0;
-  }
-
-  .landing-root[data-map='tokyo'] .map-night {
-    transform: scale(1.05);
-  }
-
-  .landing-root[data-map='night'] .map-tokyo {
-    transform: scale(0.96);
+  .landing-root[data-map='tokyo'] .map-tokyo,
+  .landing-root[data-map='dinner'] :is(.map-streets, .map-dinner),
+  .landing-root[data-map='night'] :is(.map-streets, .map-night) {
+    opacity: 1;
+    transform: none;
   }
 
   .map-svg text {

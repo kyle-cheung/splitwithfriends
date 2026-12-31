@@ -88,7 +88,6 @@
     hideBackfillNotice?: boolean;
     hideBackfill?: boolean;
     hideSettle?: boolean;
-    inertSettle?: boolean;
     hideHistory?: boolean;
     onClose: () => void;
     onUpdateExpense: (
@@ -118,7 +117,6 @@
     hideBackfillNotice = false,
     hideBackfill = false,
     hideSettle = false,
-    inertSettle = false,
     hideHistory = false,
     onClose,
     onUpdateExpense,
@@ -129,7 +127,6 @@
   }: Props = $props();
 
   // Landing demo / read-only mode: payment actions (Pay, Void) can't run here.
-  let disableSettleActions = $derived(hideSettle || inertSettle);
 
   let voidingSettlementId = $state<string | null>(null);
 
@@ -1063,28 +1060,14 @@
                     <span class="ei-badge paid">Paid ✓</span>
                   {:else if row.remaining > 0}
                     {#if !hideSettle}
-                      {#if inertSettle}
-                        <button
-                          type="button"
-                          class="ei-pay-btn ei-pay-inert"
-                          aria-disabled="true"
-                          tabindex={-1}
-                          onclick={(e) => {
-                            e.preventDefault();
-                          }}
-                        >
-                          Pay
-                        </button>
-                      {:else}
-                        <button
-                          type="button"
-                          class="ei-pay-btn"
-                          aria-label={`Record payment from ${row.displayName}`}
-                          onclick={() => onSettleSplit(expense, row.sp.member_id)}
-                        >
-                          Pay
-                        </button>
-                      {/if}
+                      <button
+                        type="button"
+                        class="ei-pay-btn"
+                        aria-label={`Record payment from ${row.displayName}`}
+                        onclick={() => onSettleSplit(expense, row.sp.member_id)}
+                      >
+                        Pay
+                      </button>
                     {/if}
                   {:else}
                     <span class="ei-badge muted mono-num">
@@ -1131,7 +1114,7 @@
                   {/if}
                 </div>
 
-                {#if !disableSettleActions}
+                {#if !hideSettle}
                   <div class="ei-history-action">
                     <button
                       type="button"
@@ -1684,16 +1667,6 @@
     background: var(--action-primary);
     border-color: var(--action-primary);
     color: var(--ink-inverse);
-  }
-
-  .ei-pay-btn.ei-pay-inert {
-    cursor: default;
-  }
-
-  .ei-pay-btn.ei-pay-inert:hover {
-    background: var(--bg-canvas);
-    border-color: var(--border-hairline);
-    color: var(--ink-primary);
   }
 
   /* Payments for this expense */

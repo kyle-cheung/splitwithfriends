@@ -32,7 +32,7 @@
 </script>
 
 {#if !fx.isOpen}
-  <button type="button" class="cfx cfx-closed" onclick={fx.onOpen}>
+  <button type="button" class="cfx cfx-closed" data-demo="qa-fx" onclick={fx.onOpen}>
     <Icon name="arrow-left-right" size={14} />
     <span class="cfx-label">Settle in {fx.settleCurrency}?</span>
     {#if fx.suggestedMinor !== null && fx.suggestedMinor > 0}

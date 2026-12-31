@@ -6,6 +6,8 @@
  * `GroupBalancesResponse` shapes typed directly against `web/src/lib/types.ts`
  * so real production components (`ExpenseTable`, `BalancesPanel`, `QuickAddBar`,
  * `ExpenseInspector`, `SettleModal`) work without modification or API calls.
+ *
+ * It knows nothing about any one scenario: each `landing/scenarios/*.ts` file passes in its own seed.
  */
 
 import { formatMinor, getCurrencyInfo, parseToMinor } from '../currency';
@@ -38,22 +40,11 @@ export type CreateExpenseInput = CreateExpensePayload;
 export type UpdateExpenseInput = UpdateExpensePayload;
 export type CreateSettlementInput = CreateSettlementPayload;
 
-/** Demo scenarios, in the order the landing page plays them. */
-export const LANDING_SCENARIO_IDS = ['tokyo', 'night'] as const;
-export type LandingScenarioId = (typeof LANDING_SCENARIO_IDS)[number];
-
 export interface LandingDemoToast {
   id: number;
   message: string;
   undoable: boolean;
   kind: 'success' | 'error' | 'info';
-}
-
-export interface DemoActionScript {
-  title: string;
-  amount: string;
-  currency: string;
-  paidByMemberId: string;
 }
 
 export interface SimpleTransfer {
@@ -74,15 +65,20 @@ export class DemoSettlementError extends Error {
   }
 }
 
+/** What the store needs from a scenario: its id and a function that builds fresh seed data. */
+export interface ScenarioSeed {
+  readonly id: string;
+  seed: () => ScenarioState;
+}
+
 export interface LandingDemoStore {
-  readonly scenarioId: LandingScenarioId;
+  readonly scenarioId: string;
   readonly scenarioEmoji: string;
   readonly mapScene: MapSceneId;
   readonly clock: string;
   readonly today: string;
   readonly defaultExpenseDate: string;
   readonly quickAddInitialCurrency: string;
-  readonly demoAction: DemoActionScript;
   readonly group: Group;
   readonly members: GroupMember[];
   readonly currentMemberId: string;
@@ -95,7 +91,7 @@ export interface LandingDemoStore {
   readonly canUndo: boolean;
   readonly toast: LandingDemoToast | null;
 
-  switchScenario(id: LandingScenarioId, options?: { reset?: boolean }): void;
+  switchScenario(id: string, options?: { reset?: boolean }): void;
   addExpense(input: CreateExpenseInput): Expense;
   updateExpense(id: string, input: UpdateExpenseInput): Expense;
   deleteExpense(id: string): void;
@@ -428,8 +424,8 @@ function convertNetsZeroSumToUsd(
 /* ── Balance ledger computation ───────────────────────────────────────── */
 
 /** `paid_minor` is derived from settlements on read, so stored splits leave it out. */
-type StoredSplit = Omit<ExpenseSplit, 'paid_minor'>;
-type StoredExpense = Omit<Expense, 'splits'> & { splits: StoredSplit[] };
+export type StoredSplit = Omit<ExpenseSplit, 'paid_minor'>;
+export type StoredExpense = Omit<Expense, 'splits'> & { splits: StoredSplit[] };
 
 /** Fills in what each member already paid the current payer for this expense. */
 function withPaidMinor(expense: StoredExpense, settlements: readonly Settlement[]): Expense {
@@ -714,23 +710,24 @@ function computeLedgerState(
   };
 }
 
-/* ── Curated seed scenarios (faithful to Opus 5.6) ────────────────────── */
+/* ── Seed building blocks, used by `landing/scenarios/*.ts` ───────────── */
 
-interface ScenarioState {
-  scenarioId: LandingScenarioId;
+export interface ScenarioState {
+  scenarioId: string;
+  /** Shown before the group name in the phone's header. */
+  emoji: string;
   mapScene: MapSceneId;
   clock: string;
   today: string;
   defaultExpenseDate: string;
   quickAddInitialCurrency: string;
-  demoAction: DemoActionScript;
   group: Group;
   members: GroupMember[];
   expenses: StoredExpense[];
   settlements: Settlement[];
 }
 
-function makeMember(
+export function makeMember(
   id: string,
   groupId: string,
   displayName: string,
@@ -752,7 +749,7 @@ function makeMember(
   };
 }
 
-function buildSeedExpense(opts: {
+export function buildSeedExpense(opts: {
   id: string;
   groupId: string;
   title: string;
@@ -824,299 +821,9 @@ function buildSeedExpense(opts: {
   };
 }
 
-function createTokyoScenario(): ScenarioState {
-  const groupId = 'vhnk';
-  const createdAt = '2026-03-11T09:00:00Z';
-  const members: GroupMember[] = [
-    makeMember('m-you', groupId, 'You', 'owner', 'venmo', '@you', createdAt),
-    makeMember('m-maya', groupId, 'Maya', 'member', 'venmo', '@maya-chen', createdAt),
-    makeMember('m-kenji', groupId, 'Kenji', 'member', 'zelle', 'kenji@example.com', createdAt),
-    makeMember('m-sora', groupId, 'Sora', 'member', 'cashapp', '$sora-k', createdAt),
-  ];
-  const memberMap = new Map(members.map((m) => [m.id, m]));
-  const allIds = members.map((m) => m.id);
-
-  const expenses: StoredExpense[] = [
-    buildSeedExpense({
-      id: 'exp-tokyo-1',
-      groupId,
-      title: 'Karaoke in Shibuya',
-      date: '2026-03-14',
-      createdAt: '2026-03-14T22:15:00Z',
-      payerId: 'm-sora',
-      currency: 'JPY',
-      amountMinor: 9600,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-    buildSeedExpense({
-      id: 'exp-tokyo-2',
-      groupId,
-      title: 'Omakase in Ginza',
-      date: '2026-03-14',
-      createdAt: '2026-03-14T19:30:00Z',
-      payerId: 'm-maya',
-      currency: 'JPY',
-      amountMinor: 88000,
-      splitType: 'exact',
-      memberMap,
-      allMemberIds: allIds,
-      exactShares: { 'm-you': 24000, 'm-maya': 24000, 'm-kenji': 20000, 'm-sora': 20000 },
-    }),
-    buildSeedExpense({
-      id: 'exp-tokyo-3',
-      groupId,
-      title: 'teamLab & Airport Express',
-      date: '2026-03-13',
-      createdAt: '2026-03-13T16:00:00Z',
-      payerId: 'm-maya',
-      currency: 'USD',
-      amountMinor: 16000,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-    buildSeedExpense({
-      id: 'exp-tokyo-4',
-      groupId,
-      title: 'Izakaya in Golden Gai',
-      date: '2026-03-13',
-      createdAt: '2026-03-13T13:45:00Z',
-      payerId: 'm-kenji',
-      currency: 'JPY',
-      amountMinor: 23650,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-    buildSeedExpense({
-      id: 'exp-tokyo-5',
-      groupId,
-      title: 'Ryokan in Hakone',
-      date: '2026-03-12',
-      createdAt: '2026-03-12T18:20:00Z',
-      payerId: 'm-maya',
-      currency: 'CAD',
-      amountMinor: 42000,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-    buildSeedExpense({
-      id: 'exp-tokyo-6',
-      groupId,
-      title: 'Suica top-ups',
-      date: '2026-03-12',
-      createdAt: '2026-03-12T10:05:00Z',
-      payerId: 'm-you',
-      currency: 'JPY',
-      amountMinor: 12000,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-    buildSeedExpense({
-      id: 'exp-tokyo-7',
-      groupId,
-      title: '7-Eleven snack run',
-      date: '2026-03-11',
-      createdAt: '2026-03-11T21:10:00Z',
-      payerId: 'm-kenji',
-      currency: 'JPY',
-      amountMinor: 2140,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-      participantIds: ['m-you', 'm-kenji', 'm-sora'],
-    }),
-    buildSeedExpense({
-      id: 'exp-tokyo-8',
-      groupId,
-      title: 'Hotel in Shinjuku',
-      date: '2026-03-11',
-      createdAt: '2026-03-11T15:00:00Z',
-      payerId: 'm-maya',
-      currency: 'JPY',
-      amountMinor: 148000,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-  ];
-
-  const group: Group = {
-    id: groupId,
-    name: 'Tokyo Trip',
-    default_currency: 'USD',
-    available_currencies: ['JPY', 'USD', 'CAD'],
-    default_split_type: 'equal',
-    status: 'active',
-    last_activity_at: createdAt,
-    created_by: 'u-demo-m-you',
-    created_at: createdAt,
-    members,
-  };
-
-  return {
-    scenarioId: 'tokyo',
-    mapScene: 'tokyo',
-    clock: '9:41',
-    today: '2026-03-14',
-    defaultExpenseDate: '2026-03-14',
-    quickAddInitialCurrency: 'JPY',
-    demoAction: {
-      title: 'Ramen in Ebisu',
-      amount: '6400',
-      currency: 'JPY',
-      paidByMemberId: 'm-you',
-    },
-    group,
-    members,
-    expenses,
-    settlements: [],
-  };
-}
-
-function createNightScenario(): ScenarioState {
-  const groupId = 'mb1x';
-  const createdAt = '2026-06-12T20:00:00Z';
-  const members: GroupMember[] = [
-    makeMember('m-you', groupId, 'You', 'owner', 'venmo', '@you', createdAt),
-    makeMember('m-alex', groupId, 'Alex', 'member', 'venmo', '@alex-rivera', createdAt),
-    makeMember('m-priya', groupId, 'Priya', 'member', 'venmo', '@priya-patel', createdAt),
-    makeMember('m-devon', groupId, 'Devon', 'member', 'cashapp', '$devon-m', createdAt),
-  ];
-  const memberMap = new Map(members.map((m) => [m.id, m]));
-  const allIds = members.map((m) => m.id);
-
-  const jazzExpense = buildSeedExpense({
-    id: 'exp-night-3',
-    groupId,
-    title: 'Jazz club cover',
-    date: '2026-06-12',
-    createdAt: '2026-06-12T22:15:00Z',
-    payerId: 'm-devon',
-    currency: 'USD',
-    amountMinor: 8000,
-    splitType: 'exact',
-    memberMap,
-    allMemberIds: allIds,
-    exactShares: { 'm-you': 2500, 'm-alex': 2500, 'm-priya': 1500, 'm-devon': 1500 },
-  });
-
-  const settlements: Settlement[] = [
-    {
-      id: 'stl-night-1',
-      group_id: groupId,
-      from_member_id: 'm-you',
-      to_member_id: 'm-devon',
-      currency: 'USD',
-      amount_minor: 2500,
-      expense_id: 'exp-night-3',
-      payment_method: 'cashapp',
-      note: 'Jazz club cover',
-      created_by: 'u-demo-m-you',
-      created_at: '2026-06-12T22:45:00Z',
-      voided_at: null,
-    },
-  ];
-
-  const expenses: StoredExpense[] = [
-    buildSeedExpense({
-      id: 'exp-night-1',
-      groupId,
-      title: 'Uber home',
-      date: '2026-06-12',
-      createdAt: '2026-06-12T23:55:00Z',
-      payerId: 'm-priya',
-      currency: 'USD',
-      amountMinor: 3860,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-      participantIds: ['m-you', 'm-priya', 'm-devon'],
-    }),
-    buildSeedExpense({
-      id: 'exp-night-2',
-      groupId,
-      title: 'Late-night ramen',
-      date: '2026-06-12',
-      createdAt: '2026-06-12T23:15:00Z',
-      payerId: 'm-you',
-      currency: 'USD',
-      amountMinor: 7450,
-      splitType: 'percentage',
-      memberMap,
-      allMemberIds: allIds,
-      bpsShares: { 'm-you': 3000, 'm-alex': 3000, 'm-priya': 2000, 'm-devon': 2000 },
-    }),
-    jazzExpense,
-    buildSeedExpense({
-      id: 'exp-night-4',
-      groupId,
-      title: 'Oysters & fries',
-      date: '2026-06-12',
-      createdAt: '2026-06-12T21:10:00Z',
-      payerId: 'm-priya',
-      currency: 'USD',
-      amountMinor: 6725,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-    buildSeedExpense({
-      id: 'exp-night-5',
-      groupId,
-      title: 'Round of cocktails',
-      date: '2026-06-12',
-      createdAt: '2026-06-12T20:40:00Z',
-      payerId: 'm-alex',
-      currency: 'USD',
-      amountMinor: 9200,
-      splitType: 'equal',
-      memberMap,
-      allMemberIds: allIds,
-    }),
-  ];
-
-  const group: Group = {
-    id: groupId,
-    name: 'Night Out Downtown',
-    default_currency: 'USD',
-    available_currencies: ['USD'],
-    default_split_type: 'equal',
-    status: 'active',
-    last_activity_at: createdAt,
-    created_by: 'u-demo-m-you',
-    created_at: createdAt,
-    members,
-  };
-
-  return {
-    scenarioId: 'night',
-    mapScene: 'night',
-    clock: '1:24',
-    today: '2026-06-12',
-    defaultExpenseDate: '2026-06-12',
-    quickAddInitialCurrency: 'USD',
-    demoAction: {
-      title: 'Nightcap',
-      amount: '64.00',
-      currency: 'USD',
-      paidByMemberId: 'm-devon',
-    },
-    group,
-    members,
-    expenses,
-    settlements,
-  };
-}
-
 function cloneScenarioState(s: ScenarioState): ScenarioState {
   return {
     ...s,
-    demoAction: { ...s.demoAction },
     group: {
       ...s.group,
       available_currencies: [...s.group.available_currencies],
@@ -1140,14 +847,18 @@ const MAX_UNDO_DEPTH = 25;
 const DEFAULT_TOAST_MS = 3800;
 
 export function createLandingDemoStore(
-  initialScenario: LandingScenarioId = 'tokyo',
+  scenarios: readonly ScenarioSeed[],
+  initialScenario: string = scenarios[0].id,
 ): LandingDemoStore {
-  const presets: Record<LandingScenarioId, ScenarioState> = {
-    tokyo: createTokyoScenario(),
-    night: createNightScenario(),
+  const seedFor = (id: string): ScenarioState => {
+    const scenario = scenarios.find((s) => s.id === id);
+    if (!scenario) throw new Error(`Unknown demo scenario "${id}".`);
+    return scenario.seed();
   };
+  // Each scenario as it was last left, so switching back keeps what the visitor added
+  const presets = new Map<string, ScenarioState>(scenarios.map((s) => [s.id, s.seed()]));
 
-  let activeState = $state<ScenarioState>(cloneScenarioState(presets[initialScenario]));
+  let activeState = $state<ScenarioState>(cloneScenarioState(presets.get(initialScenario) ?? seedFor(initialScenario)));
   let lastAddedExpenseId = $state<string | null>(null);
   let undoStack = $state<Array<{ state: ScenarioState; lastAddedExpenseId: string | null }>>([]);
   let toast = $state<LandingDemoToast | null>(null);
@@ -1178,7 +889,7 @@ export function createLandingDemoStore(
   }));
 
   function persistScenario(): void {
-    presets[activeState.scenarioId] = cloneScenarioState(activeState);
+    presets.set(activeState.scenarioId, cloneScenarioState(activeState));
   }
 
   function pushUndoSnapshot(): void {
@@ -1307,15 +1018,11 @@ export function createLandingDemoStore(
     return { splits, splitScope: resolvedScope };
   }
 
-  function switchScenario(
-    id: LandingScenarioId,
-    options: { reset?: boolean } = {},
-  ): void {
+  function switchScenario(id: string, options: { reset?: boolean } = {}): void {
     persistScenario();
-    if (options.reset) {
-      presets[id] = id === 'tokyo' ? createTokyoScenario() : createNightScenario();
-    }
-    activeState = cloneScenarioState(presets[id]);
+    const next = options.reset ? seedFor(id) : (presets.get(id) ?? seedFor(id));
+    presets.set(id, next);
+    activeState = cloneScenarioState(next);
     lastAddedExpenseId = null;
     undoStack = [];
     dismissToast();
@@ -1636,7 +1343,7 @@ export function createLandingDemoStore(
       return activeState.scenarioId;
     },
     get scenarioEmoji() {
-      return activeState.scenarioId === 'tokyo' ? '🗼' : '🍸';
+      return activeState.emoji;
     },
     get mapScene() {
       return activeState.mapScene;
@@ -1652,9 +1359,6 @@ export function createLandingDemoStore(
     },
     get quickAddInitialCurrency() {
       return activeState.quickAddInitialCurrency;
-    },
-    get demoAction() {
-      return activeState.demoAction;
     },
     get group() {
       return groupWithTotals;

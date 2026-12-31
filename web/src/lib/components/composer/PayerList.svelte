@@ -16,6 +16,7 @@
     <button
       type="button"
       class="pl-row"
+      data-demo="qa-payer-{opt.value}"
       aria-pressed={opt.value === value}
       onclick={() => onSelect(opt.value)}
     >

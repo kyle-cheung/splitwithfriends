@@ -15,7 +15,8 @@ export const MAP_VIEWBOX = '-700 -550 1400 1100';
 export const MAP_WIDTH = 1400;
 export const MAP_HEIGHT = 1100;
 
-export type MapSceneId = 'tokyo' | 'night';
+/** `dinner` and `night` share the downtown streets; each adds its own pins. */
+export type MapSceneId = 'dinner' | 'tokyo' | 'night';
 export type Point = readonly [number, number];
 export type TextAnchor = 'start' | 'middle' | 'end';
 
@@ -112,6 +113,8 @@ export interface DowntownMapData {
   piersD: string;
   routeD: string;
   stops: readonly DowntownStop[];
+  /** Friday dinner's one pin, on the same streets as the night route. */
+  dinnerStop: DowntownStop;
   pulse: MapRoutePulse;
 }
 
@@ -751,6 +754,7 @@ export function getDowntownMapData(): DowntownMapData {
     piersD,
     routeD,
     stops,
+    dinnerStop: makeStop(gridPt(-3, -4), 'Trattoria Rosa', 'Fri 7:30', 10, 0, 'start'),
     pulse: buildPulseSpec('landing-pulse-night', routeD, false, 22),
   };
   return cachedDowntown;

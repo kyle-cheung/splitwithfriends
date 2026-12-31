@@ -30,7 +30,6 @@
     hidden?: boolean;
     forceMobile?: boolean;
     hideSettle?: boolean;
-    inertSettle?: boolean;
     hideSubAmounts?: boolean;
     compact?: boolean;
     onClose?: () => void;
@@ -49,7 +48,6 @@
     hidden = false,
     forceMobile = false,
     hideSettle = false,
-    inertSettle = false,
     hideSubAmounts = false,
     compact = false,
     onClose,
@@ -70,7 +68,6 @@
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
   let effectiveMobile = $derived(forceMobile || isMobile);
-  let disableSettleActions = $derived(hideSettle || inertSettle);
   let recentOpen = $state(false);
   let spendBreakdownOpen = $state(false);
   let voidingId = $state<string | null>(null);
@@ -876,7 +873,7 @@
 
   function isPeerStripOpen(row: MemberRowView, peer: CounterpartyGroup): boolean {
     return (
-      !disableSettleActions &&
+      !hideSettle &&
       !effectiveMobile &&
       peer.isMultiCurrency &&
       openSettleStripKey === peerCompositeKey(row.member.member_id, peer.peerId)
@@ -1520,7 +1517,7 @@
   }
 
   function handlePeerSettleClick(row: MemberRowView, peer: CounterpartyGroup): void {
-    if (disableSettleActions) return;
+    if (hideSettle) return;
     if (!peer.isMultiCurrency) {
       const onlyItem = peer.items[0];
       if (onlyItem) {
@@ -1546,7 +1543,7 @@
     member: UnifiedMemberSummary,
     item: CounterpartyTransferItem,
   ): void {
-    if (disableSettleActions) return;
+    if (hideSettle) return;
     if (item.direction === 'owes' && item.owesItem) {
       handleSettleOwes(member, item.owesItem);
     } else if (item.direction === 'owed_by' && item.owedByItem) {
@@ -1630,9 +1627,9 @@
     }
   });
 
-  // Clear inline settle strip when settle actions are hidden or inert
+  // Clear inline settle strip when settle actions are hidden
   $effect(() => {
-    if (disableSettleActions && openSettleStripKey) {
+    if (hideSettle && openSettleStripKey) {
       openSettleStripKey = null;
     }
   });
@@ -1946,55 +1943,40 @@
         {/if}
 
         {#if !hideSettle}
-          {#if inertSettle}
-            <button
-              type="button"
-              data-demo="bp-settle-{peer.peerId}"
-              class="bp-settle-btn bp-settle-inert"
-              aria-disabled="true"
-              tabindex={-1}
-              onclick={(e) => {
-                e.preventDefault();
-              }}
-            >
-              Settle
-            </button>
-          {:else}
-            <button
-              {@attach registerSettleTrigger(peerCompositeKey(row.member.member_id, peer.peerId))}
-              type="button"
-              data-demo="bp-settle-{peer.peerId}"
-              class="bp-settle-btn {isPeerStripOpen(row, peer) ||
-              (isPeerMobileOpen(row, peer) && peer.isMultiCurrency)
-                ? 'open'
-                : ''}"
-              aria-expanded={peer.isMultiCurrency
-                ? effectiveMobile
-                  ? isPeerMobileOpen(row, peer)
-                  : isPeerStripOpen(row, peer)
-                : undefined}
-              aria-controls={peer.isMultiCurrency
-                ? effectiveMobile
-                  ? isPeerMobileOpen(row, peer)
-                    ? mobilePeerDomId(row.member.member_id, peer.peerId)
-                    : undefined
-                  : isPeerStripOpen(row, peer)
-                    ? settleStripDomId(row.member.member_id, peer.peerId)
-                    : undefined
-                : undefined}
-              aria-label={peer.isMultiCurrency
-                ? `Choose currency to settle with ${peer.rawDisplayName}`
-                : formatItemSettleAriaLabel(row.member, peer, peer.items[0])}
-              onclick={() => handlePeerSettleClick(row, peer)}
-            >
-              Settle
-            </button>
-          {/if}
+          <button
+            {@attach registerSettleTrigger(peerCompositeKey(row.member.member_id, peer.peerId))}
+            type="button"
+            data-demo="bp-settle-{peer.peerId}"
+            class="bp-settle-btn {isPeerStripOpen(row, peer) ||
+            (isPeerMobileOpen(row, peer) && peer.isMultiCurrency)
+              ? 'open'
+              : ''}"
+            aria-expanded={peer.isMultiCurrency
+              ? effectiveMobile
+                ? isPeerMobileOpen(row, peer)
+                : isPeerStripOpen(row, peer)
+              : undefined}
+            aria-controls={peer.isMultiCurrency
+              ? effectiveMobile
+                ? isPeerMobileOpen(row, peer)
+                  ? mobilePeerDomId(row.member.member_id, peer.peerId)
+                  : undefined
+                : isPeerStripOpen(row, peer)
+                  ? settleStripDomId(row.member.member_id, peer.peerId)
+                  : undefined
+              : undefined}
+            aria-label={peer.isMultiCurrency
+              ? `Choose currency to settle with ${peer.rawDisplayName}`
+              : formatItemSettleAriaLabel(row.member, peer, peer.items[0])}
+            onclick={() => handlePeerSettleClick(row, peer)}
+          >
+            Settle
+          </button>
         {/if}
       </div>
     </div>
 
-    {#if !disableSettleActions && isPeerStripOpen(row, peer)}
+    {#if !hideSettle && isPeerStripOpen(row, peer)}
       <div
         id={settleStripDomId(row.member.member_id, peer.peerId)}
         class="bp-settle-strip"
@@ -2062,7 +2044,7 @@
               {/if}
             </div>
 
-            {#if !disableSettleActions}
+            {#if !hideSettle}
               <button
                 type="button"
                 data-demo="bp-settle-chip-{item.currency}"
@@ -2364,7 +2346,7 @@
     {/if}
 
     <!-- Recent Settlements Collapsible Section -->
-    {#if !disableSettleActions}
+    {#if !hideSettle}
       <section class="bp-recent-section">
         <button
           type="button"
@@ -2510,7 +2492,7 @@
 
     <div class="bp-tip-list">
       {#each activeTipPeer.items as item (item.key)}
-        {#if disableSettleActions}
+        {#if hideSettle}
           <div class="bp-tip-row bp-tip-row-readonly">
             <span class="bp-tip-row-left">
               <span class="bp-tip-code {item.currency === defaultCurrency ? 'def' : ''}">
@@ -3463,16 +3445,6 @@
     background: var(--bg-hover);
     border-color: var(--border-strong);
     color: var(--ink-primary);
-  }
-
-  :global(.bp-settle-btn.bp-settle-inert) {
-    cursor: default;
-  }
-
-  :global(.bp-settle-btn.bp-settle-inert:hover) {
-    background: var(--bg-canvas);
-    border-color: var(--border-hairline);
-    color: var(--ink-secondary);
   }
 
   :global(.bp-settle-btn.open) {

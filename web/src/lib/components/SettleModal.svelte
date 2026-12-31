@@ -48,7 +48,8 @@
     submitting?: boolean;
     /** Whether the panel this opened over has edits that "View balances" would drop. */
     unsavedBehind?: boolean;
-    portalTarget?: HTMLElement | null;
+    /** Show inside the nearest positioned ancestor, as the landing page's demo phone does. */
+    contained?: boolean;
     variant?: 'dialog' | 'sheet';
     autoFocus?: boolean;
     disableExternalLinks?: boolean;
@@ -67,7 +68,7 @@
     balances = null,
     submitting = false,
     unsavedBehind = false,
-    portalTarget = null,
+    contained = false,
     variant = 'dialog',
     autoFocus = true,
     disableExternalLinks = false,
@@ -538,7 +539,7 @@
 <Modal
   {open}
   {onClose}
-  {portalTarget}
+  {contained}
   {variant}
   {autoFocus}
   mobile="sheet"

@@ -16,7 +16,8 @@
     closeOnEscape?: boolean;
     hideCloseButton?: boolean;
     ariaLabel?: string;
-    portalTarget?: HTMLElement | null;
+    /** Show as a sheet inside the nearest positioned ancestor: no portal, history, page lock or Escape. */
+    contained?: boolean;
     variant?: 'dialog' | 'sheet';
     autoFocus?: boolean;
     /** `sheet` shows this as the shared mobile sheet below 768px. Desktop looks the same either way. */
@@ -42,7 +43,7 @@
     closeOnEscape = true,
     hideCloseButton = false,
     ariaLabel,
-    portalTarget = null,
+    contained = false,
     variant = 'dialog',
     autoFocus = true,
     mobile = 'dialog',
@@ -60,7 +61,7 @@
 
   const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
 
-  let asSheet = $derived(mobile === 'sheet' && !portalTarget);
+  let asSheet = $derived(contained || mobile === 'sheet');
   let asksFirst = $derived(dirty && mobileViewport.current);
 
   const overlay = useOverlay(() => ({
@@ -68,15 +69,14 @@
     onClose,
     dirty: asksFirst,
     busy,
-    back: closeOnBack && !portalTarget,
+    back: closeOnBack,
     escape: closeOnEscape,
   }));
 
   const controls: SheetControls = { close: overlay.requestClose };
 
   function portal(node: HTMLElement): () => void {
-    const target = portalTarget ?? document.body;
-    target.appendChild(node);
+    document.body.appendChild(node);
     return () => {
       if (node.parentNode) {
         node.parentNode.removeChild(node);
@@ -85,7 +85,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent): void {
-    if (open && !asSheet && !portalTarget && dialogEl) keepTabInside(dialogEl, e, overlay.isTop());
+    if (open && !asSheet && dialogEl) keepTabInside(dialogEl, e, overlay.isTop());
   }
 
   $effect(() => {
@@ -99,11 +99,8 @@
     previouslyFocused = shouldAutoFocus
       ? (document.activeElement as HTMLElement | null)
       : null;
-    const shouldLockBody = !portalTarget;
     const prevOverflow = document.body.style.overflow;
-    if (shouldLockBody) {
-      document.body.style.overflow = 'hidden';
-    }
+    document.body.style.overflow = 'hidden';
 
     if (shouldAutoFocus) {
       tick().then(() => {
@@ -113,9 +110,7 @@
     }
 
     return () => {
-      if (shouldLockBody) {
-        document.body.style.overflow = prevOverflow;
-      }
+      document.body.style.overflow = prevOverflow;
       if (shouldAutoFocus) {
         previouslyFocused?.focus?.({ preventScroll: true });
       }
@@ -143,6 +138,7 @@
     {onClose}
     {title}
     {subtitle}
+    {contained}
     label={ariaLabel}
     dialog={size}
     dirty={asksFirst}
@@ -161,7 +157,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     {@attach portal}
-    class="modal-backdrop {portalTarget ? 'modal-contained' : ''} {variant === 'sheet' ? 'modal-variant-sheet' : ''}"
+    class="modal-backdrop {variant === 'sheet' ? 'modal-variant-sheet' : ''}"
     onpointerdown={handleBackdropPointerDown}
     onclick={handleBackdropClick}
   >
@@ -306,16 +302,6 @@
     border-top: 1px solid var(--border-hairline);
     background: var(--bg-sidebar);
     flex-shrink: 0;
-  }
-
-  :global(.modal-backdrop.modal-contained) {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-  }
-
-  :global(.modal-backdrop.modal-contained .modal-card) {
-    max-height: calc(100% - 24px);
   }
 
   :global(.modal-backdrop.modal-variant-sheet) {

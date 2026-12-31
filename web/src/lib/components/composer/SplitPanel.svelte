@@ -31,6 +31,7 @@
     <MemberCheckRow
       label={member.display_name}
       {checked}
+      demoId="split-member-{member.id}"
       onToggle={() => editor.toggleMember(member.id)}
     >
       {#snippet trailing()}

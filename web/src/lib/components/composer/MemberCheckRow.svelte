@@ -10,9 +10,11 @@
     quiet?: boolean;
     onToggle: () => void;
     trailing?: Snippet;
+    /** `data-demo` hook for the landing page's scripted demo. */
+    demoId?: string;
   }
 
-  let { label, checked, mixed = false, quiet = false, onToggle, trailing }: Props = $props();
+  let { label, checked, mixed = false, quiet = false, onToggle, trailing, demoId }: Props = $props();
 </script>
 
 <div class="mcr">
@@ -20,6 +22,7 @@
     type="button"
     class="mcr-toggle"
     role="checkbox"
+    data-demo={demoId}
     aria-checked={mixed ? 'mixed' : checked}
     onclick={onToggle}
   >

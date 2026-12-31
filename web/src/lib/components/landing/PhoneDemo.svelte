@@ -4,31 +4,28 @@
   import ExpenseInspector from '../ExpenseInspector.svelte';
   import ExpenseTable from '../ExpenseTable.svelte';
   import Icon from '../Icon.svelte';
+  import MobileActionBar from '../MobileActionBar.svelte';
   import QuickAddBar from '../QuickAddBar.svelte';
-  import {
-    LANDING_SCENARIO_IDS,
-    type LandingDemoStore,
-    type LandingScenarioId,
-  } from '../../landing/demoStore.svelte';
+  import SettleModal, { type SettleContext } from '../SettleModal.svelte';
+  import Sheet from '../Sheet.svelte';
+  import { Choreo, STOP } from '../../landing/choreo.svelte';
+  import type { LandingDemoStore } from '../../landing/demoStore.svelte';
   import { prefersReducedMotion } from '../../landing/maps';
+  import {
+    SCENARIOS,
+    scenarioById,
+    type DemoStage,
+    type LandingScenarioId,
+    type QuickAddHandle,
+  } from '../../landing/scenarios';
   import type {
     CreateExpensePayload,
+    CreateSettlementPayload,
     Expense,
+    Settlement,
+    SuggestedTransfer,
     UpdateExpensePayload,
   } from '../../types';
-
-  interface QuickAddHandle {
-    focusTitle: () => Promise<void>;
-    openSheet: () => Promise<void>;
-    clearDraft: () => void;
-    setDemoValues: (values: {
-      title?: string;
-      amount?: string;
-      currency?: string;
-      paidByMemberId?: string;
-    }) => void;
-    submitDemo: () => Promise<void>;
-  }
 
   interface Props {
     store: LandingDemoStore;
@@ -39,32 +36,30 @@
 
   let { store, stacked = false, playing = $bindable(false) }: Props = $props();
 
+  const SCENARIO_HOLD_MS = 1800;
+  const FIRST_RUN_DELAY_MS = 900;
+  /** Autoplay waits until this much of the action bar, where every script starts, is on screen. */
+  const BAR_VISIBLE_RATIO = 0.95;
+
   let phoneEl = $state<HTMLElement | null>(null);
   let screenEl = $state<HTMLDivElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
   let quickAddRef = $state<QuickAddHandle | null>(null);
 
-  let balancesSheetOpen = $state(false);
+  let balancesOpen = $state(false);
   let inspectedExpenseId = $state<string | null>(null);
+  let settleRequest = $state.raw<SettleContext | null>(null);
   let swapping = $state(false);
 
-  // Drag-to-dismiss state for Balances & Inspector sheets
-  let sheetDragY = $state(0);
-  let sheetDragging = $state(false);
-
-  // Guided fingertip choreography state
-  const STOP = Symbol('demo-stop');
-  const SCENARIO_HOLD_MS = 1800;
-  let abortToken = 0;
-  const pendingWaits = new Map<ReturnType<typeof setTimeout>, (reason: unknown) => void>();
-  let tipVisible = $state(false);
-  let tipDown = $state(false);
-  let tipInstant = $state(false);
-  let tipX = $state(268);
-  let tipY = $state(580);
+  const choreo = new Choreo(
+    () => screenEl,
+    () => phoneEl,
+  );
   // Off once the visitor takes over, so looping back can't reset a scenario they edited. Play turns it on again.
   let looping = !prefersReducedMotion();
-  const seenScenarios = new Set<LandingScenarioId>();
+  // Nothing has played yet: the first run waits for the phone to be on screen
+  let awaitingFirstRun = true;
+  const seenScenarios = new Set<string>();
   let lastWindowKeydownAt = 0;
   let swapTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -73,49 +68,68 @@
       ? (store.expenses.find((e) => e.id === inspectedExpenseId && !e.deleted_at) ?? null)
       : null,
   );
+  let panelOpen = $derived(balancesOpen || inspectedExpense !== null);
+  let hasOpenOverlay = $derived(panelOpen || settleRequest !== null);
+  let memberNamesSubtitle = $derived(store.members.map((m) => m.display_name).join(', '));
 
-  let memberNamesSubtitle = $derived(
-    store.members.map((m) => m.display_name).join(', '),
-  );
+  /** What scripts may open directly. See `DemoStage` in `landing/scenarios`. */
+  const stage: DemoStage = {
+    get store() {
+      return store;
+    },
+    get composer() {
+      if (!quickAddRef) throw STOP;
+      return quickAddRef;
+    },
+    openAdd: async () => {
+      await quickAddRef?.openSheet();
+    },
+    openBalances,
+    openScan,
+    scrollListTop: () => {
+      if (listEl) listEl.scrollTop = 0;
+    },
+  };
 
-  let hasOpenOverlay = $derived(
-    balancesSheetOpen || inspectedExpense !== null,
-  );
+  /* ── Surfaces ─────────────────────────────────────────────────────── */
 
-  function clearFauxClasses(): void {
-    if (!screenEl) return;
-    screenEl
-      .querySelectorAll('.demo-press, .demo-faux-focus')
-      .forEach((el) => el.classList.remove('demo-press', 'demo-faux-focus'));
+  function openBalances(): void {
+    inspectedExpenseId = null;
+    balancesOpen = true;
   }
 
-  /** Closes every sheet and drops any half-entered QuickAdd draft so a fresh run starts clean. */
+  function openExpense(expense: Expense): void {
+    balancesOpen = false;
+    inspectedExpenseId = expense.id;
+  }
+
+  function closePanel(): void {
+    balancesOpen = false;
+    inspectedExpenseId = null;
+  }
+
+  // Placeholder until p3j3 adds the sample receipt camera: never a real camera or file picker
+  function openScan(): void {
+    store.showToast('Receipt scanning works in the app', { kind: 'info' });
+  }
+
+  /** Closes every sheet and drops any half-entered draft so a fresh run starts clean. */
   function resetDemoSurface(): void {
     quickAddRef?.clearDraft();
-    balancesSheetOpen = false;
-    inspectedExpenseId = null;
-    sheetDragY = 0;
-    sheetDragging = false;
+    closePanel();
+    settleRequest = null;
   }
 
-  /** Invalidates the current run and settles its pending waits now instead of when their timers fire. */
-  function abortRun(): void {
-    abortToken += 1;
-    for (const [id, reject] of pendingWaits) {
-      clearTimeout(id);
-      reject(STOP);
-    }
-    pendingWaits.clear();
-  }
+  /* ── Autoplay ─────────────────────────────────────────────────────── */
 
   /** Stops the loop where it is and hands the phone to the visitor. */
   export function pauseDemo(): void {
     if (!playing) return;
-    abortRun();
+    choreo.abort();
     clearSwap();
-    tipVisible = false;
-    tipDown = false;
-    clearFauxClasses();
+    choreo.tip.visible = false;
+    choreo.tip.down = false;
+    choreo.clearFaux();
     seenScenarios.add(store.scenarioId);
     playing = false;
     looping = false;
@@ -127,291 +141,67 @@
     swapping = false;
   }
 
-  function wait(ms: number, token: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (token !== abortToken) {
-        reject(STOP);
-        return;
-      }
-      const id = setTimeout(() => {
-        pendingWaits.delete(id);
-        resolve();
-      }, ms);
-      pendingWaits.set(id, reject);
-    });
-  }
-
-  function assertAlive(token: number): void {
-    if (token !== abortToken) throw STOP;
-  }
-
-  /** Viewport px per phone-local px: client rects include the frame's CSS `zoom`, local lengths don't. */
-  function frameZoom(): number {
-    if (!screenEl || screenEl.offsetWidth === 0) return 1;
-    return screenEl.getBoundingClientRect().width / screenEl.offsetWidth || 1;
-  }
-
-  function pointInScreen(el: Element): { x: number; y: number } {
-    if (!screenEl) return { x: 160, y: 320 };
-    const zoom = frameZoom();
-    const s = screenEl.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    const width = r.width / zoom;
-    const offsetX = width > 200 ? width * 0.56 : width / 2;
-    return {
-      x: (r.left - s.left) / zoom + offsetX,
-      y: (r.top - s.top + r.height / 2) / zoom + 2,
-    };
-  }
-
-  function tipRestPoint(): { x: number; y: number } {
-    if (!screenEl) return { x: 268, y: 580 };
-    return {
-      x: Math.max(40, screenEl.clientWidth - 52),
-      y: Math.max(120, screenEl.clientHeight - 48),
-    };
-  }
-
-  async function moveTipTo(x: number, y: number, token: number, durationMs = 640): Promise<void> {
-    assertAlive(token);
-    tipInstant = false;
-    tipX = x;
-    tipY = y;
-    await wait(durationMs, token);
-  }
-
-  async function tapTarget(
-    el: HTMLElement,
-    token: number,
-    options: {
-      afterMs?: number;
-      onTap?: () => void | Promise<void>;
-      fauxFocus?: boolean;
-      clickEl?: boolean;
-    } = {},
-  ): Promise<void> {
-    assertAlive(token);
-    const { afterMs = 360, onTap, fauxFocus = false, clickEl = false } = options;
-
-    // Ensure element is visible inside scrollable sheet/list without scrolling page
-    const scrollParent = el.closest<HTMLElement>('.bp-scroll, .phone-list, [data-sheet-body]');
-    if (scrollParent) {
-      const pr = scrollParent.getBoundingClientRect();
-      const er = el.getBoundingClientRect();
-      if (er.bottom > pr.bottom - 12 || er.top < pr.top + 12) {
-        const delta = (er.top - pr.top) / frameZoom() - scrollParent.clientHeight * 0.4;
-        scrollParent.scrollTop = Math.max(0, scrollParent.scrollTop + delta);
-        await wait(140, token);
-      }
-    }
-
-    const pos = pointInScreen(el);
-    await moveTipTo(pos.x, pos.y, token, 640);
-
-    tipDown = true;
-    el.classList.add('demo-press');
-    await wait(145, token);
-
-    clearFauxClasses();
-    if (fauxFocus) {
-      el.classList.add('demo-faux-focus');
-    }
-
-    // Preserve any real page focus outside the phone (e.g. hero CTA input)
-    const activeOutsideBefore =
-      document.activeElement instanceof HTMLElement &&
-      phoneEl &&
-      !phoneEl.contains(document.activeElement)
-        ? document.activeElement
-        : null;
-
-    if (onTap) {
-      await onTap();
-    } else if (clickEl) {
-      el.click();
-    }
-
-    await tick();
-    // Prevent real modal/sheet autofocus from stealing focus from outside the phone
-    if (phoneEl && document.activeElement instanceof HTMLElement && phoneEl.contains(document.activeElement)) {
-      if (activeOutsideBefore && activeOutsideBefore.isConnected) {
-        activeOutsideBefore.focus({ preventScroll: true });
-      } else {
-        document.activeElement.blur();
-      }
-    }
-
-    await wait(165, token);
-    tipDown = false;
-    el.classList.remove('demo-press');
-    if (afterMs > 0) {
-      await wait(afterMs, token);
-    }
-  }
-
-  async function typeDemoValue(
-    text: string,
-    token: number,
-    apply: (partial: string) => void,
-    charMs = 48,
-  ): Promise<void> {
-    let built = '';
-    for (const ch of text) {
-      assertAlive(token);
-      built += ch;
-      apply(built);
-      await wait(charMs, token);
-    }
-  }
-
-  /** Plays the scripted taps for the current scenario, then moves on to the next one. */
-  async function runChoreography(initialDelayMs: number): Promise<void> {
-    const demoAction = store.demoAction;
+  /** Plays the current scenario's script, then moves on to the next scenario. */
+  async function runScenario(initialDelayMs: number): Promise<void> {
+    awaitingFirstRun = false;
     if (!screenEl) {
       playing = false;
       return;
     }
 
-    abortRun();
-    const token = abortToken;
+    const run = choreo.begin();
     playing = true;
     resetDemoSurface();
-    clearFauxClasses();
+    choreo.clearFaux();
     await tick();
-
-    // Place fingertip at rest off bottom-right before revealing
-    const rest = tipRestPoint();
-    tipVisible = false;
-    tipDown = false;
-    tipInstant = true;
-    tipX = rest.x;
-    tipY = rest.y;
+    choreo.parkTip();
     await tick();
 
     try {
-      await wait(initialDelayMs, token);
-      tipInstant = false;
-      tipVisible = true;
-      await wait(320, token);
+      await run.wait(initialDelayMs);
+      choreo.tip.instant = false;
+      choreo.tip.visible = true;
+      await run.wait(320);
 
-      // 1. Tap QuickAdd trigger -> open sheet without stealing keyboard focus
-      const triggerEl = screenEl.querySelector<HTMLElement>('[data-demo="qa-trigger"]');
-      if (!triggerEl || !quickAddRef) throw STOP;
-      await tapTarget(triggerEl, token, {
-        afterMs: 280,
-        onTap: async () => {
-          await quickAddRef?.openSheet();
-        },
-      });
+      await scenarioById(store.scenarioId).script(run, stage);
 
-      // 2. Move to Title input & type character-by-character via setDemoValues
-      const titleEl = screenEl.querySelector<HTMLElement>('[data-demo="qa-title"]');
-      if (!titleEl || !quickAddRef) throw STOP;
-      await tapTarget(titleEl, token, { afterMs: 60, fauxFocus: true });
-      await typeDemoValue(demoAction.title, token, (val) => {
-        quickAddRef?.setDemoValues({ title: val });
-      });
-
-      // 3. Move to Amount input & type character-by-character via setDemoValues
-      const amountEl = screenEl.querySelector<HTMLElement>('[data-demo="qa-amount"]');
-      if (!amountEl || !quickAddRef) throw STOP;
-      await tapTarget(amountEl, token, { afterMs: 60, fauxFocus: true });
-      await typeDemoValue(
-        demoAction.amount,
-        token,
-        (val) => {
-          quickAddRef?.setDemoValues({
-            amount: val,
-            currency: demoAction.currency,
-          });
-        },
-        56,
-      );
-
-      // Optional payer swap (e.g. Night Out Downtown -> Devon)
-      if (demoAction.paidByMemberId && demoAction.paidByMemberId !== store.currentMemberId) {
-        const payerWrap = screenEl.querySelector<HTMLElement>('[data-demo="qa-payer"]');
-        const payerBtn = payerWrap?.querySelector<HTMLElement>('button') ?? payerWrap;
-        if (payerBtn) {
-          await tapTarget(payerBtn, token, {
-            afterMs: 220,
-            onTap: () => {
-              quickAddRef?.setDemoValues({ paidByMemberId: demoAction.paidByMemberId });
-            },
-          });
-        }
-      }
-
-      await wait(160, token);
-
-      // 4. Tap Add expense submit
-      const submitEl = screenEl.querySelector<HTMLElement>('[data-demo="qa-submit"]');
-      if (!submitEl || !quickAddRef) throw STOP;
-      await tapTarget(submitEl, token, {
-        afterMs: 1100,
-        onTap: async () => {
-          await quickAddRef?.submitDemo();
-          if (listEl) listEl.scrollTop = 0;
-        },
-      });
-
-      // 5. Open Balances bottom sheet
-      const balancesBtn = screenEl.querySelector<HTMLElement>('[data-demo="open-balances"]');
-      if (!balancesBtn) throw STOP;
-      await tapTarget(balancesBtn, token, {
-        afterMs: 800,
-        onTap: () => {
-          inspectedExpenseId = null;
-          balancesSheetOpen = true;
-        },
-      });
-
-      // 6. Tap "You" row inside real BalancesPanel to expand clean single-line balance
-      const youRow = screenEl.querySelector<HTMLElement>(
-        `[data-demo="bp-member-${store.currentMemberId}"]`,
-      );
-      if (!youRow) throw STOP;
-      await tapTarget(youRow, token, {
-        afterMs: 1400,
-        clickEl: true,
-      });
-
-      // Glide fingertip away and leave the result on screen long enough to read
-      const endRest = tipRestPoint();
-      await moveTipTo(endRest.x - 12, endRest.y + 12, token, 480);
-      tipVisible = false;
+      // Glide the fingertip away and leave the result on screen long enough to read
+      const rest = choreo.restPoint();
+      await run.moveTip(rest.x - 12, rest.y + 12, 480);
+      choreo.tip.visible = false;
       seenScenarios.add(store.scenarioId);
 
       if (!looping) {
         playing = false;
         return;
       }
-      await wait(SCENARIO_HOLD_MS, token);
+      await run.wait(SCENARIO_HOLD_MS);
       startScenario(nextScenarioId(store.scenarioId));
     } catch (err) {
       if (err !== STOP) throw err;
       // A missing demo target stops the current run itself; an aborted run was already handled.
-      if (token === abortToken) {
-        tipVisible = false;
+      if (run.alive) {
+        choreo.tip.visible = false;
         playing = false;
       }
     } finally {
       // A superseded run must not strip the press/focus classes the newer run just applied.
-      if (token === abortToken) clearFauxClasses();
+      if (run.alive) choreo.clearFaux();
     }
   }
 
-  function nextScenarioId(id: LandingScenarioId): LandingScenarioId {
-    const index = LANDING_SCENARIO_IDS.indexOf(id);
-    return LANDING_SCENARIO_IDS[(index + 1) % LANDING_SCENARIO_IDS.length];
+  function nextScenarioId(id: string): LandingScenarioId {
+    const index = SCENARIOS.findIndex((s) => s.id === id);
+    return SCENARIOS[(index + 1) % SCENARIOS.length].id;
   }
 
   /** Crossfades to a freshly seeded scenario and plays it. */
-  function startScenario(id: LandingScenarioId): void {
-    abortRun();
+  function startScenario(id: string): void {
+    awaitingFirstRun = false;
+    choreo.abort();
     clearSwap();
-    tipVisible = false;
-    tipDown = false;
+    choreo.tip.visible = false;
+    choreo.tip.down = false;
     resetDemoSurface();
     store.switchScenario(id, { reset: true });
     playing = true;
@@ -419,7 +209,7 @@
     swapTimer = setTimeout(() => {
       clearSwap();
       if (listEl) listEl.scrollTop = 0;
-      void runChoreography(480);
+      void runScenario(480);
     }, 220);
   }
 
@@ -432,7 +222,7 @@
    * Picking a scenario keeps the loop going from there. Once the visitor has taken over, an unseen
    * scenario plays once, and a seen one opens as they left it, with any expenses they added.
    */
-  export function selectScenario(id: LandingScenarioId): void {
+  export function selectScenario(id: string): void {
     if (store.scenarioId === id) return;
     if (!prefersReducedMotion() && (playing || !seenScenarios.has(id))) {
       startScenario(id);
@@ -444,103 +234,87 @@
     if (listEl) listEl.scrollTop = 0;
   }
 
-  // Real component mutation handlers wired directly to the isolated demo store
-  function handleCreateExpense(payload: CreateExpensePayload): boolean {
+  /* ── Real component handlers, wired to the in-memory store ────────── */
+
+  function attempt(action: () => void, fallback: string): boolean {
     try {
-      store.addExpense(payload);
+      action();
       return true;
     } catch (err) {
-      store.showToast(err instanceof Error ? err.message : 'Could not add expense', {
-        kind: 'error',
-      });
+      store.showToast(err instanceof Error ? err.message : fallback, { kind: 'error' });
       return false;
     }
   }
 
-  function handleInlineUpdateExpense(id: string, patch: UpdateExpensePayload): boolean {
-    try {
-      store.updateExpense(id, patch);
-      return true;
-    } catch (err) {
-      store.showToast(err instanceof Error ? err.message : 'Could not update expense', {
-        kind: 'error',
-      });
-      return false;
-    }
+  function handleCreateExpense(payload: CreateExpensePayload): boolean {
+    return attempt(() => store.addExpense(payload), 'Could not add expense');
   }
 
   function handleUpdateExpense(id: string, patch: UpdateExpensePayload): boolean {
-    return handleInlineUpdateExpense(id, patch);
+    return attempt(() => store.updateExpense(id, patch), 'Could not update expense');
   }
 
   function handleDeleteExpense(expense: Expense): void {
-    try {
-      store.deleteExpense(expense.id);
-      if (inspectedExpenseId === expense.id) {
-        inspectedExpenseId = null;
-      }
-    } catch (err) {
-      store.showToast(err instanceof Error ? err.message : 'Could not delete expense', {
-        kind: 'error',
-      });
+    if (attempt(() => store.deleteExpense(expense.id), 'Could not delete expense')) {
+      if (inspectedExpenseId === expense.id) inspectedExpenseId = null;
     }
   }
 
-  function handleInspectExpense(expense: Expense): void {
-    balancesSheetOpen = false;
-    inspectedExpenseId = expense.id;
+  function handleVoidSettlement(settlement: Settlement): void {
+    attempt(() => store.voidSettlement(settlement.id), 'Could not void payment');
   }
 
-  // Drag-down-to-dismiss handle for Balances & Inspector sheets
-  function handleSheetDragStart(e: PointerEvent, closeFn: () => void): void {
-    if (e.button !== 0) return;
-    pauseDemo(); // a handle drag never scrolls the page (touch-action: none) and may not end in a click
-    const startY = e.clientY;
-    const zoom = frameZoom();
-    sheetDragging = true;
-    sheetDragY = 0;
-
-    const onMove = (ev: PointerEvent) => {
-      sheetDragY = Math.max(0, (ev.clientY - startY) / zoom);
+  function handleOpenSettleTransfer(transfer: SuggestedTransfer): void {
+    settleRequest = {
+      fromMemberId: transfer.from_member_id,
+      toMemberId: transfer.to_member_id,
+      currency: transfer.currency,
+      amountMinor: transfer.amount_minor,
     };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      const shouldClose = sheetDragY > 76;
-      sheetDragging = false;
-      sheetDragY = 0;
-      if (shouldClose) closeFn();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
   }
 
+  function handleSettleSplit(expense: Expense, memberId: string): void {
+    if (memberId === expense.paid_by_member_id) return;
+    const split = expense.splits.find((s) => s.member_id === memberId);
+    const remaining = split ? split.share_minor - split.paid_minor : 0;
+    if (remaining <= 0) {
+      store.showToast('Already paid for this expense', { kind: 'info' });
+      return;
+    }
+    settleRequest = {
+      fromMemberId: memberId,
+      toMemberId: expense.paid_by_member_id,
+      currency: expense.settle_currency,
+      amountMinor: remaining,
+      expense,
+    };
+  }
+
+  /** Throws back to `SettleModal`, which shows the store's error in place, as it does for the API's. */
+  function handleSettle(payload: CreateSettlementPayload): void {
+    store.recordSettlement(payload);
+    settleRequest = null;
+  }
+
+  // Contained sheets leave Escape alone, so the phone closes its topmost one itself
   function handlePhoneKeydown(e: KeyboardEvent): void {
-    if (e.key !== 'Escape') return;
-    if (
-      e.defaultPrevented ||
-      document.querySelector('.ps-menu, .sp-popover')
-    ) {
+    if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.ps-menu, .sp-popover')) {
       return;
     }
-    if (inspectedExpenseId !== null) {
+    if (settleRequest !== null) {
       e.preventDefault();
-      inspectedExpenseId = null;
-      return;
-    }
-    if (balancesSheetOpen) {
+      settleRequest = null;
+    } else if (panelOpen) {
       e.preventDefault();
-      balancesSheetOpen = false;
+      closePanel();
     }
   }
+
+  /* ── Takeover & the visibility-gated first run ────────────────────── */
 
   onMount(() => {
     const trackWindowKeydown = (e: KeyboardEvent) => {
-      if (e.isTrusted && e.key === 'Tab') {
-        lastWindowKeydownAt = Date.now();
-      }
+      if (e.isTrusted && e.key === 'Tab') lastWindowKeydownAt = Date.now();
     };
     window.addEventListener('keydown', trackWindowKeydown, { capture: true, passive: true });
 
@@ -549,58 +323,45 @@
       if (!e.isTrusted || !playing) return;
       // A finger landing on the phone may just be scrolling the page past it. Touch takes over on
       // `click` instead, which browsers fire for taps but never for scroll gestures.
-      // The composer sheet's top is the exception: a drag there moves the sheet and ends without a click.
+      // A sheet's top is the exception: a drag there moves the sheet and ends without a click.
       const isTouchDown = e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch';
-      if (isTouchDown && !(e.target as Element).closest('.sheet-top')) return;
-      if (e.type === 'focusin') {
-        // Only treat focusin as user takeover if it followed a real keyboard event (e.g. Tab into phone)
-        // so programmatic modal autofocus during autoplay never cancels the demo.
-        if (Date.now() - lastWindowKeydownAt > 140) return;
-      }
+      if (isTouchDown && !(e.target as Element).closest('.sheet-top, [data-sheet-drag]')) return;
+      // Programmatic focus during autoplay is not a takeover; only Tab into the phone is.
+      if (e.type === 'focusin' && Date.now() - lastWindowKeydownAt > 140) return;
       pauseDemo();
     };
-
-    const takeoverEvents: Array<keyof HTMLElementEventMap> = [
-      'pointerdown',
-      'keydown',
-      'click',
-      'focusin',
-    ];
-    if (el) {
-      for (const evt of takeoverEvents) {
-        el.addEventListener(evt, onTrustedTakeover, { capture: true, passive: true });
-      }
+    const takeoverEvents = ['pointerdown', 'keydown', 'click', 'focusin'] as const;
+    for (const evt of takeoverEvents) {
+      el?.addEventListener(evt, onTrustedTakeover, { capture: true, passive: true });
     }
 
-    const startInitial = () => {
-      if (!prefersReducedMotion()) void runChoreography(900);
+    // On a phone the demo sits below the fold: start only once its action bar is on screen and the tab is shown
+    let barOnScreen = false;
+    const startWhenSeen = () => {
+      if (!awaitingFirstRun || prefersReducedMotion()) return;
+      if (barOnScreen && document.visibilityState === 'visible') void runScenario(FIRST_RUN_DELAY_MS);
     };
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        startInitial();
-      }
-    };
-
-    if (document.visibilityState === 'visible') {
-      startInitial();
-    } else {
-      document.addEventListener('visibilitychange', onVisibility, { once: true });
-    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        barOnScreen = entry.intersectionRatio >= BAR_VISIBLE_RATIO;
+        startWhenSeen();
+      },
+      { threshold: [0, BAR_VISIBLE_RATIO, 1] },
+    );
+    const bar = screenEl?.querySelector('.mobile-action-bar');
+    if (bar) observer.observe(bar);
+    document.addEventListener('visibilitychange', startWhenSeen);
 
     return () => {
+      observer.disconnect();
       window.removeEventListener('keydown', trackWindowKeydown, true);
-      document.removeEventListener('visibilitychange', onVisibility);
-      if (el) {
-        for (const evt of takeoverEvents) {
-          el.removeEventListener(evt, onTrustedTakeover, true);
-        }
-      }
+      document.removeEventListener('visibilitychange', startWhenSeen);
+      for (const evt of takeoverEvents) el?.removeEventListener(evt, onTrustedTakeover, true);
     };
   });
 
   onDestroy(() => {
-    abortRun();
+    choreo.abort();
     if (swapTimer !== null) clearTimeout(swapTimer);
   });
 </script>
@@ -640,7 +401,7 @@
     <!-- Dynamic Island -->
     <div class="phone-island" aria-hidden="true"></div>
 
-    <!-- Real Receipt Club App Surface (position: static so QuickAddBar containedSheet pins to .phone-screen) -->
+    <!-- Real Receipt Club App Surface (position: static so contained sheets pin to .phone-screen) -->
     <div class="phone-app {swapping ? 'is-swapping' : ''}">
       <header class="phone-gh">
         <div class="phone-gh-title">
@@ -677,134 +438,92 @@
           hotkeysActive={false}
           inspectedExpenseId={inspectedExpenseId}
           highlightExpenseId={store.lastAddedExpenseId}
-          emptyHint="Tap + Add expense below — balances update automatically."
-          onRowClick={handleInspectExpense}
+          emptyHint="Tap Add an expense below — balances update automatically."
+          onRowClick={openExpense}
           onToggleSelect={() => {}}
           onToggleSelectAll={() => {}}
-          onInlineUpdate={handleInlineUpdateExpense}
+          onInlineUpdate={handleUpdateExpense}
           onQuickSettleSplit={() => {}}
         />
       </div>
-
-      <!-- Bottom Action Dock -->
-      <div class="phone-dock">
-        <button
-          type="button"
-          class="phone-dock-add"
-          data-demo="qa-trigger"
-          onclick={() => void quickAddRef?.openSheet()}
-        >
-          <Icon name="plus" size={15} strokeWidth={2.2} />
-          <span>Add expense</span>
-        </button>
-        <button
-          type="button"
-          class="phone-dock-bal"
-          aria-label="Balances"
-          title="Balances"
-          data-demo="open-balances"
-          onclick={() => {
-            inspectedExpenseId = null;
-            balancesSheetOpen = true;
-          }}
-        >
-          <Icon name="scale" size={17} strokeWidth={1.85} />
-        </button>
-      </div>
     </div>
 
-    <!-- Real BalancesPanel Bottom Sheet -->
-    {#if balancesSheetOpen}
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        class="phone-sheet-backdrop"
-        onclick={(e) => {
-          if (e.target === e.currentTarget) balancesSheetOpen = false;
-        }}
-      >
-        <div
-          class="phone-sheet {sheetDragging ? 'dragging' : ''}"
-          style={sheetDragY > 0 ? `transform: translateY(${sheetDragY}px)` : undefined}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Balances"
-        >
-          <div
-            class="phone-sheet-handle"
-            aria-hidden="true"
-            onpointerdown={(e) => handleSheetDragStart(e, () => (balancesSheetOpen = false))}
-          >
-            <span></span>
-          </div>
-          <div class="phone-sheet-content">
-            <BalancesPanel
-              group={store.group}
-              members={store.members}
-              currentMemberId={store.currentMemberId}
-              currentUserId={store.currentUserId}
-              balances={store.balances}
-              settlements={store.settlements}
-              forceMobile={true}
-              compact={true}
-              inertSettle={true}
-              hideSubAmounts={true}
-              onClose={() => (balancesSheetOpen = false)}
-              onOpenSettleTransfer={() => {}}
-              onVoidSettlement={() => {}}
-            />
-          </div>
-        </div>
-      </div>
-    {/if}
+    <!-- The app's own phone bar. Scripts open things through `stage`, not by clicking it: see `DemoStage`. -->
+    <MobileActionBar
+      forceMobile
+      hidden={hasOpenOverlay}
+      onScan={openScan}
+      onAdd={() => void quickAddRef?.focusTitle()}
+      onBalances={openBalances}
+    />
 
-    <!-- Real ExpenseInspector Bottom Sheet -->
-    {#if inspectedExpense}
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        class="phone-sheet-backdrop"
-        onclick={(e) => {
-          if (e.target === e.currentTarget) inspectedExpenseId = null;
-        }}
-      >
-        <div
-          class="phone-sheet {sheetDragging ? 'dragging' : ''}"
-          style={sheetDragY > 0 ? `transform: translateY(${sheetDragY}px)` : undefined}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Expense details"
-        >
-          <div
-            class="phone-sheet-handle"
-            aria-hidden="true"
-            onpointerdown={(e) => handleSheetDragStart(e, () => (inspectedExpenseId = null))}
-          >
-            <span></span>
-          </div>
-          <div class="phone-sheet-content">
-            <ExpenseInspector
-              expense={inspectedExpense}
-              group={store.group}
-              members={store.members}
-              currentMemberId={store.currentMemberId}
-              settlements={store.settlements}
-              forceMobile={true}
-              hideBackfill={true}
-              hideBackfillNotice={true}
-              inertSettle={true}
-              hideHistory={true}
-              backLabel="Expenses"
-              onClose={() => (inspectedExpenseId = null)}
-              onUpdateExpense={handleUpdateExpense}
-              onDeleteExpense={handleDeleteExpense}
-              onSettleSplit={() => {}}
-              onVoidSettlement={() => {}}
-            />
-          </div>
-        </div>
-      </div>
-    {/if}
+    <!-- Balances or one expense, in one contained sheet, as the app shows them on a phone -->
+    <Sheet
+      open={panelOpen}
+      onClose={closePanel}
+      label={inspectedExpense ? 'Expense details' : 'Group balances'}
+      contained
+      autoFocus={false}
+      blocking={false}
+      height="full"
+      flush
+      hideCloseButton
+    >
+      {#if inspectedExpense}
+        <ExpenseInspector
+          expense={inspectedExpense}
+          group={store.group}
+          members={store.members}
+          currentMemberId={store.currentMemberId}
+          settlements={store.settlements}
+          forceMobile={true}
+          hideBackfill={true}
+          hideBackfillNotice={true}
+          hideHistory={true}
+          backLabel="Expenses"
+          onClose={closePanel}
+          onUpdateExpense={handleUpdateExpense}
+          onDeleteExpense={handleDeleteExpense}
+          onSettleSplit={handleSettleSplit}
+          onVoidSettlement={handleVoidSettlement}
+        />
+      {:else}
+        <BalancesPanel
+          group={store.group}
+          members={store.members}
+          currentMemberId={store.currentMemberId}
+          currentUserId={store.currentUserId}
+          balances={store.balances}
+          settlements={store.settlements}
+          forceMobile={true}
+          compact={true}
+          hideSubAmounts={true}
+          onClose={closePanel}
+          onOpenSettleTransfer={handleOpenSettleTransfer}
+          onVoidSettlement={handleVoidSettlement}
+        />
+      {/if}
+    </Sheet>
+
+    <SettleModal
+      open={settleRequest !== null}
+      context={settleRequest}
+      group={store.group}
+      members={store.members}
+      currentMemberId={store.currentMemberId}
+      balances={store.balances}
+      contained
+      autoFocus={false}
+      disableExternalLinks
+      onExternalLinkBlocked={(provider) =>
+        store.showToast(`${provider} opens from the app`, { kind: 'info' })}
+      onClose={() => (settleRequest = null)}
+      onViewBalances={() => {
+        settleRequest = null;
+        openBalances();
+      }}
+      onSubmit={handleSettle}
+    />
 
     <!-- Phone-local Toast (never leaks into global toast.svelte.ts) -->
     {#if store.toast}
@@ -824,11 +543,7 @@
         </span>
         <span class="phone-toast-msg">{store.toast.message}</span>
         {#if store.toast.undoable && store.canUndo}
-          <button
-            type="button"
-            class="phone-toast-undo"
-            onclick={() => store.undo()}
-          >
+          <button type="button" class="phone-toast-undo" onclick={() => store.undo()}>
             Undo
           </button>
         {/if}
@@ -841,8 +556,8 @@
 
   <!-- Guided Fingertip Cursor -->
   <div
-    class="phone-tip {tipVisible ? 'is-on' : ''} {tipDown ? 'is-down' : ''} {tipInstant ? 'is-instant' : ''}"
-    style="transform: translate({tipX}px, {tipY}px);"
+    class="phone-tip {choreo.tip.visible ? 'is-on' : ''} {choreo.tip.down ? 'is-down' : ''} {choreo.tip.instant ? 'is-instant' : ''}"
+    style="transform: translate({choreo.tip.x}px, {choreo.tip.y}px);"
     aria-hidden="true"
   >
     <i></i>
@@ -913,8 +628,9 @@
   }
 
   .phone-screen {
-    /* Clears the phone's drawn home indicator */
+    /* Clear the phone's drawn home indicator, whatever the visitor's own device reports */
     --sheet-bottom-inset: 22px;
+    --mobile-bar-gap: 22px;
     position: relative;
     width: 100%;
     height: 100%;
@@ -997,7 +713,6 @@
     display: flex;
     flex-direction: column;
     padding-top: 44px;
-    padding-bottom: 14px;
     background: var(--bg-canvas);
     transition: opacity 240ms ease;
   }
@@ -1055,76 +770,12 @@
     text-overflow: ellipsis;
   }
 
-  .phone-dock {
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px 6px;
-    border-top: 1px solid var(--border-hairline);
-    background: rgba(255, 255, 255, 0.96);
-  }
-
-  .phone-dock-add {
-    flex: 1;
-    min-width: 0;
-    height: 42px;
-    padding: 0 14px;
-    border-radius: 10px;
-    background: #111827;
-    color: #ffffff;
-    font-size: 13.5px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    box-shadow: 0 1px 2px rgba(17, 24, 39, 0.16);
-    transition:
-      background 120ms ease,
-      transform 120ms ease;
-  }
-
-  .phone-dock-add:hover {
-    background: #1f2937;
-  }
-
-  .phone-dock-add:active {
-    transform: scale(0.98);
-  }
-
-  .phone-dock-bal {
-    width: 42px;
-    height: 42px;
-    flex-shrink: 0;
-    border-radius: 10px;
-    border: 1px solid var(--border-hairline);
-    background: #f7f8fa;
-    color: var(--ink-primary);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition:
-      background 120ms ease,
-      border-color 120ms ease,
-      transform 120ms ease;
-  }
-
-  .phone-dock-bal:hover {
-    background: #eef0f3;
-    border-color: var(--border-strong);
-  }
-
-  .phone-dock-bal:active {
-    transform: scale(0.96);
-  }
-
+  /* The action bar floats over the list, as in the app */
   .phone-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-bottom: 10px;
+    padding-bottom: var(--mobile-bar-clearance);
     scrollbar-width: none;
   }
 
@@ -1135,7 +786,9 @@
    */
   .phone-frame.is-playing .phone-list,
   .phone-frame.is-playing :global(.bp-scroll),
-  .phone-frame.is-playing :global([data-sheet-body]) {
+  .phone-frame.is-playing :global([data-sheet-body]),
+  .phone-frame.is-playing :global([data-sheet-scroll]),
+  .phone-frame.is-playing :global(.cc-choices) {
     overflow: hidden;
   }
 
@@ -1152,67 +805,16 @@
     padding-bottom: 8px;
   }
 
-  /* Contained bottom sheets for BalancesPanel & ExpenseInspector */
-  .phone-sheet-backdrop {
-    position: absolute;
-    inset: 0;
-    z-index: 72;
-    background: rgba(17, 24, 39, 0.34);
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    animation: phoneScrimIn 180ms ease-out;
+  /* The app drops the bar's plus icon below 360px wide; the phone's screen is always 320px */
+  .phone-screen :global(.mab-add .glass-button svg) {
+    display: none;
   }
 
-  .phone-sheet {
-    width: 100%;
-    height: 85%;
-    max-height: 86%;
-    background: var(--bg-canvas);
-    border-top-left-radius: 16px;
-    border-top-right-radius: 16px;
-    box-shadow: 0 -14px 40px -10px rgba(15, 23, 42, 0.22);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    animation: phoneSheetUp 280ms var(--ease-out);
-    transition: transform 220ms var(--ease-out);
-  }
-
-  .phone-sheet.dragging {
-    transition: none;
-  }
-
-  .phone-sheet-handle {
-    display: flex;
-    justify-content: center;
-    padding: 8px 0 4px;
-    flex-shrink: 0;
-    cursor: grab;
-    touch-action: none;
-  }
-
-  .phone-sheet-handle span {
-    width: 34px;
-    height: 4px;
-    border-radius: 999px;
-    background: var(--border-strong);
-  }
-
-  .phone-sheet-content {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    padding-bottom: 16px;
-  }
-
-  /* Phone-local toast */
+  /* Phone-local toast, just above the action bar so it never covers the row it announces at the top */
   .phone-toast {
     position: absolute;
     z-index: 96;
-    top: 98px;
+    bottom: var(--mobile-bar-clearance);
     left: 12px;
     right: 12px;
     display: flex;
@@ -1231,6 +833,7 @@
 
   .phone-toast.above-sheet {
     top: 48px;
+    bottom: auto;
   }
 
   .phone-toast-icon {
@@ -1345,29 +948,9 @@
     }
   }
 
-  @keyframes phoneScrimIn {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes phoneSheetUp {
-    from {
-      transform: translateY(24px);
-      opacity: 0.7;
-    }
-    to {
-      transform: translateY(0);
-      opacity: 1;
-    }
-  }
-
   @keyframes phoneToastIn {
     from {
-      transform: translateY(-10px) scale(0.98);
+      transform: translateY(10px) scale(0.98);
       opacity: 0;
     }
     to {
@@ -1379,8 +962,6 @@
   @media (prefers-reduced-motion: reduce) {
     .phone-frame,
     .phone-app,
-    .phone-sheet,
-    .phone-sheet-backdrop,
     .phone-toast,
     .phone-tip,
     .phone-tip i {
