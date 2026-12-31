@@ -407,7 +407,7 @@ export function compileItemized(input: CompileItemizedInput): ItemizedSummary {
         expense_id: expenseID,
         member_id: m,
         share_minor: Number(sShare),
-        settled_minor: 0,
+        paid_minor: 0,
       });
     }
   }

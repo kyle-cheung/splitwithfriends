@@ -22,6 +22,7 @@
     FALLBACK_MEMBER_BADGE,
     type MemberBadge,
   } from '../memberBadges';
+  import { remainingShareMinor } from '../payments';
   import type {
     ExpenseItem,
     ExpenseItemInput,
@@ -137,8 +138,8 @@
     formattedShare: string;
     isZero: boolean;
     subtext: string;
-    settleAction: 'payer' | 'paid' | 'settle' | 'none';
-    remainingSettleMinor: number;
+    payState: 'payer' | 'paid' | 'payable' | 'none';
+    remainingMinor: number;
   }
 
   interface PickerRowViewModel {
@@ -385,15 +386,6 @@
 
   function showError(err: unknown, fallback = 'Could not save change.'): void {
     if (err instanceof APIError) {
-      if (err.code === 'EXPENSE_HAS_SETTLEMENTS') {
-        errorNotice = {
-          code: err.code,
-          message:
-            err.message ||
-            'Someone has already settled their share. Void their settlement first before lowering their share.',
-        };
-        return;
-      }
       errorNotice = {
         code: err.code !== 'HTTP_ERROR' ? err.code : undefined,
         message: err.message || fallback,
@@ -878,18 +870,16 @@
       const extrasMinor = breakdown?.extras_minor ?? 0;
       const settleShareMinor =
         split?.share_minor ?? breakdown?.settle_minor ?? paidShareMinor;
-      const settledMinor = split?.settled_minor ?? 0;
-      const remainingSettleMinor = Math.max(0, settleShareMinor - settledMinor);
-      const isFullySettled =
-        !isPayer && settleShareMinor > 0 && settledMinor >= settleShareMinor;
-      const isPartialSettled =
-        !isPayer && settledMinor > 0 && settledMinor < settleShareMinor;
+      const paidTowardMinor = split?.paid_minor ?? 0;
+      const remainingMinor = split ? remainingShareMinor(split) : settleShareMinor;
+      const isFullyPaid = !isPayer && settleShareMinor > 0 && remainingMinor === 0;
+      const isPartlyPaid = !isPayer && paidTowardMinor > 0 && !isFullyPaid;
 
       let subtext: string;
       if (isPayer && detail.summary.unclaimed_minor > 0) {
         subtext = `Includes ${formatMinor(detail.summary.unclaimed_minor, paidCurrency)} unclaimed`;
-      } else if (isPartialSettled) {
-        subtext = `${formatMinor(settledMinor, settleCurrency)} paid · ${formatMinor(remainingSettleMinor, settleCurrency)} left`;
+      } else if (isPartlyPaid) {
+        subtext = `${formatMinor(paidTowardMinor, settleCurrency)} paid`;
       } else if (paidShareMinor === 0 && settleShareMinor === 0) {
         subtext = 'Nothing claimed yet';
       } else if (extrasMinor > 0) {
@@ -900,12 +890,10 @@
         subtext = `${formatMinor(itemSubMinor, paidCurrency)} items`;
       }
 
-      let settleAction: 'payer' | 'paid' | 'settle' | 'none' = 'none';
-      if (isPayer) settleAction = 'payer';
-      else if (isFullySettled) settleAction = 'paid';
-      else if (remainingSettleMinor > 0 && canAssignOthers && onSettleMember) {
-        settleAction = 'settle';
-      }
+      let payState: PersonRowViewModel['payState'] = 'none';
+      if (isPayer) payState = 'payer';
+      else if (isFullyPaid) payState = 'paid';
+      else if (remainingMinor > 0 && canAssignOthers && onSettleMember) payState = 'payable';
 
       const badge = getMemberBadge(member.id);
       return {
@@ -919,8 +907,8 @@
         formattedShare: formatMinor(paidShareMinor, paidCurrency),
         isZero: paidShareMinor === 0 && settleShareMinor === 0,
         subtext,
-        settleAction,
-        remainingSettleMinor,
+        payState,
+        remainingMinor,
       };
     }),
   );
@@ -2059,23 +2047,23 @@
           </div>
 
           <div class="ei-act">
-            {#if row.settleAction === 'payer'}
+            {#if row.payState === 'payer'}
               <span class="ei-payer-tag">Paid by</span>
-            {:else if row.settleAction === 'paid'}
+            {:else if row.payState === 'paid'}
               <span class="ei-paid-pill">
                 <Icon name="check" size={11} strokeWidth={2.4} />
                 <span>Paid</span>
               </span>
-            {:else if row.settleAction === 'settle' && onSettleMember}
+            {:else if row.payState === 'payable' && onSettleMember}
               <button
                 type="button"
-                class="ei-btn-settle"
+                class="ei-btn-pay"
                 onclick={(e) => {
                   e.stopPropagation();
-                  onSettleMember(row.member.id, row.remainingSettleMinor);
+                  onSettleMember(row.member.id, row.remainingMinor);
                 }}
               >
-                Settle
+                Pay
               </button>
             {/if}
           </div>
@@ -2114,12 +2102,12 @@
                   {#if row.isYou}
                     <span class="ei-you">(you)</span>
                   {/if}
-                  {#if row.settleAction === 'payer'}
-                    <span class="ei-payer-tag-inline">Paid</span>
-                  {:else if row.settleAction === 'paid'}
+                  {#if row.payState === 'payer'}
+                    <span class="ei-payer-tag-inline">Paid the bill</span>
+                  {:else if row.payState === 'paid'}
                     <span class="ei-paid-pill-inline">
                       <Icon name="check" size={10} strokeWidth={2.5} />
-                      <span>Settled</span>
+                      <span>Paid</span>
                     </span>
                   {/if}
                 </div>
@@ -3937,7 +3925,7 @@
     gap: 4px;
   }
 
-  .ei-btn-settle {
+  .ei-btn-pay {
     height: 24px;
     padding: 0 9px;
     font-size: 11.5px;
@@ -3953,12 +3941,12 @@
       transform var(--dur-fast);
   }
 
-  .ei-btn-settle:hover {
+  .ei-btn-pay:hover {
     border-color: var(--border-strong);
     background: var(--bg-hover);
   }
 
-  .ei-btn-settle:active {
+  .ei-btn-pay:active {
     transform: scale(0.96);
   }
 
@@ -4366,7 +4354,7 @@
       padding: 8px 10px;
     }
 
-    .ei-btn-settle {
+    .ei-btn-pay {
       min-height: 34px;
       padding: 0 12px;
       font-size: 12.5px;

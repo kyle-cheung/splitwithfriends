@@ -479,8 +479,7 @@ export class AppStore {
       const affectsLedger =
         payload.default_currency !== undefined ||
         payload.available_currencies !== undefined ||
-        payload.default_split_type !== undefined ||
-        payload.simplify_debts !== undefined;
+        payload.default_split_type !== undefined;
       if (affectsLedger) {
         await this.refreshActiveGroup({ silent: true });
       }
@@ -844,39 +843,9 @@ export class AppStore {
   }
 
   async voidSettlement(id: string): Promise<Settlement> {
-    const snapshot = this.settlements.find((s) => s.id === id) ?? null;
     const voided = await api.settlements.void(id);
     await this.refreshActiveGroup();
-
-    toast.info('Settlement voided', {
-      action: snapshot
-        ? {
-            label: 'Undo',
-            onClick: async () => {
-              try {
-                const recreatePayload: CreateSettlementPayload = {
-                  mode: snapshot.mode,
-                  from_member_id: snapshot.from_member_id,
-                  to_member_id: snapshot.to_member_id,
-                  currency: snapshot.currency,
-                  amount_minor: snapshot.amount_minor,
-                  payment_method: snapshot.payment_method,
-                  ...(snapshot.note ? { note: snapshot.note } : {}),
-                  ...(snapshot.mode === 'expense_split' && snapshot.allocations?.[0]?.expense_id
-                    ? { expense_id: snapshot.allocations[0].expense_id }
-                    : {}),
-                };
-                await api.settlements.create(snapshot.group_id, recreatePayload);
-                await this.refreshActiveGroup();
-                toast.success('Settlement restored');
-              } catch (err) {
-                toast.error(extractErrorMessage(err, 'Could not restore settlement'));
-              }
-            },
-          }
-        : undefined,
-    });
-
+    toast.info('Settlement voided');
     return voided;
   }
 

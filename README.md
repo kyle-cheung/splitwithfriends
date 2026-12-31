@@ -5,7 +5,7 @@ Self-hosted group expense splitting built as a single Go binary with an embedded
 ## Highlights
 
 - **Multi-currency & manual FX**: Exact integer minor units (`*_minor`), zero-decimal currencies (`VND`, `JPY`, `KRW`, `IDR`, `TWD`), and per-expense paid vs. settlement currencies.
-- **Flexible splits & settlements**: Equal, exact, and percentage (basis-point) splits; single-expense (`expense_split`) or total-balance (`balance_total`) settlements with atomic void rollback; toggleable debt simplification.
+- **Flexible splits & settlements**: Equal, exact, and percentage (basis-point) splits; one balance per person with simplified transfers (at most N-1); pay for a single expense or settle up overall, and undo any payment.
 - **Placeholder seats & invite backfill**: Add friends before they sign up, share rotatable invite links, let them claim their seat (inheriting history and payout handle), or join as a new member with optional equal-expense backfill.
 - **Agent-ready API**: Scoped `Bearer swf_...` tokens, `Idempotency-Key` replay safety, cross-group balance search, compact group digests, and an OpenAPI 3.1.0 schema at `/api/v1/openapi.json`.
 
@@ -63,7 +63,8 @@ The repository includes a multi-stage [`Dockerfile`](Dockerfile) and [`railway.t
    - `BASE_URL=https://<your-app>.up.railway.app`
 
    `RAILWAY_RUN_UID` is not needed: the container fixes volume ownership at startup, then runs the server as a non-root user.
-4. Deploy. Railway verifies readiness via `GET /healthz` (`200 {"status":"ok"}` when SQLite responds, `503` otherwise).
+4. Back up the SQLite file before deploying a version that adds `008_payment_per_expense.sql`: that migration is one-way.
+5. Deploy. Railway verifies readiness via `GET /healthz` (`200 {"status":"ok"}` when SQLite responds, `503` otherwise).
 
 ## Agent API Quickstart
 
@@ -91,7 +92,7 @@ The repository includes a multi-stage [`Dockerfile`](Dockerfile) and [`railway.t
    curl -s "$SWF_URL/api/v1/balances/search?member=Rob" \
      -H "Authorization: Bearer $SWF_TOKEN"
 
-   # Compact summary of balances, oldest unsettled expenses, and unclaimed seats
+   # Compact summary of balances, recent activity, and unclaimed seats
    curl -s "$SWF_URL/api/v1/groups/<group_id>/digest" \
      -H "Authorization: Bearer $SWF_TOKEN"
    ```

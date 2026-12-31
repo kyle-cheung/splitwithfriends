@@ -49,7 +49,7 @@ func TestLedgerIncludesLiveItemizedExpenses(t *testing.T) {
 		},
 	}
 
-	balances := ComputeGroupBalances(members, expenses, nil, true)
+	balances := ComputeGroupBalances(members, expenses, nil)
 	usd, ok := balances["USD"]
 	if !ok {
 		t.Fatalf("expected USD balance summary")
@@ -63,13 +63,5 @@ func TestLedgerIncludesLiveItemizedExpenses(t *testing.T) {
 	// On exp_itemized_claimed, alice paid 6000 and owes 1500 -> +4500; bob -2500; charlie -2000.
 	if usd.NetByMember["alice"] != 4500 || usd.NetByMember["bob"] != -2500 || usd.NetByMember["charlie"] != -2000 {
 		t.Errorf("unexpected NetByMember: %+v", usd.NetByMember)
-	}
-
-	allocs := AllocatePairwiseSettlement(expenses, "bob", "alice", "USD", 5000)
-	if len(allocs) != 1 {
-		t.Fatalf("expected 1 allocation, got %+v", allocs)
-	}
-	if allocs[0] != (Allocation{ExpenseID: "exp_itemized_claimed", MemberID: "bob", AmountMinor: 2500}) {
-		t.Errorf("unexpected allocation: %+v", allocs[0])
 	}
 }

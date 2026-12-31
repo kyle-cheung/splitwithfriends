@@ -18,8 +18,6 @@ var (
 	ErrExpenseNotFound           = errors.New("expense not found")
 	ErrExpenseGroupNotFound      = errors.New("group not found")
 	ErrExpenseForbidden          = errors.New("user is not a member of this group")
-	ErrExpenseSplitSettled       = errors.New("cannot remove a member with already settled splits")
-	ErrExpenseHasSettlements     = errors.New("expense has active settlements")
 	ErrCurrencyNotAllowed        = errors.New("currency is not allowed for this group")
 	ErrCannotBulkConvertItemized = errors.New("cannot bulk change split_type on itemized expenses")
 )
@@ -43,7 +41,6 @@ type ExpenseFilter struct {
 	MemberID       string
 	PaidByMemberID string
 	Currency       string
-	Status         string // "", "all", "unsettled", "settled"
 	FromDate       string // YYYY-MM-DD inclusive
 	ToDate         string // YYYY-MM-DD inclusive
 	Query          string // case-insensitive title substring
@@ -137,13 +134,12 @@ func loadGroupSummaryWithExec(ctx context.Context, exec queryExecutor, groupID s
 	var (
 		g                domain.Group
 		currenciesRaw    string
-		simplifyInt      int
 		createdAtRaw     any
 		defaultSplitType string
 	)
 	err := exec.QueryRowContext(
 		ctx,
-		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type, simplify_debts, invite_token, created_by, created_at
+		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type, invite_token, created_by, created_at
 		 FROM groups
 		 WHERE id = ?`,
 		groupID,
@@ -154,7 +150,6 @@ func loadGroupSummaryWithExec(ctx context.Context, exec queryExecutor, groupID s
 		&g.DefaultCurrency,
 		&currenciesRaw,
 		&defaultSplitType,
-		&simplifyInt,
 		&g.InviteToken,
 		&g.CreatedBy,
 		&createdAtRaw,
@@ -166,7 +161,6 @@ func loadGroupSummaryWithExec(ctx context.Context, exec queryExecutor, groupID s
 		return nil, fmt.Errorf("load group summary: %w", err)
 	}
 	g.DefaultSplitType = domain.SplitType(defaultSplitType)
-	g.SimplifyDebts = simplifyInt != 0
 	if err := json.Unmarshal([]byte(currenciesRaw), &g.AvailableCurrencies); err != nil {
 		g.AvailableCurrencies = []string{g.DefaultCurrency}
 	}
@@ -191,7 +185,7 @@ func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID stri
 	rows, err := exec.QueryContext(
 		ctx,
 		`SELECT g.id, g.name, g.emoji, g.default_currency, g.available_currencies, g.default_split_type,
-		        g.simplify_debts, g.invite_token, g.created_by, g.created_at
+		        g.invite_token, g.created_by, g.created_at
 		 FROM groups g
 		 JOIN group_members gm ON gm.group_id = g.id
 		 WHERE gm.user_id = ? AND gm.access_scope = 'group'
@@ -208,7 +202,6 @@ func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID stri
 		var (
 			g                domain.Group
 			currenciesRaw    string
-			simplifyInt      int
 			createdAtRaw     any
 			defaultSplitType string
 		)
@@ -219,7 +212,6 @@ func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID stri
 			&g.DefaultCurrency,
 			&currenciesRaw,
 			&defaultSplitType,
-			&simplifyInt,
 			&g.InviteToken,
 			&g.CreatedBy,
 			&createdAtRaw,
@@ -227,7 +219,6 @@ func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID stri
 			return nil, fmt.Errorf("scan user group: %w", err)
 		}
 		g.DefaultSplitType = domain.SplitType(defaultSplitType)
-		g.SimplifyDebts = simplifyInt != 0
 		if err := json.Unmarshal([]byte(currenciesRaw), &g.AvailableCurrencies); err != nil {
 			g.AvailableCurrencies = []string{g.DefaultCurrency}
 		}
@@ -320,7 +311,12 @@ func loadGroupMembersWithPayoutWithExec(ctx context.Context, exec queryExecutor,
 // ListExpenses returns group expenses matching filter with their splits populated,
 // ordered by expense_date DESC, created_at DESC, id DESC.
 func (s *Store) ListExpenses(ctx context.Context, groupID string, filter ExpenseFilter) ([]domain.Expense, error) {
-	return listExpensesWithExec(ctx, s.db, groupID, filter)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list expenses tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return listExpensesWithExec(ctx, tx, groupID, filter)
 }
 
 // ListExpensesTx returns group expenses matching filter within an existing transaction.
@@ -352,12 +348,6 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 		cur := strings.ToUpper(strings.TrimSpace(filter.Currency))
 		where = append(where, "(UPPER(e.paid_currency) = ? OR UPPER(e.settle_currency) = ?)")
 		args = append(args, cur, cur)
-	}
-	switch strings.ToLower(strings.TrimSpace(filter.Status)) {
-	case "unsettled":
-		where = append(where, `EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
-	case "settled":
-		where = append(where, `NOT EXISTS (SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id != e.paid_by_member_id AND es.settled_minor < es.share_minor)`)
 	}
 	if filter.FromDate != "" {
 		where = append(where, "e.expense_date >= ?")
@@ -436,7 +426,12 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 
 // GetExpense fetches a single expense with its splits.
 func (s *Store) GetExpense(ctx context.Context, expenseID string, includeDeleted bool) (*domain.Expense, error) {
-	return getExpenseWithExec(ctx, s.db, expenseID, includeDeleted)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin get expense tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return getExpenseWithExec(ctx, tx, expenseID, includeDeleted)
 }
 
 func getExpenseWithExec(ctx context.Context, exec queryExecutor, expenseID string, includeDeleted bool) (*domain.Expense, error) {
@@ -554,29 +549,8 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		return nil, fmt.Errorf("insert expense: %w", err)
 	}
 
-	for i := range exp.Splits {
-		exp.Splits[i].ExpenseID = exp.ID
-		var inputVal any
-		if exp.Splits[i].InputValueMinor != nil {
-			inputVal = *exp.Splits[i].InputValueMinor
-		}
-		var settledAt any
-		if exp.Splits[i].SettledAt != nil {
-			settledAt = formatStoreTime(*exp.Splits[i].SettledAt)
-		}
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO expense_splits (expense_id, member_id, share_minor, input_value_minor, settled_minor, settled_at)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
-			exp.ID,
-			exp.Splits[i].MemberID,
-			exp.Splits[i].ShareMinor,
-			inputVal,
-			exp.Splits[i].SettledMinor,
-			settledAt,
-		); err != nil {
-			return nil, fmt.Errorf("insert expense split: %w", err)
-		}
+	if err := replaceExpenseSplitsTx(ctx, tx, exp.ID, exp.Splits); err != nil {
+		return nil, err
 	}
 
 	created, err := getExpenseWithExec(ctx, tx, exp.ID, false)
@@ -611,7 +585,7 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 
 // PatchExpense atomically reloads the live expense, group, and members inside a single
 // SQLite transaction, invokes apply to produce the updated expense, enforces currency
-// and active-settlement invariants, and persists the changes.
+// invariants, and persists the changes.
 func (s *Store) PatchExpense(
 	ctx context.Context,
 	expenseID string,
@@ -670,7 +644,7 @@ func (s *Store) PatchExpense(
 }
 
 // UpdateExpense updates an active expense and reconciles its splits in a single transaction,
-// enforcing group currency allowlists and active-settlement immutability invariants.
+// enforcing group currency allowlists.
 func (s *Store) UpdateExpense(ctx context.Context, exp *domain.Expense) (*domain.Expense, error) {
 	now := time.Now().UTC().Truncate(time.Second)
 	exp.UpdatedAt = now
@@ -716,48 +690,12 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		return err
 	}
 	existingByMember := make(map[string]domain.ExpenseSplit)
-	hasSettledSplit := false
 	for _, sp := range existingMap[exp.ID] {
 		existingByMember[sp.MemberID] = sp
-		if sp.SettledMinor > 0 {
-			hasSettledSplit = true
-		}
-	}
-
-	hasActiveSettlements, err := expenseHasActiveSettlements(ctx, tx, exp.ID)
-	if err != nil {
-		return err
-	}
-	hasSettlements := hasActiveSettlements || hasSettledSplit
-
-	if hasSettlements {
-		if exp.PaidByMemberID != existing.PaidByMemberID || exp.SettleCurrency != existing.SettleCurrency {
-			return ErrExpenseHasSettlements
-		}
 	}
 
 	if err := validateExpenseParticipantsTx(ctx, tx, existing.GroupID, exp.ID, exp.PaidByMemberID, exp.Splits, existingByMember, existing.PaidByMemberID); err != nil {
 		return err
-	}
-
-	newByMember := make(map[string]domain.ExpenseSplit, len(exp.Splits))
-	if exp.SplitType != domain.SplitTypeItemized {
-		for i := range exp.Splits {
-			exp.Splits[i].ExpenseID = exp.ID
-			newByMember[exp.Splits[i].MemberID] = exp.Splits[i]
-		}
-
-		// Refuse to remove any participant with settled amounts or reduce any share below settled_minor.
-		for memberID, oldSp := range existingByMember {
-			newSp, keep := newByMember[memberID]
-			if !keep {
-				if oldSp.SettledMinor > 0 {
-					return ErrExpenseHasSettlements
-				}
-			} else if newSp.ShareMinor < oldSp.SettledMinor {
-				return ErrExpenseHasSettlements
-			}
-		}
 	}
 
 	var fxRate any
@@ -816,95 +754,49 @@ func updateExpenseInTx(ctx context.Context, tx *sql.Tx, existing *domain.Expense
 		return fmt.Errorf("update expense row: %w", err)
 	}
 
+	after := exp
 	if exp.SplitType == domain.SplitTypeItemized {
-		fresh, err := getExpenseWithExec(ctx, tx, exp.ID, false)
-		if err != nil {
+		if after, err = getExpenseWithExec(ctx, tx, exp.ID, false); err != nil {
 			return err
 		}
-		return recompileItemizedSplitsTx(ctx, tx, fresh, now)
+		if err := recompileItemizedSplitsTx(ctx, tx, after, now); err != nil {
+			return err
+		}
+		if after, err = getExpenseWithExec(ctx, tx, exp.ID, false); err != nil {
+			return err
+		}
+	} else if err := replaceExpenseSplitsTx(ctx, tx, exp.ID, exp.Splits); err != nil {
+		return err
 	}
 
-	for memberID := range existingByMember {
-		if _, keep := newByMember[memberID]; !keep {
-			if _, err := tx.ExecContext(
-				ctx,
-				`DELETE FROM expense_splits WHERE expense_id = ? AND member_id = ?`,
-				exp.ID,
-				memberID,
-			); err != nil {
-				return fmt.Errorf("delete removed expense split: %w", err)
-			}
-		}
-	}
+	actor, _ := AuditActorFromContext(ctx)
+	return auditExpenseUpdateTx(ctx, tx, existing, existingMap[exp.ID], after, actor, auditAction, now)
+}
 
-	// Update kept splits in place (preserving settlement_splits foreign keys) and insert new ones.
-	for i := range exp.Splits {
-		sp := exp.Splits[i]
-		var inputVal any
-		if sp.InputValueMinor != nil {
-			inputVal = *sp.InputValueMinor
-		}
-
-		if oldSp, existed := existingByMember[sp.MemberID]; existed {
-			// Never silently clamp settled_minor; we already rejected sp.ShareMinor < oldSp.SettledMinor above.
-			newSettled := oldSp.SettledMinor
-			var settledAt any
-			if newSettled >= sp.ShareMinor && sp.ShareMinor > 0 && newSettled > 0 {
-				if oldSp.SettledAt != nil {
-					settledAt = formatStoreTime(*oldSp.SettledAt)
-				} else {
-					settledAt = formatStoreTime(now)
-				}
-			}
-
-			if _, err := tx.ExecContext(
-				ctx,
-				`UPDATE expense_splits
-				 SET share_minor = ?, input_value_minor = ?, settled_minor = ?, settled_at = ?
-				 WHERE expense_id = ? AND member_id = ?`,
-				sp.ShareMinor,
-				inputVal,
-				newSettled,
-				settledAt,
-				exp.ID,
-				sp.MemberID,
-			); err != nil {
-				return fmt.Errorf("update expense split: %w", err)
-			}
-		} else {
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO expense_splits (expense_id, member_id, share_minor, input_value_minor, settled_minor, settled_at)
-				 VALUES (?, ?, ?, ?, 0, NULL)`,
-				exp.ID,
-				sp.MemberID,
-				sp.ShareMinor,
-				inputVal,
-			); err != nil {
-				return fmt.Errorf("insert new expense split: %w", err)
-			}
-		}
-	}
-
-	memberNames, err := loadMemberNameMapTx(ctx, tx, existing.GroupID)
+// auditExpenseUpdateTx records one history event for the difference between before and after, or
+// nothing when they match.
+func auditExpenseUpdateTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	before *domain.Expense,
+	beforeSplits []domain.ExpenseSplit,
+	after *domain.Expense,
+	actor domain.AuditActor,
+	action string,
+	now time.Time,
+) error {
+	memberNames, err := loadMemberNameMapTx(ctx, tx, before.GroupID)
 	if err != nil {
 		return err
 	}
-	changes, changed := computeExpenseUpdateChanges(existing, existingMap[exp.ID], exp, exp.Splits, memberNames)
-	if changed {
-		actor, _ := AuditActorFromContext(ctx)
-		if auditAction == "" {
-			auditAction = domain.AuditActionUpdated
-		}
-		if err := insertAuditEventTx(ctx, tx, existing.GroupID, existing.ID, actor, auditAction, changes, now); err != nil {
-			return err
-		}
+	changes, changed := computeExpenseUpdateChanges(before, beforeSplits, after, after.Splits, memberNames)
+	if !changed {
+		return nil
 	}
-
-	return nil
+	return insertAuditEventTx(ctx, tx, before.GroupID, before.ID, actor, action, changes, now)
 }
 
-// SoftDeleteExpense marks an active expense as deleted unless it has active non-voided settlements.
+// SoftDeleteExpense marks an active expense as deleted. Payments made for it stay in the ledger.
 func (s *Store) SoftDeleteExpense(ctx context.Context, expenseID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -915,14 +807,6 @@ func (s *Store) SoftDeleteExpense(ctx context.Context, expenseID string) error {
 	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
 	if err != nil {
 		return err
-	}
-
-	hasActive, err := expenseHasActiveSettlements(ctx, tx, expenseID)
-	if err != nil {
-		return err
-	}
-	if hasActive {
-		return ErrExpenseHasSettlements
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -1085,13 +969,6 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 		orig := *exp
 		orig.Splits = append([]domain.ExpenseSplit(nil), exp.Splits...)
 
-		hasSettled, err := expenseHasSettledSplits(ctx, tx, exp.ID, orig.Splits)
-		if err != nil {
-			return nil, err
-		}
-		if hasSettled && (patch.PaidByMemberID != nil || patch.SettleCurrency != nil || patch.SplitType != nil) {
-			return nil, ErrExpenseHasSettlements
-		}
 		if patch.SplitType != nil && (exp.SplitType == domain.SplitTypeItemized || *patch.SplitType == domain.SplitTypeItemized) {
 			return nil, ErrCannotBulkConvertItemized
 		}
@@ -1106,18 +983,23 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 		if patch.SettleCurrency != nil {
 			cur := strings.ToUpper(strings.TrimSpace(*patch.SettleCurrency))
 			exp.SettleCurrency = cur
+		}
+		if patch.PaidCurrency != nil || patch.SettleCurrency != nil {
+			pairChanged := exp.PaidCurrency != orig.PaidCurrency || exp.SettleCurrency != orig.SettleCurrency
 			if exp.SettleCurrency == exp.PaidCurrency {
 				exp.FXSource = nil
 				exp.FXRateMicros = nil
-			} else if exp.FXSource == nil {
-				manual := domain.FXSourceManual
-				exp.FXSource = &manual
+				if orig.PaidCurrency != orig.SettleCurrency {
+					exp.SettleAmountMinor = exp.PaidAmountMinor
+				}
+			} else if pairChanged {
+				// A bulk edit carries neither an amount nor a rate to convert with.
+				return nil, &split.ValidationError{
+					Code:    "VALIDATION_ERROR",
+					Message: "settle_amount_minor or fx_rate_micros is required when settle_currency differs from paid_currency",
+					Details: map[string]any{"field": "settle_amount_minor", "expense_id": exp.ID},
+				}
 			}
-		}
-		if hasSettled && exp.SettleCurrency != orig.SettleCurrency {
-			return nil, ErrExpenseHasSettlements
-		}
-		if patch.PaidCurrency != nil || patch.SettleCurrency != nil {
 			if err := validateExpenseCurrencies(group, exp.PaidCurrency, exp.SettleCurrency, exp.FXSource); err != nil {
 				return nil, err
 			}
@@ -1125,30 +1007,31 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 		if patch.PaidByMemberID != nil {
 			exp.PaidByMemberID = *patch.PaidByMemberID
 		}
-		recomputeSplits := false
+		splitPatched := patch.SplitScope != nil || patch.SplitType != nil
 		if patch.SplitScope != nil {
 			exp.SplitScope = *patch.SplitScope
-			recomputeSplits = true
 		}
 		if patch.SplitType != nil {
 			exp.SplitType = *patch.SplitType
-			recomputeSplits = true
 		}
 
-		if recomputeSplits && exp.SplitType == domain.SplitTypeEqual {
-			var memberIDs []string
-			if exp.SplitScope == domain.SplitScopeAllGroup && len(groupMemberIDs) > 0 {
-				memberIDs = groupMemberIDs
-			} else {
-				memberIDs = make([]string, 0, len(exp.Splits))
-				for _, sp := range exp.Splits {
-					memberIDs = append(memberIDs, sp.MemberID)
-				}
-				if len(memberIDs) == 0 {
-					memberIDs = groupMemberIDs
+		amountChanged := exp.SettleAmountMinor != orig.SettleAmountMinor
+		resetToEqual := splitPatched && exp.SplitType == domain.SplitTypeEqual
+		if exp.SplitType != domain.SplitTypeItemized && (amountChanged || resetToEqual) {
+			memberIDs := make([]string, 0, len(exp.Splits))
+			inputs := make(map[string]int64, len(exp.Splits))
+			for _, sp := range exp.Splits {
+				memberIDs = append(memberIDs, sp.MemberID)
+				inputs[sp.MemberID] = sp.ShareMinor
+				if sp.InputValueMinor != nil {
+					inputs[sp.MemberID] = *sp.InputValueMinor
 				}
 			}
-			newSplits, err := split.ComputeEqual(exp.SettleAmountMinor, memberIDs)
+			if exp.SplitType == domain.SplitTypeEqual && len(groupMemberIDs) > 0 &&
+				(len(memberIDs) == 0 || resetToEqual && exp.SplitScope == domain.SplitScopeAllGroup) {
+				memberIDs = groupMemberIDs
+			}
+			newSplits, err := split.ComputeSplits(exp.SettleAmountMinor, exp.SplitType, memberIDs, inputs)
 			if err != nil {
 				return nil, err
 			}
@@ -1176,8 +1059,7 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 	return updated, nil
 }
 
-// BulkSoftDeleteExpenses atomically soft-deletes all selected active expenses belonging to groupID,
-// rejecting the batch if any targeted expense has active non-voided settlements.
+// BulkSoftDeleteExpenses atomically soft-deletes all selected active expenses belonging to groupID.
 func (s *Store) BulkSoftDeleteExpenses(ctx context.Context, groupID string, expenseIDs []string) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1199,13 +1081,6 @@ func (s *Store) BulkSoftDeleteExpenses(ctx context.Context, groupID string, expe
 		if exp.GroupID != groupID {
 			missing = append(missing, id)
 			continue
-		}
-		hasActive, err := expenseHasActiveSettlements(ctx, tx, id)
-		if err != nil {
-			return 0, err
-		}
-		if hasActive {
-			return 0, ErrExpenseHasSettlements
 		}
 		loaded = append(loaded, exp)
 	}
@@ -1261,30 +1136,28 @@ func (s *Store) BulkSoftDeleteExpenses(ctx context.Context, groupID string, expe
 	return deletedCount, nil
 }
 
-func expenseHasActiveSettlements(ctx context.Context, exec queryExecutor, expenseID string) (bool, error) {
-	var exists int
-	if err := exec.QueryRowContext(
-		ctx,
-		`SELECT CASE WHEN EXISTS (
-			SELECT 1
-			FROM settlement_splits ss
-			JOIN settlements s ON s.id = ss.settlement_id
-			WHERE ss.expense_id = ? AND s.voided_at IS NULL
-		) THEN 1 ELSE 0 END`,
-		expenseID,
-	).Scan(&exists); err != nil {
-		return false, fmt.Errorf("check active settlements for expense %s: %w", expenseID, err)
+// replaceExpenseSplitsTx makes splits the complete set of shares for expenseID.
+func replaceExpenseSplitsTx(ctx context.Context, tx *sql.Tx, expenseID string, splits []domain.ExpenseSplit) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM expense_splits WHERE expense_id = ?`, expenseID); err != nil {
+		return fmt.Errorf("clear expense splits: %w", err)
 	}
-	return exists != 0, nil
-}
-
-func expenseHasSettledSplits(ctx context.Context, exec queryExecutor, expenseID string, splits []domain.ExpenseSplit) (bool, error) {
 	for _, sp := range splits {
-		if sp.SettledMinor > 0 {
-			return true, nil
+		var inputVal any
+		if sp.InputValueMinor != nil {
+			inputVal = *sp.InputValueMinor
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO expense_splits (expense_id, member_id, share_minor, input_value_minor) VALUES (?, ?, ?, ?)`,
+			expenseID,
+			sp.MemberID,
+			sp.ShareMinor,
+			inputVal,
+		); err != nil {
+			return fmt.Errorf("insert expense split: %w", err)
 		}
 	}
-	return expenseHasActiveSettlements(ctx, exec, expenseID)
+	return nil
 }
 
 // validateExpenseParticipantsTx ensures paidByMemberID and all split participants belong
@@ -1664,10 +1537,22 @@ func loadSplitsForExpenses(ctx context.Context, exec queryExecutor, expenseIDs [
 		args[i] = id
 	}
 
-	query := `SELECT expense_id, member_id, share_minor, input_value_minor, settled_minor, settled_at
-	          FROM expense_splits
-	          WHERE expense_id IN (` + strings.Join(placeholders, ",") + `)
-	          ORDER BY expense_id ASC, member_id ASC`
+	// paid_minor counts only payments to the current payer in the current currency: correcting an
+	// expense's payer must not credit money that went to someone else.
+	query := `SELECT es.expense_id, es.member_id, es.share_minor, es.input_value_minor,
+	                 COALESCE((
+	                     SELECT SUM(s.amount_minor)
+	                     FROM settlements s
+	                     WHERE s.expense_id = es.expense_id
+	                       AND s.from_member_id = es.member_id
+	                       AND s.to_member_id = e.paid_by_member_id
+	                       AND s.currency = e.settle_currency
+	                       AND s.voided_at IS NULL
+	                 ), 0)
+	          FROM expense_splits es
+	          JOIN expenses e ON e.id = es.expense_id
+	          WHERE es.expense_id IN (` + strings.Join(placeholders, ",") + `)
+	          ORDER BY es.expense_id ASC, es.member_id ASC`
 
 	rows, err := exec.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1677,27 +1562,21 @@ func loadSplitsForExpenses(ctx context.Context, exec queryExecutor, expenseIDs [
 
 	for rows.Next() {
 		var (
-			sp           domain.ExpenseSplit
-			inputVal     sql.NullInt64
-			settledAtRaw any
+			sp       domain.ExpenseSplit
+			inputVal sql.NullInt64
 		)
 		if err := rows.Scan(
 			&sp.ExpenseID,
 			&sp.MemberID,
 			&sp.ShareMinor,
 			&inputVal,
-			&sp.SettledMinor,
-			&settledAtRaw,
+			&sp.PaidMinor,
 		); err != nil {
 			return nil, fmt.Errorf("scan expense split: %w", err)
 		}
 		if inputVal.Valid {
 			v := inputVal.Int64
 			sp.InputValueMinor = &v
-		}
-		sp.SettledAt, err = parseNullableStoreTime(settledAtRaw)
-		if err != nil {
-			return nil, fmt.Errorf("parse expense split settled_at: %w", err)
 		}
 		result[sp.ExpenseID] = append(result[sp.ExpenseID], sp)
 	}

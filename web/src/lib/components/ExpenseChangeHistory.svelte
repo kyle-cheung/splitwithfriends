@@ -19,10 +19,8 @@
     AuditStringDiff,
     Expense,
     ExpenseAuditEvent,
-    GroupBalancesResponse,
     GroupMember,
     PaymentMethod,
-    Settlement,
   } from '../types';
 
   const PAGE_SIZE = 20;
@@ -32,9 +30,6 @@
     expense: Expense;
     members: GroupMember[];
     currentMemberId: string | null;
-    simplifyDebts?: boolean;
-    settlements?: Settlement[];
-    balances?: GroupBalancesResponse | null;
     syncVersion?: number;
   }
 
@@ -43,9 +38,6 @@
     expense,
     members,
     currentMemberId,
-    simplifyDebts = false,
-    settlements = [],
-    balances = null,
     syncVersion = 0,
   }: Props = $props();
 
@@ -490,6 +482,7 @@
     };
   }
 
+  // Events recorded before payments were tagged with their expense could cover several expenses.
   function buildSettlementModeMetaParts(
     c: ExpenseAuditEvent['changes'],
     curr: string,
@@ -1179,7 +1172,7 @@
         }
 
         if (
-          c.is_fully_settled === false &&
+          !c.is_fully_settled &&
           c.split_share_minor != null &&
           c.split_settled_after_minor != null
         ) {
@@ -1190,7 +1183,7 @@
             },
             { text: ' of ' },
             { text: formatMinor(c.split_share_minor, curr), mono: true },
-            { text: ' settled' },
+            { text: ' paid' },
           ]);
           hasMoney = true;
         }
@@ -1418,87 +1411,6 @@
   });
 
   let remainingCount = $derived(Math.max(0, total - events.length));
-
-  const simplifiedTooltipId = `ech-simplified-tip-${Math.random().toString(36).slice(2, 9)}`;
-
-  interface SimplifiedClearanceItem {
-    id: string;
-    fromName: string;
-    toName: string;
-    toIsCurrent: boolean;
-    amountFormatted: string;
-    createdAt: string;
-  }
-
-  // Detect when cross-party Simplify Debts settlements netted out an unsettled split on this expense.
-  let simplifiedClearance = $derived.by<SimplifiedClearanceItem[] | null>(() => {
-    if (!simplifyDebts || !balances || settlements.length === 0) return null;
-
-    const unsettledSplits = (expense.splits ?? []).filter(
-      (sp) =>
-        sp.member_id !== expense.paid_by_member_id &&
-        sp.share_minor - sp.settled_minor > 0,
-    );
-    if (unsettledSplits.length === 0) return null;
-
-    const currBal = balances.currencies?.find(
-      (cb) => cb.currency === expense.settle_currency,
-    );
-    if (!currBal?.member_balances?.length) return null;
-
-    const netByMember = new Map<string, number>();
-    for (const mb of currBal.member_balances) {
-      netByMember.set(mb.member_id, mb.net_minor);
-    }
-
-    const payerNet = netByMember.get(expense.paid_by_member_id);
-    const payerCleared = payerNet !== undefined && payerNet <= 0;
-
-    const clearedParticipantIds = new Set<string>();
-    for (const sp of unsettledSplits) {
-      const partNet = netByMember.get(sp.member_id);
-      if (payerCleared || (partNet !== undefined && partNet >= 0)) {
-        clearedParticipantIds.add(sp.member_id);
-      }
-    }
-    if (clearedParticipantIds.size === 0) return null;
-
-    const involvedIds = new Set<string>([
-      expense.paid_by_member_id,
-      ...clearedParticipantIds,
-    ]);
-
-    const relevant = settlements
-      .filter((s) => {
-        if (s.voided_at) return false;
-        if (s.currency !== expense.settle_currency) return false;
-        const allocated = (s.allocations ?? []).reduce(
-          (acc, a) => acc + a.amount_minor,
-          0,
-        );
-        if (s.amount_minor <= allocated) return false;
-        return (
-          involvedIds.has(s.from_member_id) || involvedIds.has(s.to_member_id)
-        );
-      })
-      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
-      .slice(0, 4);
-
-    if (relevant.length === 0) return null;
-
-    return relevant.map((s) => ({
-      id: s.id,
-      fromName: resolveMemberName(s.from_member_id, undefined, {
-        capitalize: true,
-      }),
-      toName: resolveMemberName(s.to_member_id, undefined, {
-        capitalize: false,
-      }),
-      toIsCurrent: Boolean(currentMemberId && s.to_member_id === currentMemberId),
-      amountFormatted: formatMinor(s.amount_minor, s.currency),
-      createdAt: s.created_at,
-    }));
-  });
 </script>
 
 <section class="ech-section" aria-label="Change History">
@@ -1511,48 +1423,6 @@
       <span class="ech-section-sub mono-num">{total}</span>
     {/if}
   </div>
-
-  {#if simplifiedClearance}
-    <div class="ech-simplified-card" aria-label="Cleared via Simplify Debts">
-      <div class="ech-simplified-head">
-        <button
-          type="button"
-          class="ech-simplified-badge"
-          aria-describedby={simplifiedTooltipId}
-        >
-          <Icon name="arrow-left-right" size={11} />
-          <span>Cleared via Simplify Debts</span>
-        </button>
-        <span id={simplifiedTooltipId} class="ech-simplified-tooltip" role="tooltip">
-          Simplified group settlement netted out this balance without directly allocating to this expense.
-        </span>
-      </div>
-
-      <ul class="ech-simplified-list">
-        {#each simplifiedClearance as item (item.id)}
-          <li class="ech-simplified-item">
-            <strong class="ech-actor">{item.fromName}</strong>
-            {' paid '}
-            {#if item.toIsCurrent}
-              you
-            {:else}
-              <strong class="ech-actor">{item.toName}</strong>
-            {/if}
-            {' '}
-            <span class="ech-amt-pos mono-num">{item.amountFormatted}</span>
-            <span class="ech-sep" aria-hidden="true"> · </span>
-            <time
-              class="ech-time"
-              datetime={item.createdAt}
-              title={formatFullDateTime(item.createdAt)}
-            >
-              {formatRelativeTime(item.createdAt, nowDate)}
-            </time>
-          </li>
-        {/each}
-      </ul>
-    </div>
-  {/if}
 
   <div class="ech-card">
     {#if loading}
@@ -1767,81 +1637,6 @@
   .ech-section-sub {
     font-size: 11px;
     color: var(--ink-muted);
-  }
-
-  /* Simplified Debts Clearance Card */
-  .ech-simplified-card {
-    background: var(--bg-canvas);
-    border: 1px solid var(--pos-border);
-    border-radius: var(--radius-sm);
-    padding: 9px 11px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .ech-simplified-head {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .ech-simplified-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 7px;
-    border-radius: var(--radius-full);
-    background: var(--pos-bg);
-    color: var(--pos-ink);
-    font-size: 10.5px;
-    font-weight: 600;
-    line-height: 1.3;
-    cursor: help;
-  }
-
-  .ech-simplified-tooltip {
-    position: absolute;
-    top: calc(100% + 5px);
-    left: 0;
-    z-index: 5;
-    max-width: 100%;
-    padding: 7px 9px;
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-canvas);
-    box-shadow: var(--shadow-popover);
-    color: var(--ink-secondary);
-    font-size: 11px;
-    line-height: 1.38;
-    visibility: hidden;
-    opacity: 0;
-    pointer-events: none;
-    transition:
-      opacity var(--dur-fast) ease,
-      visibility var(--dur-fast) ease;
-  }
-
-  .ech-simplified-badge:hover + .ech-simplified-tooltip,
-  .ech-simplified-badge:focus + .ech-simplified-tooltip {
-    visibility: visible;
-    opacity: 1;
-  }
-
-  .ech-simplified-list {
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .ech-simplified-item {
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--ink-secondary);
-    word-break: break-word;
-    overflow-wrap: anywhere;
   }
 
   .ech-card {

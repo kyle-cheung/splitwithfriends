@@ -30,7 +30,6 @@ func (h *SettlementHandlers) RegisterRoutes(mux *http.ServeMux) {
 }
 
 type createSettlementRequest struct {
-	Mode          string  `json:"mode"`
 	ExpenseID     string  `json:"expense_id"`
 	FromMemberID  string  `json:"from_member_id"`
 	ToMemberID    string  `json:"to_member_id"`
@@ -41,20 +40,18 @@ type createSettlementRequest struct {
 }
 
 type settlementResponse struct {
-	ID            string                   `json:"id"`
-	GroupID       string                   `json:"group_id"`
-	FromMemberID  string                   `json:"from_member_id"`
-	ToMemberID    string                   `json:"to_member_id"`
-	Currency      string                   `json:"currency"`
-	AmountMinor   int64                    `json:"amount_minor"`
-	Mode          domain.SettlementMode    `json:"mode"`
-	PaymentMethod string                   `json:"payment_method"`
-	Note          *string                  `json:"note,omitempty"`
-	CreatedBy     string                   `json:"created_by"`
-	CreatedAt     time.Time                `json:"created_at"`
-	VoidedAt      *time.Time               `json:"voided_at,omitempty"`
-	Allocations   []domain.SettlementSplit `json:"allocations"`
-	Splits        []domain.SettlementSplit `json:"splits"`
+	ID            string     `json:"id"`
+	GroupID       string     `json:"group_id"`
+	FromMemberID  string     `json:"from_member_id"`
+	ToMemberID    string     `json:"to_member_id"`
+	Currency      string     `json:"currency"`
+	AmountMinor   int64      `json:"amount_minor"`
+	ExpenseID     *string    `json:"expense_id,omitempty"`
+	PaymentMethod string     `json:"payment_method"`
+	Note          *string    `json:"note,omitempty"`
+	CreatedBy     string     `json:"created_by"`
+	CreatedAt     time.Time  `json:"created_at"`
+	VoidedAt      *time.Time `json:"voided_at,omitempty"`
 }
 
 // ListSettlements handles GET /api/v1/groups/{id}/settlements.
@@ -108,22 +105,6 @@ func (h *SettlementHandlers) CreateSettlement(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	mode := domain.SettlementMode(strings.ToLower(strings.TrimSpace(req.Mode)))
-	if mode == "" {
-		if strings.TrimSpace(req.ExpenseID) != "" {
-			mode = domain.SettlementModeExpenseSplit
-		} else {
-			mode = domain.SettlementModeBalanceTotal
-		}
-	}
-	if !mode.IsValid() {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "mode must be one of expense_split, balance_total, partial", map[string]any{
-			"field": "mode",
-			"mode":  string(mode),
-		})
-		return
-	}
-
 	members, err := h.store.LoadGroupMembersWithPayout(r.Context(), groupID)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group members", nil)
@@ -157,84 +138,54 @@ func (h *SettlementHandlers) CreateSettlement(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	switch mode {
-	case domain.SettlementModeExpenseSplit:
-		expenseID := strings.TrimSpace(req.ExpenseID)
-		if expenseID == "" {
-			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "expense_id is required for expense_split settlements", map[string]any{"field": "expense_id"})
-			return
-		}
-		if req.AmountMinor != nil && (*req.AmountMinor <= 0 || *req.AmountMinor > domain.MaxAmountMinor) {
-			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "amount_minor must be greater than zero and within supported limits", map[string]any{"field": "amount_minor", "max_amount_minor": domain.MaxAmountMinor})
-			return
-		}
-
-		st, remaining, err := h.store.CreateExpenseSplitSettlement(auditCtx, store.CreateExpenseSplitSettlementInput{
-			GroupID:       groupID,
-			ExpenseID:     expenseID,
-			FromMemberID:  fromMemberID,
-			ToMemberID:    strings.TrimSpace(req.ToMemberID),
-			Currency:      strings.TrimSpace(req.Currency),
-			AmountMinor:   req.AmountMinor,
-			PaymentMethod: paymentMethod,
-			Note:          note,
-			CreatedBy:     p.User.ID,
-		})
-		if err != nil {
-			writeSettlementStoreError(w, err, remaining, req.AmountMinor)
-			return
-		}
-		WriteJSON(w, http.StatusCreated, buildSettlementResponse(*st))
-		return
-
-	case domain.SettlementModeBalanceTotal, domain.SettlementModePartial:
-		toMemberID := strings.TrimSpace(req.ToMemberID)
+	expenseID := strings.TrimSpace(req.ExpenseID)
+	toMemberID := strings.TrimSpace(req.ToMemberID)
+	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if expenseID == "" {
 		if toMemberID == "" {
 			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "to_member_id is required", map[string]any{"field": "to_member_id"})
 			return
 		}
-		if _, exists := memberSet[toMemberID]; !exists {
-			WriteError(w, http.StatusBadRequest, "INVALID_PARTICIPANT", "to_member_id is not a member of this group", map[string]any{"field": "to_member_id", "member_id": toMemberID})
-			return
-		}
-		if fromMemberID == toMemberID {
-			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "from_member_id and to_member_id must be different", nil)
-			return
-		}
-
-		currency := strings.ToUpper(strings.TrimSpace(req.Currency))
 		if currency == "" {
 			WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "currency is required", map[string]any{"field": "currency"})
 			return
 		}
-		if !domain.IsValidCurrency(currency) {
-			WriteError(w, http.StatusBadRequest, "UNSUPPORTED_CURRENCY", "Unsupported currency", map[string]any{"field": "currency", "currency": currency})
+		if req.AmountMinor == nil {
+			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "amount_minor is required", map[string]any{"field": "amount_minor"})
 			return
 		}
-
-		if req.AmountMinor == nil || *req.AmountMinor <= 0 || *req.AmountMinor > domain.MaxAmountMinor {
-			WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "amount_minor must be greater than zero and within supported limits", map[string]any{"field": "amount_minor", "max_amount_minor": domain.MaxAmountMinor})
+	}
+	if toMemberID != "" {
+		if _, exists := memberSet[toMemberID]; !exists {
+			WriteError(w, http.StatusBadRequest, "INVALID_PARTICIPANT", "to_member_id is not a member of this group", map[string]any{"field": "to_member_id", "member_id": toMemberID})
 			return
 		}
-
-		st, err := h.store.CreateBalanceSettlement(auditCtx, store.CreateBalanceSettlementInput{
-			GroupID:       groupID,
-			FromMemberID:  fromMemberID,
-			ToMemberID:    toMemberID,
-			Currency:      currency,
-			AmountMinor:   *req.AmountMinor,
-			Mode:          mode,
-			PaymentMethod: paymentMethod,
-			Note:          note,
-			CreatedBy:     p.User.ID,
-		})
-		if err != nil {
-			writeSettlementStoreError(w, err, 0, req.AmountMinor)
-			return
-		}
-		WriteJSON(w, http.StatusCreated, buildSettlementResponse(*st))
+	}
+	if currency != "" && !domain.IsValidCurrency(currency) {
+		WriteError(w, http.StatusBadRequest, "UNSUPPORTED_CURRENCY", "Unsupported currency", map[string]any{"field": "currency", "currency": currency})
 		return
 	}
+	if req.AmountMinor != nil && (*req.AmountMinor <= 0 || *req.AmountMinor > domain.MaxAmountMinor) {
+		WriteError(w, http.StatusBadRequest, "INVALID_AMOUNT", "amount_minor must be greater than zero and within supported limits", map[string]any{"field": "amount_minor", "max_amount_minor": domain.MaxAmountMinor})
+		return
+	}
+
+	st, err := h.store.CreateSettlement(auditCtx, store.CreateSettlementInput{
+		GroupID:       groupID,
+		ExpenseID:     expenseID,
+		FromMemberID:  fromMemberID,
+		ToMemberID:    toMemberID,
+		Currency:      currency,
+		AmountMinor:   req.AmountMinor,
+		PaymentMethod: paymentMethod,
+		Note:          note,
+		CreatedBy:     p.User.ID,
+	})
+	if err != nil {
+		writeSettlementStoreError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, buildSettlementResponse(*st))
 }
 
 // VoidSettlement handles POST /api/v1/settlements/{id}/void and DELETE /api/v1/settlements/{id}.
@@ -276,10 +227,6 @@ func (h *SettlementHandlers) VoidSettlement(w http.ResponseWriter, r *http.Reque
 }
 
 func buildSettlementResponse(st domain.Settlement) settlementResponse {
-	allocs := st.Splits
-	if allocs == nil {
-		allocs = []domain.SettlementSplit{}
-	}
 	return settlementResponse{
 		ID:            st.ID,
 		GroupID:       st.GroupID,
@@ -287,44 +234,30 @@ func buildSettlementResponse(st domain.Settlement) settlementResponse {
 		ToMemberID:    st.ToMemberID,
 		Currency:      st.Currency,
 		AmountMinor:   st.AmountMinor,
-		Mode:          st.Mode,
+		ExpenseID:     st.ExpenseID,
 		PaymentMethod: st.PaymentMethod,
 		Note:          st.Note,
 		CreatedBy:     st.CreatedBy,
 		CreatedAt:     st.CreatedAt,
 		VoidedAt:      st.VoidedAt,
-		Allocations:   allocs,
-		Splits:        allocs,
 	}
 }
 
-func writeSettlementStoreError(w http.ResponseWriter, err error, remaining int64, amount *int64) {
+func writeSettlementStoreError(w http.ResponseWriter, err error) {
 	var overErr *store.OverpaymentError
 	switch {
 	case errors.As(err, &overErr):
-		WriteError(w, http.StatusConflict, "OVERPAYMENT", "Settlement amount exceeds outstanding balance owed", map[string]any{
+		WriteError(w, http.StatusConflict, "OVERPAYMENT", "Amount is more than can be paid here", map[string]any{
 			"max_allowed_minor": overErr.MaxAllowedMinor,
 			"requested_minor":   overErr.RequestedMinor,
 		})
+	case errors.Is(err, store.ErrAlreadySettled):
+		WriteError(w, http.StatusConflict, "ALREADY_SETTLED", "There is nothing left to pay here", nil)
 	case errors.Is(err, store.ErrExpenseNotFound):
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found in group", nil)
 	case errors.Is(err, store.ErrSettlementSplitNotFound):
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "Member is not part of this expense", nil)
-	case errors.Is(err, store.ErrMemberNetSettled):
-		WriteError(w, http.StatusConflict, "ALREADY_SETTLED", "member has no remaining net balance owed in this currency", nil)
-	case errors.Is(err, store.ErrAlreadySettled):
-		WriteError(w, http.StatusConflict, "ALREADY_SETTLED", "Balance is already settled", nil)
-	case errors.Is(err, store.ErrSettlementAlreadySettled):
-		WriteError(w, http.StatusConflict, "ALREADY_SETTLED", "Expense split is already fully settled", nil)
-	case errors.Is(err, store.ErrSettlementExceedsRemaining):
-		details := map[string]any{"remaining_minor": remaining}
-		if amount != nil {
-			details["amount_minor"] = *amount
-		}
-		WriteError(w, http.StatusBadRequest, "AMOUNT_EXCEEDS_REMAINING", "Settlement amount exceeds remaining unsettled share", details)
-	case errors.Is(err, store.ErrSettlementSelfPayment):
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
-	case errors.Is(err, store.ErrSettlementFieldMismatch):
+	case errors.Is(err, store.ErrSettlementSelfPayment), errors.Is(err, store.ErrSettlementFieldMismatch):
 		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 	default:
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to record settlement", nil)

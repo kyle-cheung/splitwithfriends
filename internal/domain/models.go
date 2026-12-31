@@ -68,25 +68,6 @@ func (s SplitScope) IsValid() bool {
 	}
 }
 
-// SettlementMode describes how a settlement was initiated.
-type SettlementMode string
-
-const (
-	SettlementModeExpenseSplit SettlementMode = "expense_split"
-	SettlementModeBalanceTotal SettlementMode = "balance_total"
-	SettlementModePartial      SettlementMode = "partial"
-)
-
-// IsValid reports whether m is a supported SettlementMode.
-func (m SettlementMode) IsValid() bool {
-	switch m {
-	case SettlementModeExpenseSplit, SettlementModeBalanceTotal, SettlementModePartial:
-		return true
-	default:
-		return false
-	}
-}
-
 // MemberRole represents a member's authorization role inside a group.
 type MemberRole string
 
@@ -166,7 +147,6 @@ type Group struct {
 	DefaultCurrency     string    `json:"default_currency"`
 	AvailableCurrencies []string  `json:"available_currencies"`
 	DefaultSplitType    SplitType `json:"default_split_type"`
-	SimplifyDebts       bool      `json:"simplify_debts"`
 	InviteToken         string    `json:"invite_token"`
 	CreatedBy           string    `json:"created_by"`
 	CreatedAt           time.Time `json:"created_at"`
@@ -217,39 +197,31 @@ type Expense struct {
 	Splits            []ExpenseSplit `json:"splits,omitempty"`
 }
 
-// ExpenseSplit represents one member's share of an expense and how much has been settled.
+// ExpenseSplit represents one member's share of an expense. PaidMinor is summed on read from active
+// settlements naming this expense, sent by this member to the current payer; it is never stored.
 type ExpenseSplit struct {
-	ExpenseID       string     `json:"expense_id"`
-	MemberID        string     `json:"member_id"`
-	ShareMinor      int64      `json:"share_minor"`
-	InputValueMinor *int64     `json:"input_value_minor,omitempty"`
-	SettledMinor    int64      `json:"settled_minor"`
-	SettledAt       *time.Time `json:"settled_at,omitempty"`
+	ExpenseID       string `json:"expense_id"`
+	MemberID        string `json:"member_id"`
+	ShareMinor      int64  `json:"share_minor"`
+	InputValueMinor *int64 `json:"input_value_minor,omitempty"`
+	PaidMinor       int64  `json:"paid_minor"`
 }
 
-// Settlement represents a repayment recorded between two group members.
+// Settlement represents a payment between two group members. ExpenseID optionally names the
+// expense it was for; balances ignore it.
 type Settlement struct {
-	ID            string            `json:"id"`
-	GroupID       string            `json:"group_id"`
-	FromMemberID  string            `json:"from_member_id"`
-	ToMemberID    string            `json:"to_member_id"`
-	Currency      string            `json:"currency"`
-	AmountMinor   int64             `json:"amount_minor"`
-	Mode          SettlementMode    `json:"mode"`
-	PaymentMethod string            `json:"payment_method"`
-	Note          *string           `json:"note,omitempty"`
-	CreatedBy     string            `json:"created_by"`
-	CreatedAt     time.Time         `json:"created_at"`
-	VoidedAt      *time.Time        `json:"voided_at,omitempty"`
-	Splits        []SettlementSplit `json:"splits,omitempty"`
-}
-
-// SettlementSplit allocates part of a settlement toward a specific expense split.
-type SettlementSplit struct {
-	SettlementID string `json:"settlement_id"`
-	ExpenseID    string `json:"expense_id"`
-	MemberID     string `json:"member_id"`
-	AmountMinor  int64  `json:"amount_minor"`
+	ID            string     `json:"id"`
+	GroupID       string     `json:"group_id"`
+	FromMemberID  string     `json:"from_member_id"`
+	ToMemberID    string     `json:"to_member_id"`
+	Currency      string     `json:"currency"`
+	AmountMinor   int64      `json:"amount_minor"`
+	ExpenseID     *string    `json:"expense_id,omitempty"`
+	PaymentMethod string     `json:"payment_method"`
+	Note          *string    `json:"note,omitempty"`
+	CreatedBy     string     `json:"created_by"`
+	CreatedAt     time.Time  `json:"created_at"`
+	VoidedAt      *time.Time `json:"voided_at,omitempty"`
 }
 
 // ExpenseItem represents a single line item on an itemized expense.

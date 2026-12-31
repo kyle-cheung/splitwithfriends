@@ -17,7 +17,6 @@
     UnifiedMemberSummary,
     UnifiedOwedByItem,
     UnifiedOwesItem,
-    UnifiedTransferMode,
   } from '../types';
 
   interface Props {
@@ -30,13 +29,11 @@
     loading?: boolean;
     hidden?: boolean;
     forceMobile?: boolean;
-    hideModeToggle?: boolean;
     hideSettle?: boolean;
     inertSettle?: boolean;
     hideSubAmounts?: boolean;
     compact?: boolean;
     onClose?: () => void;
-    onOpenGroupSettings?: () => void;
     onOpenSettleTransfer: (transfer: SuggestedTransfer) => void;
     onVoidSettlement: (settlement: Settlement) => void | Promise<void>;
   }
@@ -51,13 +48,11 @@
     loading = false,
     hidden = false,
     forceMobile = false,
-    hideModeToggle = false,
     hideSettle = false,
     inertSettle = false,
     hideSubAmounts = false,
     compact = false,
     onClose,
-    onOpenGroupSettings,
     onOpenSettleTransfer,
     onVoidSettlement,
   }: Props = $props();
@@ -128,10 +123,6 @@
     balances?.unified_summary?.default_currency || group.default_currency || 'USD',
   );
 
-  let simplifyEnabled = $derived(
-    balances ? balances.simplify_debts : group.simplify_debts,
-  );
-
   function isCurrentUserMember(member: {
     member_id: string;
     user_id?: string | null;
@@ -163,7 +154,6 @@
     if (balances.unified_summary) return balances.unified_summary;
 
     const defCur = group.default_currency || 'USD';
-    const mode: UnifiedTransferMode = balances.simplify_debts ? 'simplified' : 'direct';
     const missingSet = new Set<string>();
     const currencyNetsByMember = new Map<string, UnifiedCurrencyNet[]>();
     const owesByMember = new Map<string, UnifiedOwesItem[]>();
@@ -197,16 +187,7 @@
         missingSet.add(cur);
       }
 
-      const activeTransfers =
-        curSection.transfers ??
-        (balances.simplify_debts
-          ? curSection.simplified_transfers
-          : (curSection.direct_transfers ??
-            curSection.pairwise_transfers ??
-            curSection.simplified_transfers)) ??
-        [];
-
-      for (const tr of activeTransfers) {
+      for (const tr of curSection.transfers ?? []) {
         const owesList = owesByMember.get(tr.from_member_id) ?? [];
         owesList.push({
           to_member_id: tr.to_member_id,
@@ -219,7 +200,6 @@
           converted_minor: tr.currency === defCur ? tr.amount_minor : null,
           converted_formatted:
             tr.currency === defCur ? formatMinor(tr.amount_minor, defCur) : undefined,
-          mode,
         });
         owesByMember.set(tr.from_member_id, owesList);
 
@@ -234,7 +214,6 @@
           converted_minor: tr.currency === defCur ? tr.amount_minor : null,
           converted_formatted:
             tr.currency === defCur ? formatMinor(tr.amount_minor, defCur) : undefined,
-          mode,
         });
         owedByMember.set(tr.to_member_id, owedList);
       }
@@ -281,7 +260,6 @@
     converted_minor: number | null;
     converted_formatted?: string;
     effectiveConvertedMinor: number | null;
-    mode: UnifiedTransferMode;
     owesItem?: UnifiedOwesItem;
     owedByItem?: UnifiedOwedByItem;
   }
@@ -322,7 +300,7 @@
     sublabel: string | null;
     rightNote: string | null;
     rightNoteWarn: boolean;
-    isDirectPassThrough: boolean;
+    isPassThrough: boolean;
     hasForeignOrMultiCurrency: boolean;
     unconvertedNets: UnifiedCurrencyNet[];
     owedByPeers: CounterpartyGroup[];
@@ -371,7 +349,6 @@
         converted_minor: item.converted_minor ?? null,
         converted_formatted: item.converted_formatted,
         effectiveConvertedMinor,
-        mode: item.mode,
         owedByItem: item,
       });
     });
@@ -393,7 +370,6 @@
         converted_minor: item.converted_minor ?? null,
         converted_formatted: item.converted_formatted,
         effectiveConvertedMinor,
-        mode: item.mode,
         owesItem: item,
       });
     });
@@ -660,8 +636,7 @@
   let activeSettlements = $derived.by(() =>
     settlements
       .filter((s) => !s.voided_at)
-      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
-      .slice(0, 10),
+      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')),
   );
 
   function buildMemberRowView(m: UnifiedMemberSummary, defCur: string): MemberRowView {
@@ -669,7 +644,7 @@
     const convertedNets = m.currency_nets.filter((cn) => cn.converted_minor != null);
     const unconvertedNets = m.currency_nets.filter((cn) => cn.converted_minor == null);
     const totalTransfers = m.owes.length + m.owed_by.length;
-    const isDirectPassThrough =
+    const isPassThrough =
       !m.has_nonzero_balance && m.net_minor === 0 && totalTransfers > 0;
     const isTinyRoundedZero =
       m.has_nonzero_balance &&
@@ -691,12 +666,10 @@
     let rightNote: string | null = null;
     let rightNoteWarn = false;
 
-    if (isDirectPassThrough) {
+    if (isPassThrough) {
       primaryAmountText = formatMinor(0, defCur);
       tone = 'muted';
-      sublabel = hideModeToggle
-        ? `${totalTransfers} transfer${totalTransfers === 1 ? '' : 's'}`
-        : `Direct · ${totalTransfers} transfer${totalTransfers === 1 ? '' : 's'}`;
+      sublabel = `${totalTransfers} transfer${totalTransfers === 1 ? '' : 's'}`;
     } else if (isPurelyUnconverted) {
       const first = unconvertedNets[0];
       primaryAmountText = formatMinor(first.net_minor, first.currency, { signed: true });
@@ -753,7 +726,7 @@
       sublabel,
       rightNote,
       rightNoteWarn,
-      isDirectPassThrough,
+      isPassThrough,
       hasForeignOrMultiCurrency,
       unconvertedNets,
       owedByPeers: grouped.owedByPeers,
@@ -1593,7 +1566,6 @@
       currency: item.currency,
       amount_minor: item.amount_minor,
       formatted: item.formatted,
-      mode: item.mode,
     });
   }
 
@@ -1609,7 +1581,6 @@
       currency: item.currency,
       amount_minor: item.amount_minor,
       formatted: item.formatted,
-      mode: item.mode,
     });
   }
 
@@ -2111,11 +2082,9 @@
 
 {#snippet breakdownContent(row: MemberRowView)}
   <div class="bp-bd-body">
-    {#if row.isDirectPassThrough}
+    {#if row.isPassThrough}
       <p class="bp-bd-hint">
-        {hideModeToggle
-          ? 'Net zero overall — transfers still open.'
-          : 'Net zero overall — direct transfers still open.'}
+        Net zero overall — transfers still open.
       </p>
     {/if}
 
@@ -2140,9 +2109,6 @@
         <div class="bp-bd-group-header">
           <span class="bp-bd-section-label">Owed by</span>
           <span class="bp-bd-header-meta">
-            {#if !simplifyEnabled && !hideModeToggle}
-              <span class="bp-bd-mode-tag">direct</span>
-            {/if}
             <span class="bp-bd-section-count mono-num">{row.owedByPeers.length}</span>
           </span>
         </div>
@@ -2159,9 +2125,6 @@
         <div class="bp-bd-group-header">
           <span class="bp-bd-section-label">Owes</span>
           <span class="bp-bd-header-meta">
-            {#if !simplifyEnabled && !hideModeToggle && row.owedByPeers.length === 0}
-              <span class="bp-bd-mode-tag">direct</span>
-            {/if}
             <span class="bp-bd-section-count mono-num">{row.owesPeers.length}</span>
           </span>
         </div>
@@ -2282,28 +2245,6 @@
             <span class="bp-settled-sub">No open balances in this group.</span>
           </div>
         </div>
-
-        {#if !hideModeToggle}
-          <div class="bp-panel-meta">
-            {#if onOpenGroupSettings}
-              <button
-                type="button"
-                class="bp-routing-btn"
-                title="Debt routing mode — open Group defaults"
-                onclick={onOpenGroupSettings}
-              >
-                <Icon name="arrow-left-right" size={11} />
-                <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-                <Icon name="chevron-right" size={11} class="bp-routing-chev" />
-              </button>
-            {:else}
-              <div class="bp-routing-static">
-                <Icon name="arrow-left-right" size={11} />
-                <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-              </div>
-            {/if}
-          </div>
-        {/if}
       </div>
     {:else}
       <section class="bp-unified-section" aria-label="Member balances">
@@ -2405,40 +2346,18 @@
           {/each}
         </div>
 
-        {#if fxFootnote || !hideModeToggle}
+        {#if fxFootnote}
           <div class="bp-panel-meta">
-            {#if fxFootnote}
-              <div
-                class="bp-fx-footnote {fxFootnote.kind}"
-                title={fxFootnote.tooltip || undefined}
-              >
-                <Icon
-                  name={fxFootnote.kind === 'warn' ? 'alert-circle' : 'info'}
-                  size={12}
-                />
-                <span>{fxFootnote.text}</span>
-              </div>
-            {/if}
-
-            {#if !hideModeToggle}
-              {#if onOpenGroupSettings}
-                <button
-                  type="button"
-                  class="bp-routing-btn"
-                  title="Debt routing mode — open Group defaults"
-                  onclick={onOpenGroupSettings}
-                >
-                  <Icon name="arrow-left-right" size={11} />
-                  <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-                  <Icon name="chevron-right" size={11} class="bp-routing-chev" />
-                </button>
-              {:else}
-                <div class="bp-routing-static">
-                  <Icon name="arrow-left-right" size={11} />
-                  <span>{simplifyEnabled ? 'Simplified debts' : 'Direct debts'}</span>
-                </div>
-              {/if}
-            {/if}
+            <div
+              class="bp-fx-footnote {fxFootnote.kind}"
+              title={fxFootnote.tooltip || undefined}
+            >
+              <Icon
+                name={fxFootnote.kind === 'warn' ? 'alert-circle' : 'info'}
+                size={12}
+              />
+              <span>{fxFootnote.text}</span>
+            </div>
           </div>
         {/if}
       </section>
@@ -3226,48 +3145,6 @@
     color: var(--ink-secondary);
   }
 
-  .bp-routing-btn,
-  .bp-routing-static {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 4px 8px;
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    line-height: 1.35;
-    color: var(--ink-muted);
-    align-self: flex-start;
-  }
-
-  .bp-routing-btn {
-    transition:
-      background var(--dur-fast) ease,
-      color var(--dur-fast) ease;
-  }
-
-  .bp-routing-btn:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-
-  .bp-routing-btn:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--focus-ring);
-    color: var(--ink-primary);
-  }
-
-  .bp-routing-btn :global(.bp-routing-chev) {
-    opacity: 0.55;
-    transition:
-      opacity var(--dur-fast) ease,
-      transform var(--dur-fast) ease;
-  }
-
-  .bp-routing-btn:hover :global(.bp-routing-chev) {
-    opacity: 1;
-    transform: translateX(1px);
-  }
-
   /* Desktop Portaled Breakdown Popover */
   :global(.bp-breakdown-popover) {
     position: fixed;
@@ -3425,15 +3302,6 @@
     font-size: 10.5px;
     font-weight: 500;
     color: var(--ink-muted);
-  }
-
-  :global(.bp-bd-mode-tag) {
-    font-size: 10px;
-    font-weight: 500;
-    color: var(--ink-muted);
-    background: var(--bg-subtle);
-    padding: 0 5px;
-    border-radius: 4px;
   }
 
   /* Hairline-Separated Single-Row-Per-Person Ledger */
@@ -4227,11 +4095,6 @@
     padding-left: 10px;
   }
 
-  .bp-root.bp-force-mobile .bp-routing-btn {
-    min-height: 32px;
-    padding: 5px 8px;
-  }
-
   .bp-root.bp-force-mobile .bp-recent-toggle {
     min-height: 36px;
   }
@@ -4358,11 +4221,6 @@
     :global(.bp-mobile-peer-bd) {
       margin: 7px 0 2px 14px;
       padding-left: 10px;
-    }
-
-    .bp-routing-btn {
-      min-height: 32px;
-      padding: 5px 8px;
     }
 
     .bp-recent-toggle {

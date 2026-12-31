@@ -101,7 +101,6 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 		"default_currency":     "cad",
 		"available_currencies": []string{"vnd", "CAD", "usd", "vnd"},
 		"default_split_type":   "equal",
-		"simplify_debts":       false,
 		"initial_members":      []string{"Bob Placeholder", "  ", "Charlie Placeholder"},
 	}
 	rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", createPayload, alice.headers(map[string]string{
@@ -129,9 +128,6 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 		if created.AvailableCurrencies[i] != c {
 			t.Fatalf("available_currencies[%d] = %q, want %q", i, created.AvailableCurrencies[i], c)
 		}
-	}
-	if created.SimplifyDebts {
-		t.Fatalf("expected simplify_debts=false")
 	}
 	if strings.Contains(rec.Body.String(), "invite_token") {
 		t.Fatalf("POST /groups must not expose invite_token: %s", rec.Body.String())
@@ -187,9 +183,6 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &group2); err != nil {
 		t.Fatalf("unmarshal group2: %v", err)
 	}
-	if !group2.SimplifyDebts {
-		t.Fatalf("expected omitted simplify_debts to default to true")
-	}
 	if len(group2.AvailableCurrencies) != 2 || group2.AvailableCurrencies[0] != "JPY" || group2.AvailableCurrencies[1] != "USD" {
 		t.Fatalf("expected default_currency JPY prepended to available_currencies, got %v", group2.AvailableCurrencies)
 	}
@@ -229,7 +222,6 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 		"default_currency":     "VND",
 		"available_currencies": []string{"CAD", "USD"},
 		"default_split_type":   "percentage",
-		"simplify_debts":       true,
 	}, alice.headers(), alice.cookie)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("patch group failed (%d): %s", patchRec.Code, patchRec.Body.String())
@@ -238,7 +230,7 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
 		t.Fatalf("unmarshal patched group: %v", err)
 	}
-	if patched.Name != "Vietnam 2026" || patched.DefaultCurrency != "VND" || patched.DefaultSplitType != domain.SplitTypePercentage || !patched.SimplifyDebts {
+	if patched.Name != "Vietnam 2026" || patched.DefaultCurrency != "VND" || patched.DefaultSplitType != domain.SplitTypePercentage {
 		t.Fatalf("unexpected patched group: %+v", patched)
 	}
 	if len(patched.AvailableCurrencies) != 3 || patched.AvailableCurrencies[0] != "VND" {
@@ -555,7 +547,7 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 	bobMemberID := bobJoined.Member.ID
 
 	// Seed 6 expenses with varied eligibility:
-	// E1: Eligible — equal + all_group, unsettled non-payer, payer self-split settled (1500/1500). Total 3000 -> 1000 each after Charlie joins!
+	// E1: Eligible — equal + all_group, unsettled non-payer.
 	seedExpense(t, env.st, seedExpenseInput{
 		id:          "exp_eligible_1",
 		groupID:     grp.ID,
@@ -567,8 +559,8 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 		splitScope:  domain.SplitScopeAllGroup,
 		createdBy:   alice.user.ID,
 		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 1500, settledMinor: 1500},
-			{memberID: bobMemberID, shareMinor: 1500, settledMinor: 0},
+			{memberID: aliceMemberID, shareMinor: 1500},
+			{memberID: bobMemberID, shareMinor: 1500},
 		},
 	})
 
@@ -584,8 +576,8 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 		splitScope:  domain.SplitScopeAllGroup,
 		createdBy:   bob.user.ID,
 		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 500, settledMinor: 0},
-			{memberID: bobMemberID, shareMinor: 500, settledMinor: 0},
+			{memberID: aliceMemberID, shareMinor: 500},
+			{memberID: bobMemberID, shareMinor: 500},
 		},
 	})
 
@@ -601,8 +593,8 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 		splitScope:  domain.SplitScopeAllGroup,
 		createdBy:   alice.user.ID,
 		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 1000, settledMinor: 1000},
-			{memberID: bobMemberID, shareMinor: 1000, settledMinor: 1000},
+			{memberID: aliceMemberID, shareMinor: 1000},
+			{memberID: bobMemberID, shareMinor: 1000, paidMinor: 1000},
 		},
 	})
 
@@ -688,7 +680,7 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 	}
 	charlieMemberID := charlieJoined.Member.ID
 
-	// Verify E1 splits: 3 members, 1000 each, Alice's payer settled_minor adjusted from 1500 -> 1000.
+	// Verify E1 splits: 3 members, 1000 each.
 	e1Splits := loadSplitsForTest(t, env.st, "exp_eligible_1")
 	if len(e1Splits) != 3 {
 		t.Fatalf("expected 3 splits on exp_eligible_1, got %d", len(e1Splits))
@@ -698,12 +690,6 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 		e1Sum += sp.ShareMinor
 		if sp.ShareMinor != 1000 {
 			t.Fatalf("expected 1000 share on exp_eligible_1 for %s, got %d", sp.MemberID, sp.ShareMinor)
-		}
-		if sp.MemberID == aliceMemberID && sp.SettledMinor != 1000 {
-			t.Fatalf("expected payer settled_minor adjusted to 1000, got %d", sp.SettledMinor)
-		}
-		if sp.MemberID != aliceMemberID && sp.SettledMinor != 0 {
-			t.Fatalf("expected non-payer settled_minor 0, got %d", sp.SettledMinor)
 		}
 	}
 	if e1Sum != 3000 {
@@ -869,7 +855,7 @@ func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
 	}
 
 	// Seed expenses with varied eligibility:
-	// 1. Eligible: equal + all_group, payer self-split settled, non-payer unsettled.
+	// 1. Eligible: equal + all_group.
 	seedExpense(t, env.st, seedExpenseInput{
 		id:          "exp_ph_eligible_1",
 		groupID:     grp.ID,
@@ -881,8 +867,8 @@ func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
 		splitScope:  domain.SplitScopeAllGroup,
 		createdBy:   alice.user.ID,
 		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 1500, settledMinor: 1500},
-			{memberID: bobMemberID, shareMinor: 1500, settledMinor: 0},
+			{memberID: aliceMemberID, shareMinor: 1500},
+			{memberID: bobMemberID, shareMinor: 1500},
 		},
 	})
 	// 2. Eligible: equal + all_group, odd remainder (1000 across 3 -> 334, 333, 333).
@@ -897,8 +883,8 @@ func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
 		splitScope:  domain.SplitScopeAllGroup,
 		createdBy:   alice.user.ID,
 		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 500, settledMinor: 0},
-			{memberID: bobMemberID, shareMinor: 500, settledMinor: 0},
+			{memberID: aliceMemberID, shareMinor: 500},
+			{memberID: bobMemberID, shareMinor: 500},
 		},
 	})
 	// 3. Ineligible: selected_members scope.
@@ -961,8 +947,8 @@ func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
 		splitScope:  domain.SplitScopeAllGroup,
 		createdBy:   alice.user.ID,
 		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 1000, settledMinor: 1000},
-			{memberID: bobMemberID, shareMinor: 1000, settledMinor: 1000},
+			{memberID: aliceMemberID, shareMinor: 1000},
+			{memberID: bobMemberID, shareMinor: 1000, paidMinor: 1000},
 		},
 	})
 	// 7. Ineligible: soft-deleted.
@@ -1064,7 +1050,7 @@ func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
 		t.Fatalf("expected backfilled_expense_count=2 for Charlie, got %d", charlie.BackfilledExpenseCount)
 	}
 
-	// Verify exp_ph_eligible_1: 3 splits, 1000 each, sum == 3000, payer settled_minor adjusted to 1000.
+	// Verify exp_ph_eligible_1: 3 splits, 1000 each, sum == 3000.
 	e1Splits := loadSplitsForTest(t, env.st, "exp_ph_eligible_1")
 	if len(e1Splits) != 3 {
 		t.Fatalf("expected 3 splits on exp_ph_eligible_1, got %d", len(e1Splits))
@@ -1075,12 +1061,6 @@ func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
 		e1Sum += sp.ShareMinor
 		if sp.ShareMinor != 1000 {
 			t.Fatalf("expected 1000 share on exp_ph_eligible_1 for %s, got %d", sp.MemberID, sp.ShareMinor)
-		}
-		if sp.MemberID == aliceMemberID && sp.SettledMinor != 1000 {
-			t.Fatalf("expected payer settled_minor adjusted to 1000, got %d", sp.SettledMinor)
-		}
-		if sp.MemberID != aliceMemberID && sp.SettledMinor != 0 {
-			t.Fatalf("expected non-payer settled_minor 0 for %s, got %d", sp.MemberID, sp.SettledMinor)
 		}
 		if sp.MemberID == charlie.ID {
 			foundCharlieE1 = true
@@ -1152,9 +1132,9 @@ func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
 }
 
 type seedSplitInput struct {
-	memberID     string
-	shareMinor   int64
-	settledMinor int64
+	memberID   string
+	shareMinor int64
+	paidMinor  int64 // what this member already paid toward the expense
 }
 
 type seedExpenseInput struct {
@@ -1191,17 +1171,22 @@ func seedExpense(t *testing.T, st *store.Store, in seedExpenseInput) {
 		t.Fatalf("seed expense %s: %v", in.id, err)
 	}
 	for _, sp := range in.splits {
-		var settledAt any
-		if sp.settledMinor > 0 && sp.settledMinor >= sp.shareMinor {
-			settledAt = "2026-01-01T12:00:00Z"
-		}
-		_, err := st.DB().Exec(
-			`INSERT INTO expense_splits (expense_id, member_id, share_minor, settled_minor, settled_at)
-			 VALUES (?, ?, ?, ?, ?)`,
-			in.id, sp.memberID, sp.shareMinor, sp.settledMinor, settledAt,
-		)
-		if err != nil {
+		if _, err := st.DB().Exec(
+			`INSERT INTO expense_splits (expense_id, member_id, share_minor) VALUES (?, ?, ?)`,
+			in.id, sp.memberID, sp.shareMinor,
+		); err != nil {
 			t.Fatalf("seed expense split %s/%s: %v", in.id, sp.memberID, err)
+		}
+		if sp.paidMinor == 0 {
+			continue
+		}
+		if _, err := st.DB().Exec(
+			`INSERT INTO settlements (
+				id, group_id, from_member_id, to_member_id, currency, amount_minor, expense_id, payment_method, created_by
+			) VALUES (?, ?, ?, ?, ?, ?, ?, 'cash', ?)`,
+			store.NewID("stl"), in.groupID, sp.memberID, in.paidBy, in.currency, sp.paidMinor, in.id, in.createdBy,
+		); err != nil {
+			t.Fatalf("seed payment %s/%s: %v", in.id, sp.memberID, err)
 		}
 	}
 }
@@ -1209,7 +1194,7 @@ func seedExpense(t *testing.T, st *store.Store, in seedExpenseInput) {
 func loadSplitsForTest(t *testing.T, st *store.Store, expenseID string) []domain.ExpenseSplit {
 	t.Helper()
 	rows, err := st.DB().Query(
-		`SELECT expense_id, member_id, share_minor, settled_minor
+		`SELECT expense_id, member_id, share_minor
 		 FROM expense_splits
 		 WHERE expense_id = ?
 		 ORDER BY member_id ASC`,
@@ -1223,7 +1208,7 @@ func loadSplitsForTest(t *testing.T, st *store.Store, expenseID string) []domain
 	var out []domain.ExpenseSplit
 	for rows.Next() {
 		var sp domain.ExpenseSplit
-		if err := rows.Scan(&sp.ExpenseID, &sp.MemberID, &sp.ShareMinor, &sp.SettledMinor); err != nil {
+		if err := rows.Scan(&sp.ExpenseID, &sp.MemberID, &sp.ShareMinor); err != nil {
 			t.Fatalf("scan split: %v", err)
 		}
 		out = append(out, sp)

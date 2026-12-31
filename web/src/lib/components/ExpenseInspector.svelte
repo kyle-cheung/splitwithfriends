@@ -13,6 +13,7 @@
     minorToInputString,
     parseToMinor,
   } from '../currency';
+  import { activePaymentsFor, includesFutureMembers, remainingShareMinor } from '../payments';
   import { extractErrorMessage, getPaymentMethodLabel } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
@@ -21,7 +22,6 @@
     ExpenseItemInput,
     ExpenseSplitInput,
     Group,
-    GroupBalancesResponse,
     GroupMember,
     ItemizedExpenseDetail,
     Settlement,
@@ -78,7 +78,6 @@
     members: GroupMember[];
     currentMemberId: string | null;
     settlements: Settlement[];
-    balances?: GroupBalancesResponse | null;
     saving?: boolean;
     syncVersion?: number;
     forceMobile?: boolean;
@@ -109,7 +108,6 @@
     members,
     currentMemberId,
     settlements,
-    balances = null,
     saving = false,
     syncVersion = 0,
     forceMobile = false,
@@ -127,7 +125,7 @@
     onRefreshGroup,
   }: Props = $props();
 
-  // Landing demo / read-only mode: settlement actions (Settle, Void) can't run here.
+  // Landing demo / read-only mode: payment actions (Pay, Void) can't run here.
   let disableSettleActions = $derived(hideSettle || inertSettle);
 
   let voidingSettlementId = $state<string | null>(null);
@@ -216,8 +214,8 @@
   $effect(() => {
     const expId = expense.id;
     const updatedAt = expense.updated_at;
-    const settledSig = (expense.splits ?? [])
-      .map((s) => `${s.member_id}:${s.settled_minor}`)
+    const paidSig = (expense.splits ?? [])
+      .map((s) => `${s.member_id}:${s.paid_minor}`)
       .join(',');
     const itemized = expense.split_type === 'itemized';
     if (!itemized) {
@@ -225,18 +223,18 @@
       itemizedError = null;
       return;
     }
-    // Skip redundant fetch if our in-memory detail already matches this expense revision and settled state.
+    // Skip redundant fetch if our in-memory detail already matches this expense revision and its payments.
     const currentDetail = untrack(() => itemizedDetail);
-    const currentSettledSig = currentDetail
+    const currentPaidSig = currentDetail
       ? (currentDetail.expense.splits ?? [])
-          .map((s) => `${s.member_id}:${s.settled_minor}`)
+          .map((s) => `${s.member_id}:${s.paid_minor}`)
           .join(',')
       : '';
     if (
       currentDetail &&
       currentDetail.expense.id === expId &&
       currentDetail.expense.updated_at === updatedAt &&
-      currentSettledSig === settledSig
+      currentPaidSig === paidSig
     ) {
       return;
     }
@@ -402,14 +400,6 @@
   }
 
   async function handleItemizedDeleteExpense(): Promise<void> {
-    if (hasActiveSettlements) {
-      toast.error(
-        disableSettleActions
-          ? "Expenses with active settlements can't be deleted"
-          : 'Void active settlements before deleting this expense',
-      );
-      return;
-    }
     await onDeleteExpense(expense);
   }
 
@@ -515,9 +505,8 @@
     return `${val.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}%`;
   }
 
-  let isAllGroupBackfill = $derived(
-    expense.split_type === 'equal' && expense.split_scope === 'all_group',
-  );
+  let payments = $derived(activePaymentsFor(expense.id, settlements));
+  let isAllGroupBackfill = $derived(includesFutureMembers(expense, settlements));
 
   let splitBadgeText = $derived.by(() => {
     if (expense.split_type === 'itemized') {
@@ -563,8 +552,8 @@
   let participantRows = $derived.by(() =>
     (expense.splits ?? []).map((sp) => {
       const isPayer = sp.member_id === expense.paid_by_member_id;
-      const remaining = Math.max(0, sp.share_minor - sp.settled_minor);
-      const isSettled = !isPayer && sp.share_minor > 0 && remaining === 0;
+      const remaining = remainingShareMinor(sp);
+      const isPaid = !isPayer && sp.share_minor > 0 && remaining === 0;
       const pctLabel =
         expense.split_type === 'percentage' && sp.input_value_minor != null
           ? formatBps(sp.input_value_minor)
@@ -573,38 +562,18 @@
         sp,
         isPayer,
         remaining,
-        isSettled,
+        isPaid,
         pctLabel,
         displayName: memberDisplayName(sp.member_id, sp.member_name),
       };
     }),
   );
 
-  let settlementSummary = $derived.by(() => {
-    const debtors = participantRows.filter((r) => !r.isPayer && r.sp.share_minor > 0);
-    if (debtors.length === 0) return null;
-    const settled = debtors.filter((r) => r.isSettled).length;
-    return { total: debtors.length, settled, allSettled: settled === debtors.length };
-  });
+  // Includes payments sent to a previous payer: they stay in the ledger.
 
-  let linkedSettlements = $derived.by(() =>
-    settlements
-      .map((s) => {
-        const matching = (s.allocations ?? []).filter((a) => a.expense_id === expense.id);
-        if (matching.length === 0) return null;
-        const allocatedMinor = matching.reduce((acc, a) => acc + a.amount_minor, 0);
-        return {
-          settlement: s,
-          allocatedMinor,
-          isVoided: Boolean(s.voided_at),
-        };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null),
-  );
-
-  let hasActiveSettlements = $derived(
-    (expense.splits ?? []).some((s) => s.settled_minor > 0) ||
-      linkedSettlements.some((item) => !item.isVoided),
+  // Itemized edits save straight away, so this note stands in for the confirm dialog.
+  let paymentsStayNote = $derived(
+    `Changes here adjust balances; the ${payments.length === 1 ? 'payment stays' : 'payments stay'}.`,
   );
 
   // Mobile edit form derived helpers
@@ -616,13 +585,13 @@
     })),
   );
 
-  let settledByMember = $derived.by<Record<string, number>>(() => {
-    const map: Record<string, number> = {};
-    for (const s of expense.splits ?? []) {
-      if (s.settled_minor > 0) map[s.member_id] = s.settled_minor;
-    }
-    return map;
-  });
+  let paidByMember = $derived<Record<string, number>>(
+    Object.fromEntries(
+      (expense.splits ?? [])
+        .filter((s) => s.paid_minor > 0)
+        .map((s) => [s.member_id, s.paid_minor]),
+    ),
+  );
 
   let editCurrencyInfo = $derived(getCurrencyInfo(editCurrency));
   let parsedEditMinor = $derived(parseToMinor(editAmountInput, editCurrency) ?? 0);
@@ -790,22 +759,15 @@
             {#if !hasFxDiff}
               <div class="ei-field">
                 <span class="ei-label">Currency</span>
-                <span
-                  title={hasActiveSettlements
-                    ? 'Cannot change currency — expense has active settlements'
-                    : undefined}
-                >
-                  <PopoverSelect
-                    options={currencyOptions}
-                    value={editCurrency}
-                    disabled={hasActiveSettlements}
-                    ariaLabel="Expense currency"
-                    minWidth={136}
-                    onSelect={(val) => {
-                      editCurrency = val;
-                    }}
-                  />
-                </span>
+                <PopoverSelect
+                  options={currencyOptions}
+                  value={editCurrency}
+                  ariaLabel="Expense currency"
+                  minWidth={136}
+                  onSelect={(val) => {
+                    editCurrency = val;
+                  }}
+                />
               </div>
             {/if}
           </div>
@@ -830,31 +792,20 @@
 
           <div class="ei-field flex-1">
             <span class="ei-label">Paid by</span>
-            <span
-              title={hasActiveSettlements
-                ? 'Cannot change payer — expense has active settlements'
-                : undefined}
-            >
-              <PopoverSelect
-                options={memberOptions}
-                value={editPaidByMemberId}
-                disabled={hasActiveSettlements}
-                ariaLabel="Paid by member"
-                minWidth={154}
-                onSelect={(val) => {
-                  editPaidByMemberId = val;
-                }}
-              />
-            </span>
+            <PopoverSelect
+              options={memberOptions}
+              value={editPaidByMemberId}
+              ariaLabel="Paid by member"
+              minWidth={154}
+              onSelect={(val) => {
+                editPaidByMemberId = val;
+              }}
+            />
           </div>
         </div>
 
-        {#if hasActiveSettlements}
-          <p class="ei-form-hint">
-            {isItemized
-              ? 'Payer is locked while settlements are active.'
-              : 'Payer and currency are locked while settlements are active.'}
-          </p>
+        {#if payments.length > 0}
+          <p class="ei-form-hint">{paymentsStayNote}</p>
         {/if}
 
         {#if isItemized}
@@ -874,7 +825,7 @@
               resetKey={`${expense.id}-${splitResetNonce}`}
               mode="inline"
               {hideBackfill}
-              {settledByMember}
+              {paidByMember}
               onChange={(draft) => {
                 editSplitDraft = draft;
               }}
@@ -1011,6 +962,9 @@
               </button>
             </div>
           {:else if itemizedDetail}
+            {#if payments.length > 0}
+              <p class="ei-form-hint">{paymentsStayNote}</p>
+            {/if}
             <ExpenseItems
               detail={itemizedDetail}
               currentMemberId={itemizedDetail.viewer_member_id ?? currentMemberId}
@@ -1034,24 +988,12 @@
         </section>
       {/if}
 
-      <!-- Per-Member Split Breakdown & Settle Actions (regular equal/exact/percentage expenses) -->
+      <!-- Per-Member Split Breakdown & Pay Actions (regular equal/exact/percentage expenses) -->
       {#if !isItemized}
         <section class="ei-section" aria-label="Split breakdown">
           <div class="ei-section-head">
             <span class="ei-section-title">Split breakdown</span>
-            {#if !disableSettleActions && settlementSummary}
-              <span
-                class="ei-section-sub mono-num {settlementSummary.allSettled ? 'text-pos' : ''}"
-              >
-                {#if settlementSummary.allSettled}
-                  All settled
-                {:else}
-                  {settlementSummary.settled}/{settlementSummary.total} settled
-                {/if}
-              </span>
-            {:else}
-              <span class="ei-section-sub mono-num">{expense.settle_currency}</span>
-            {/if}
+            <span class="ei-section-sub mono-num">{expense.settle_currency}</span>
           </div>
 
           <div class="ei-part-list">
@@ -1066,9 +1008,9 @@
                     {#if row.pctLabel}
                       <span class="ei-part-pct">({row.pctLabel})</span>
                     {/if}
-                    {#if !row.isPayer && row.sp.settled_minor > 0 && row.remaining > 0}
+                    {#if row.sp.paid_minor > 0 && row.sp.paid_minor !== row.sp.share_minor}
                       <span class="ei-part-partial">
-                        · {formatMinor(row.sp.settled_minor, expense.settle_currency)} paid, {formatMinor(row.remaining, expense.settle_currency)} left
+                        · {formatMinor(row.sp.paid_minor, expense.settle_currency)} paid
                       </span>
                     {/if}
                   </span>
@@ -1077,29 +1019,30 @@
                 <div class="ei-part-right">
                   {#if row.isPayer}
                     <span class="ei-badge payer">Paid by</span>
-                  {:else if row.isSettled}
-                    <span class="ei-badge settled">Settled ✓</span>
+                  {:else if row.isPaid}
+                    <span class="ei-badge paid">Paid ✓</span>
                   {:else if row.remaining > 0}
                     {#if !hideSettle}
                       {#if inertSettle}
                         <button
                           type="button"
-                          class="ei-settle-btn ei-settle-inert"
+                          class="ei-pay-btn ei-pay-inert"
                           aria-disabled="true"
                           tabindex={-1}
                           onclick={(e) => {
                             e.preventDefault();
                           }}
                         >
-                          Settle
+                          Pay
                         </button>
                       {:else}
                         <button
                           type="button"
-                          class="ei-settle-btn"
+                          class="ei-pay-btn"
+                          aria-label={`Record payment from ${row.displayName}`}
                           onclick={() => onSettleSplit(expense, row.sp.member_id)}
                         >
-                          Settle
+                          Pay
                         </button>
                       {/if}
                     {/if}
@@ -1115,54 +1058,50 @@
         </section>
       {/if}
 
-      <!-- Linked Settlement History -->
-      {#if linkedSettlements.length > 0}
-        <section class="ei-section" aria-label="Linked settlements">
+      <!-- Payments made for this expense -->
+      {#if payments.length > 0}
+        <section class="ei-section" aria-label="Payments for this expense">
           <div class="ei-section-head">
-            <span class="ei-section-title">Linked settlements</span>
-            <span class="ei-section-sub mono-num">{linkedSettlements.length}</span>
+            <span class="ei-section-title">Payments</span>
+            <span class="ei-section-sub mono-num">{payments.length}</span>
           </div>
 
           <div class="ei-history-list">
-            {#each linkedSettlements as item (item.settlement.id)}
-              <div class="ei-history-row {item.isVoided ? 'voided' : ''}">
+            {#each payments as payment (payment.id)}
+              <div class="ei-history-row">
                 <div class="ei-history-main">
                   <div class="ei-history-parties">
-                    <span>{memberShortName(item.settlement.from_member_id)}</span>
+                    <span>{memberShortName(payment.from_member_id)}</span>
                     <Icon name="arrow-right" size={11} class="ei-arrow-ic" />
-                    <span>{memberShortName(item.settlement.to_member_id)}</span>
+                    <span>{memberShortName(payment.to_member_id)}</span>
                   </div>
                   <div class="ei-history-meta">
                     <span class="ei-history-amt mono-num">
-                      {formatMinor(item.allocatedMinor, item.settlement.currency)}
+                      {formatMinor(payment.amount_minor, payment.currency)}
                     </span>
-                    {#if item.settlement.payment_method}
+                    {#if payment.payment_method}
                       <span class="ei-meta-sep" aria-hidden="true">·</span>
-                      <span>{getPaymentMethodLabel(item.settlement.payment_method)}</span>
+                      <span>{getPaymentMethodLabel(payment.payment_method)}</span>
                     {/if}
                     <span class="ei-meta-sep" aria-hidden="true">·</span>
-                    <span>{formatTimestamp(item.settlement.created_at)}</span>
+                    <span>{formatTimestamp(payment.created_at)}</span>
                   </div>
-                  {#if item.settlement.note}
-                    <p class="ei-history-note">{item.settlement.note}</p>
+                  {#if payment.note}
+                    <p class="ei-history-note">{payment.note}</p>
                   {/if}
                 </div>
 
-                {#if item.isVoided || !disableSettleActions}
+                {#if !disableSettleActions}
                   <div class="ei-history-action">
-                    {#if item.isVoided}
-                      <span class="ei-badge muted">Voided</span>
-                    {:else}
-                      <button
-                        type="button"
-                        class="ei-void-btn"
-                        disabled={voidingSettlementId === item.settlement.id}
-                        title="Void this settlement"
-                        onclick={() => void handleVoidSettlement(item.settlement)}
-                      >
-                        {voidingSettlementId === item.settlement.id ? '...' : 'Void'}
-                      </button>
-                    {/if}
+                    <button
+                      type="button"
+                      class="ei-void-btn"
+                      disabled={voidingSettlementId === payment.id}
+                      title="Void this payment"
+                      onclick={() => void handleVoidSettlement(payment)}
+                    >
+                      {voidingSettlementId === payment.id ? '...' : 'Void'}
+                    </button>
                   </div>
                 {/if}
               </div>
@@ -1178,9 +1117,6 @@
           {expense}
           {members}
           {currentMemberId}
-          simplifyDebts={group.simplify_debts}
-          {settlements}
-          {balances}
           {syncVersion}
         />
       {/if}
@@ -1190,33 +1126,16 @@
   <!-- Footer Danger Action (regular expenses, or fallback while itemized detail is unavailable) -->
   {#if !mobileEditing && (!isItemized || !itemizedDetail)}
     <footer class="ei-footer">
-      {#if hasActiveSettlements}
-        <p id="ei-delete-guard" class="ei-delete-guard">
-          <Icon name="lock" size={11} />
-          <span>
-            {disableSettleActions
-              ? "Expenses with active settlements can't be deleted."
-              : 'Void active settlements above before deleting this expense.'}
-          </span>
-        </p>
-      {/if}
       <button
         type="button"
         class="ei-delete-btn"
-        disabled={saving || hasActiveSettlements}
-        title={hasActiveSettlements
-          ? disableSettleActions
-            ? 'Cannot delete an expense with active settlements'
-            : 'Cannot delete an expense with active settlements — void settlements first'
-          : 'Delete expense'}
-        aria-describedby={hasActiveSettlements ? 'ei-delete-guard' : undefined}
+        disabled={saving}
+        title="Delete expense"
         onclick={() => void onDeleteExpense(expense)}
       >
         <Icon name="trash" size={13} />
         <span>Delete expense</span>
-        {#if !hasActiveSettlements}
-          <kbd class="ei-desktop-only">⌫</kbd>
-        {/if}
+        <kbd class="ei-desktop-only">⌫</kbd>
       </button>
     </footer>
   {/if}
@@ -1683,7 +1602,7 @@
     color: var(--ink-secondary);
   }
 
-  .ei-badge.settled {
+  .ei-badge.paid {
     background: var(--pos-bg);
     color: var(--pos-ink);
   }
@@ -1693,7 +1612,7 @@
     color: var(--ink-muted);
   }
 
-  .ei-settle-btn {
+  .ei-pay-btn {
     height: 24px;
     padding: 0 9px;
     border-radius: var(--radius-xs);
@@ -1706,23 +1625,23 @@
     transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
   }
 
-  .ei-settle-btn:hover {
+  .ei-pay-btn:hover {
     background: var(--action-primary);
     border-color: var(--action-primary);
     color: var(--ink-inverse);
   }
 
-  .ei-settle-btn.ei-settle-inert {
+  .ei-pay-btn.ei-pay-inert {
     cursor: default;
   }
 
-  .ei-settle-btn.ei-settle-inert:hover {
+  .ei-pay-btn.ei-pay-inert:hover {
     background: var(--bg-canvas);
     border-color: var(--border-hairline);
     color: var(--ink-primary);
   }
 
-  /* Linked Settlement History */
+  /* Payments for this expense */
   .ei-history-list {
     display: flex;
     flex-direction: column;
@@ -1738,15 +1657,6 @@
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
-  }
-
-  .ei-history-row.voided {
-    opacity: 0.6;
-  }
-
-  .ei-history-row.voided .ei-history-parties,
-  .ei-history-row.voided .ei-history-amt {
-    text-decoration: line-through;
   }
 
   .ei-history-main {
@@ -1826,19 +1736,6 @@
     flex-direction: column;
     gap: 7px;
     flex-shrink: 0;
-  }
-
-  .ei-delete-guard {
-    display: flex;
-    align-items: flex-start;
-    gap: 5px;
-    font-size: 11px;
-    line-height: 1.35;
-    color: var(--ink-muted);
-  }
-
-  .ei-delete-guard :global(.ic) {
-    margin-top: 2px;
   }
 
   .ei-delete-btn {

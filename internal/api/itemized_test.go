@@ -307,7 +307,6 @@ func TestItemizedV2_LiveCreationBalancesAndImmediateSettlement(t *testing.T) {
 
 	// Settlement succeeds immediately without any finalize step.
 	settleRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+group.ID+"/settlements", map[string]any{
-		"mode":           "expense_split",
 		"expense_id":     detail.Expense.ID,
 		"from_member_id": bobID,
 		"payment_method": "venmo",
@@ -546,7 +545,6 @@ func TestItemizedV2_SettlementGuardAndSettlementStability(t *testing.T) {
 
 	// Bob settles his $22 share.
 	settleRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+group.ID+"/settlements", map[string]any{
-		"mode":           "expense_split",
 		"expense_id":     expID,
 		"from_member_id": bobID,
 		"payment_method": "venmo",
@@ -554,11 +552,6 @@ func TestItemizedV2_SettlementGuardAndSettlementStability(t *testing.T) {
 	if settleRec.Code != http.StatusCreated {
 		t.Fatalf("settle bob failed (%d): %s", settleRec.Code, settleRec.Body.String())
 	}
-	var settlement settlementResponse
-	if err := json.Unmarshal(settleRec.Body.Bytes(), &settlement); err != nil {
-		t.Fatalf("decode settlement: %v", err)
-	}
-
 	// Settlement stability: Carol claims unclaimed Salad -> MUST SUCCEED and leave Bob's $22 share undisturbed!
 	onTrue := true
 	carolClaimRec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+saladID+"/claims", map[string]any{
@@ -566,7 +559,7 @@ func TestItemizedV2_SettlementGuardAndSettlementStability(t *testing.T) {
 		"on":        onTrue,
 	}, alice.headers(), alice.cookie)
 	if carolClaimRec.Code != http.StatusOK {
-		t.Fatalf("expected Carol claiming unclaimed item to succeed despite Bob being settled, got %d: %s", carolClaimRec.Code, carolClaimRec.Body.String())
+		t.Fatalf("expected Carol claiming unclaimed item to succeed after Bob paid, got %d: %s", carolClaimRec.Code, carolClaimRec.Body.String())
 	}
 	if err := json.Unmarshal(carolClaimRec.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("decode after carol claim: %v", err)
@@ -578,38 +571,31 @@ func TestItemizedV2_SettlementGuardAndSettlementStability(t *testing.T) {
 		t.Fatalf("expected Carol share to be 2200, got %d", got)
 	}
 
-	// Settlement guard: unclaiming Bob's Burger -> 409 EXPENSE_HAS_SETTLEMENTS!
-	onFalse := false
-	unclaimBobRec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+burgerID+"/claims", map[string]any{
-		"member_id": bobID,
-		"on":        onFalse,
-	}, alice.headers(), alice.cookie)
-	if unclaimBobRec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS when unclaiming settled Bob, got %d: %s", unclaimBobRec.Code, unclaimBobRec.Body.String())
-	}
-	if !strings.Contains(unclaimBobRec.Body.String(), "EXPENSE_HAS_SETTLEMENTS") {
-		t.Fatalf("expected EXPENSE_HAS_SETTLEMENTS error code, got: %s", unclaimBobRec.Body.String())
-	}
-
-	// Changing payer while settled -> 409 EXPENSE_HAS_SETTLEMENTS!
+	// A paid share does not lock the receipt: the payer can be corrected and Bob can be unclaimed.
 	payerRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+expID+"/itemized", map[string]any{
 		"paid_by_member_id": carolID,
 	}, alice.headers(), alice.cookie)
-	if payerRec.Code != http.StatusConflict || !strings.Contains(payerRec.Body.String(), "EXPENSE_HAS_SETTLEMENTS") {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS on payer change, got %d: %s", payerRec.Code, payerRec.Body.String())
+	if payerRec.Code != http.StatusOK {
+		t.Fatalf("payer change after a payment failed (%d): %s", payerRec.Code, payerRec.Body.String())
+	}
+	unclaimBobRec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+burgerID+"/claims", map[string]any{
+		"member_id": bobID,
+		"on":        false,
+	}, alice.headers(), alice.cookie)
+	if unclaimBobRec.Code != http.StatusOK {
+		t.Fatalf("unclaim after a payment failed (%d): %s", unclaimBobRec.Code, unclaimBobRec.Body.String())
 	}
 
-	// Void Bob's settlement -> now unclaiming Bob succeeds!
-	voidRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/settlements/"+settlement.ID+"/void", nil, alice.headers(), alice.cookie)
-	if voidRec.Code != http.StatusOK {
-		t.Fatalf("void settlement failed (%d): %s", voidRec.Code, voidRec.Body.String())
+	// Bob no longer has a share, so the group owes him back the $22 he paid Alice.
+	balRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+group.ID+"/balances", nil, alice.headers(), alice.cookie)
+	var bal groupBalancesResponse
+	if err := json.Unmarshal(balRec.Body.Bytes(), &bal); err != nil || len(bal.Currencies) != 1 {
+		t.Fatalf("decode balances (%v): %s", err, balRec.Body.String())
 	}
-	unclaimAfterVoidRec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+burgerID+"/claims", map[string]any{
-		"member_id": bobID,
-		"on":        onFalse,
-	}, alice.headers(), alice.cookie)
-	if unclaimAfterVoidRec.Code != http.StatusOK {
-		t.Fatalf("expected unclaim to succeed after voiding settlement, got %d: %s", unclaimAfterVoidRec.Code, unclaimAfterVoidRec.Body.String())
+	for _, mb := range bal.Currencies[0].MemberBalances {
+		if mb.MemberID == bobID && mb.NetMinor != 2200 {
+			t.Fatalf("Bob net = %d, want 2200 owed back", mb.NetMinor)
+		}
 	}
 }
 

@@ -7,14 +7,13 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
-func TestComputeCurrencyDateWeightsExcludesSettledCurrenciesAndSettledExpenses(t *testing.T) {
+func TestComputeCurrencyDateWeightsExcludesSettledCurrencies(t *testing.T) {
 	members := []domain.GroupMember{
 		{ID: "mem_a", DisplayName: "Alice"},
 		{ID: "mem_b", DisplayName: "Bob"},
 	}
 
-	// Expense 1 (Jan 10, EUR): fully settled.
-	// Expense 2 (Feb 10, EUR): unsettled €50 owed by Bob to Alice.
+	// Expenses 1 and 2 (Jan 10, Feb 10, EUR): Bob still owes Alice €50 overall.
 	// Expense 3 (Jan 15, JPY): fully settled -> JPY must be completely omitted!
 	expenses := []domain.Expense{
 		{
@@ -25,7 +24,7 @@ func TestComputeCurrencyDateWeightsExcludesSettledCurrenciesAndSettledExpenses(t
 			ExpenseDate:       "2026-01-10",
 			Splits: []domain.ExpenseSplit{
 				{ExpenseID: "exp_1", MemberID: "mem_a", ShareMinor: 5000},
-				{ExpenseID: "exp_1", MemberID: "mem_b", ShareMinor: 5000, SettledMinor: 5000},
+				{ExpenseID: "exp_1", MemberID: "mem_b", ShareMinor: 5000},
 			},
 		},
 		{
@@ -36,7 +35,7 @@ func TestComputeCurrencyDateWeightsExcludesSettledCurrenciesAndSettledExpenses(t
 			ExpenseDate:       "2026-02-10",
 			Splits: []domain.ExpenseSplit{
 				{ExpenseID: "exp_2", MemberID: "mem_a", ShareMinor: 5000},
-				{ExpenseID: "exp_2", MemberID: "mem_b", ShareMinor: 5000, SettledMinor: 0},
+				{ExpenseID: "exp_2", MemberID: "mem_b", ShareMinor: 5000},
 			},
 		},
 		{
@@ -47,7 +46,7 @@ func TestComputeCurrencyDateWeightsExcludesSettledCurrenciesAndSettledExpenses(t
 			ExpenseDate:       "2026-01-15",
 			Splits: []domain.ExpenseSplit{
 				{ExpenseID: "exp_3", MemberID: "mem_a", ShareMinor: 2000},
-				{ExpenseID: "exp_3", MemberID: "mem_b", ShareMinor: 2000, SettledMinor: 2000},
+				{ExpenseID: "exp_3", MemberID: "mem_b", ShareMinor: 2000},
 			},
 		},
 	}
@@ -60,9 +59,6 @@ func TestComputeCurrencyDateWeightsExcludesSettledCurrenciesAndSettledExpenses(t
 			Currency:     "EUR",
 			AmountMinor:  5000,
 			CreatedAt:    time.Date(2026, 1, 11, 10, 0, 0, 0, time.UTC),
-			Splits: []domain.SettlementSplit{
-				{SettlementID: "stl_1", ExpenseID: "exp_1", MemberID: "mem_b", AmountMinor: 5000},
-			},
 		},
 		{
 			ID:           "stl_2",
@@ -71,13 +67,10 @@ func TestComputeCurrencyDateWeightsExcludesSettledCurrenciesAndSettledExpenses(t
 			Currency:     "JPY",
 			AmountMinor:  2000,
 			CreatedAt:    time.Date(2026, 1, 16, 10, 0, 0, 0, time.UTC),
-			Splits: []domain.SettlementSplit{
-				{SettlementID: "stl_2", ExpenseID: "exp_3", MemberID: "mem_b", AmountMinor: 2000},
-			},
 		},
 	}
 
-	balances := ComputeGroupBalances(members, expenses, settlements, true)
+	balances := ComputeGroupBalances(members, expenses, settlements)
 	weights := ComputeCurrencyDateWeights(expenses, settlements, balances)
 
 	// Fully settled JPY must NOT appear (zero ghost balance, zero FX lookup).
@@ -85,10 +78,11 @@ func TestComputeCurrencyDateWeightsExcludesSettledCurrenciesAndSettledExpenses(t
 		t.Fatalf("expected fully settled JPY to be omitted from weights, got %+v", weights["JPY"])
 	}
 
-	// EUR must ONLY weight the unsettled Feb 10 expense, NOT the settled Jan 10 expense.
+	// EUR still has a balance, so every active EUR expense date carries weight: a payment lowers
+	// the balance, not the share of any particular expense.
 	eurWeights := weights["EUR"]
-	if len(eurWeights) != 1 || eurWeights["2026-02-10"] != 5000 {
-		t.Fatalf("expected EUR weights to contain only 2026-02-10:5000, got %+v", eurWeights)
+	if len(eurWeights) != 2 || eurWeights["2026-01-10"] != 10000 || eurWeights["2026-02-10"] != 10000 {
+		t.Fatalf("expected EUR weights {2026-01-10: 10000, 2026-02-10: 10000}, got %+v", eurWeights)
 	}
 }
 
@@ -123,11 +117,11 @@ func TestComputeCurrencyDateWeightsMultipleDatesAndFallback(t *testing.T) {
 		},
 	}
 
-	balances := ComputeGroupBalances(members, expenses, nil, true)
+	balances := ComputeGroupBalances(members, expenses, nil)
 	weights := ComputeCurrencyDateWeights(expenses, nil, balances)
 
 	vnd := weights["VND"]
-	if vnd["2026-03-01"] != 100000 || vnd["2026-03-05"] != 300000 {
-		t.Fatalf("expected VND weights {2026-03-01: 100000, 2026-03-05: 300000}, got %+v", vnd)
+	if vnd["2026-03-01"] != 200000 || vnd["2026-03-05"] != 600000 {
+		t.Fatalf("expected VND weights {2026-03-01: 200000, 2026-03-05: 600000}, got %+v", vnd)
 	}
 }

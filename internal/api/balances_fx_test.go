@@ -103,7 +103,6 @@ func TestGroupBalancesUnifiedHistoricalFXAndZeroGhostBalances(t *testing.T) {
 			DefaultCurrency:     "USD",
 			AvailableCurrencies: []string{"USD", "EUR", "VND"},
 			DefaultSplitType:    domain.SplitTypeEqual,
-			SimplifyDebts:       true,
 			InitialMemberNames:  []string{"Bob"},
 		},
 	)
@@ -239,7 +238,7 @@ func TestGroupBalancesUnifiedHistoricalFXAndZeroGhostBalances(t *testing.T) {
 		t.Fatalf("expected both members has_nonzero_balance=true")
 	}
 	if len(aliceSum.Owes) != 1 || aliceSum.Owes[0].Currency != "VND" || aliceSum.Owes[0].AmountMinor != 125000 ||
-		aliceSum.Owes[0].ConvertedMinor == nil || *aliceSum.Owes[0].ConvertedMinor != 500 || aliceSum.Owes[0].Mode != "simplified" {
+		aliceSum.Owes[0].ConvertedMinor == nil || *aliceSum.Owes[0].ConvertedMinor != 500 {
 		t.Fatalf("unexpected Alice owes: %+v", aliceSum.Owes)
 	}
 	if len(aliceSum.OwedBy) != 2 {
@@ -259,9 +258,9 @@ func TestGroupBalancesUnifiedHistoricalFXAndZeroGhostBalances(t *testing.T) {
 		t.Fatalf("expected digest balances to include unified_summary, got %+v", digResp.Balances.UnifiedSummary)
 	}
 
-	// Settle Expense 1 (2026-03-01 EUR €50.00): remaining EUR (€50 from 2026-03-10) must now use ONLY 2026-03-10 rate (1.00 = $50.00)!
+	// Pay €50 toward Expense 1. The €50 still owed is an overall balance, so its estimate keeps using the
+	// average rate across both EUR expense dates (1.125 = $56.25).
 	stl1Res := doBearerJSON(t, router, http.MethodPost, "/api/v1/groups/"+grp.ID+"/settlements", aliceTok, map[string]any{
-		"mode":           "expense_split",
 		"expense_id":     exp1.ID,
 		"from_member_id": bobMemID,
 		"payment_method": "cash",
@@ -275,16 +274,15 @@ func TestGroupBalancesUnifiedHistoricalFXAndZeroGhostBalances(t *testing.T) {
 	_ = json.Unmarshal(balRec2.Body.Bytes(), &balResp2)
 	for _, m := range balResp2.UnifiedSummary.Members {
 		if m.MemberID == aliceMemID {
-			// EUR +$50.00 (+5000) - VND $5.00 (-500) + USD $10.00 (+1000) = +5500
-			if m.NetMinor != 5500 {
-				t.Fatalf("after settling Mar 1 EUR expense, expected Alice net=+5500 (using Mar 10 rate 1.00), got %d (currency_nets=%+v)", m.NetMinor, m.CurrencyNets)
+			// EUR +$56.25 (+5625) - VND $5.00 (-500) + USD $10.00 (+1000) = +6125
+			if m.NetMinor != 6125 {
+				t.Fatalf("after paying €50, expected Alice net=+6125 (average EUR rate 1.125), got %d (currency_nets=%+v)", m.NetMinor, m.CurrencyNets)
 			}
 		}
 	}
 
 	// Settle Expense 2 (2026-03-10 EUR €50.00): EUR is now 100% settled -> ZERO ghost FX balance from EUR!
 	stl2Res := doBearerJSON(t, router, http.MethodPost, "/api/v1/groups/"+grp.ID+"/settlements", aliceTok, map[string]any{
-		"mode":           "expense_split",
 		"expense_id":     exp2.ID,
 		"from_member_id": bobMemID,
 		"payment_method": "cash",
@@ -316,7 +314,7 @@ func TestGroupBalancesUnifiedHistoricalFXAndZeroGhostBalances(t *testing.T) {
 	}
 }
 
-func TestGroupBalancesTinyForeignDebtHasNonZeroAndThreeWayZeroSumAndDirectMode(t *testing.T) {
+func TestGroupBalancesTinyForeignDebtHasNonZeroAndThreeWayZeroSum(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
@@ -345,7 +343,6 @@ func TestGroupBalancesTinyForeignDebtHasNonZeroAndThreeWayZeroSumAndDirectMode(t
 			DefaultCurrency:     "USD",
 			AvailableCurrencies: []string{"USD", "VND"},
 			DefaultSplitType:    domain.SplitTypeEqual,
-			SimplifyDebts:       true,
 			InitialMemberNames:  []string{"Bob"},
 		},
 	)
@@ -381,17 +378,16 @@ func TestGroupBalancesTinyForeignDebtHasNonZeroAndThreeWayZeroSumAndDirectMode(t
 		}
 	}
 
-	// 2. 3-way group with simplify_debts=false (direct mode) and tricky EUR rounding -> strict zero-sum!
+	// 2. 3-way group with tricky EUR rounding -> strict zero-sum!
 	grp3, mem3, err := st.CreateGroup(
 		ctx,
 		store.CreateGroupInput{
 			UserID:              aliceUser.ID,
 			UserName:            "Alice",
-			Name:                "Direct 3-Way",
+			Name:                "3-Way",
 			DefaultCurrency:     "USD",
 			AvailableCurrencies: []string{"USD", "EUR"},
 			DefaultSplitType:    domain.SplitTypeEqual,
-			SimplifyDebts:       false,
 			InitialMemberNames:  []string{"Bob", "Carol"},
 		},
 	)
@@ -418,16 +414,6 @@ func TestGroupBalancesTinyForeignDebtHasNonZeroAndThreeWayZeroSumAndDirectMode(t
 	var sum3 int64
 	for _, m := range resp3.UnifiedSummary.Members {
 		sum3 += m.NetMinor
-		for _, o := range m.Owes {
-			if o.Mode != "direct" {
-				t.Fatalf("expected direct mode when simplify_debts=false, got %q", o.Mode)
-			}
-		}
-		for _, ob := range m.OwedBy {
-			if ob.Mode != "direct" {
-				t.Fatalf("expected direct mode when simplify_debts=false, got %q", ob.Mode)
-			}
-		}
 	}
 	if sum3 != 0 {
 		t.Fatalf("expected strict zero-sum across 3-way EUR->USD conversion, got sum=%d", sum3)
@@ -479,7 +465,6 @@ func TestGroupBalancesOfflineFallbackAndConcurrentSafety(t *testing.T) {
 			DefaultCurrency:     "USD",
 			AvailableCurrencies: []string{"USD", "EUR", "JPY"},
 			DefaultSplitType:    domain.SplitTypeEqual,
-			SimplifyDebts:       true,
 			InitialMemberNames:  []string{"Bob"},
 		},
 	)

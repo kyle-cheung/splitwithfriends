@@ -171,19 +171,17 @@ type e2eGroup struct {
 	Name                string      `json:"name"`
 	DefaultCurrency     string      `json:"default_currency"`
 	AvailableCurrencies []string    `json:"available_currencies"`
-	SimplifyDebts       bool        `json:"simplify_debts"`
 	InviteToken         string      `json:"invite_token"`
 	Members             []e2eMember `json:"members"`
 }
 
 type e2eExpenseSplit struct {
-	ExpenseID       string  `json:"expense_id"`
-	MemberID        string  `json:"member_id"`
-	MemberName      string  `json:"member_name"`
-	ShareMinor      int64   `json:"share_minor"`
-	InputValueMinor *int64  `json:"input_value_minor"`
-	SettledMinor    int64   `json:"settled_minor"`
-	SettledAt       *string `json:"settled_at"`
+	ExpenseID       string `json:"expense_id"`
+	MemberID        string `json:"member_id"`
+	MemberName      string `json:"member_name"`
+	ShareMinor      int64  `json:"share_minor"`
+	InputValueMinor *int64 `json:"input_value_minor"`
+	PaidMinor       int64  `json:"paid_minor"`
 }
 
 type e2eExpense struct {
@@ -203,9 +201,8 @@ type e2eExpense struct {
 }
 
 type e2eBalances struct {
-	GroupID       string `json:"group_id"`
-	SimplifyDebts bool   `json:"simplify_debts"`
-	Currencies    []struct {
+	GroupID    string `json:"group_id"`
+	Currencies []struct {
 		Currency        string `json:"currency"`
 		TotalSpendMinor int64  `json:"total_spend_minor"`
 		MemberBalances  []struct {
@@ -220,16 +217,6 @@ type e2eBalances struct {
 			ToMemberID   string `json:"to_member_id"`
 			AmountMinor  int64  `json:"amount_minor"`
 		} `json:"transfers"`
-		SimplifiedTransfers []struct {
-			FromMemberID string `json:"from_member_id"`
-			ToMemberID   string `json:"to_member_id"`
-			AmountMinor  int64  `json:"amount_minor"`
-		} `json:"simplified_transfers"`
-		PairwiseTransfers []struct {
-			FromMemberID string `json:"from_member_id"`
-			ToMemberID   string `json:"to_member_id"`
-			AmountMinor  int64  `json:"amount_minor"`
-		} `json:"pairwise_transfers"`
 	} `json:"currencies"`
 }
 
@@ -306,7 +293,7 @@ func TestFullProductE2E(t *testing.T) {
 		assertErrorCode(t, "PATCH /auth/me without CSRF", badRaw, "CSRF_INVALID")
 	}
 
-	// 3. Create "Vietnam Trip" group with VND default, VND/CAD/USD available, simplify_debts=true, initial_members=["Rob","Pat"].
+	// 3. Create "Vietnam Trip" group with VND default, VND/CAD/USD available, initial_members=["Rob","Pat"].
 	var (
 		group         e2eGroup
 		aliceMemberID string
@@ -318,13 +305,12 @@ func TestFullProductE2E(t *testing.T) {
 			"name":                 "Vietnam Trip",
 			"default_currency":     "VND",
 			"available_currencies": []string{"VND", "CAD", "USD"},
-			"simplify_debts":       true,
 			"initial_members":      []string{"Rob", "Pat"},
 		}, nil)
 		assertStatus(t, "POST /api/v1/groups", resp, raw, http.StatusCreated)
 		mustUnmarshal(t, raw, &group)
 
-		if group.Name != "Vietnam Trip" || group.DefaultCurrency != "VND" || !group.SimplifyDebts {
+		if group.Name != "Vietnam Trip" || group.DefaultCurrency != "VND" {
 			t.Fatalf("unexpected created group: %+v", group)
 		}
 		if len(group.Members) != 3 {
@@ -686,10 +672,9 @@ func TestFullProductE2E(t *testing.T) {
 		}
 	}
 
-	// 9. Single-transaction (expense_split) settle up: Rob settles his share of Pho 24 via etransfer.
+	// 9. Paying for one expense: Rob pays his share of Pho 24 via etransfer.
 	{
 		resp, raw := rob.do(http.MethodPost, "/api/v1/groups/"+group.ID+"/settlements", map[string]any{
-			"mode":           "expense_split",
 			"expense_id":     phoExp.ID,
 			"from_member_id": robMemberID,
 			"payment_method": "etransfer",
@@ -697,7 +682,7 @@ func TestFullProductE2E(t *testing.T) {
 		assertStatus(t, "Rob settle Pho 24 split", resp, raw, http.StatusCreated)
 		var stl struct {
 			ID            string `json:"id"`
-			Mode          string `json:"mode"`
+			ExpenseID     string `json:"expense_id"`
 			Currency      string `json:"currency"`
 			AmountMinor   int64  `json:"amount_minor"`
 			FromMemberID  string `json:"from_member_id"`
@@ -705,21 +690,21 @@ func TestFullProductE2E(t *testing.T) {
 			PaymentMethod string `json:"payment_method"`
 		}
 		mustUnmarshal(t, raw, &stl)
-		if stl.Mode != "expense_split" || stl.Currency != "VND" || stl.AmountMinor != 100000 ||
+		if stl.ExpenseID != phoExp.ID || stl.Currency != "VND" || stl.AmountMinor != 100000 ||
 			stl.FromMemberID != robMemberID || stl.ToMemberID != aliceMemberID || stl.PaymentMethod != "etransfer" {
 			t.Fatalf("unexpected Pho 24 settlement: %+v", stl)
 		}
 
-		// Verify Rob's share on Pho 24 is settled while Pat & Maya remain unsettled.
+		// Rob's payment shows on his Pho 24 share; Pat & Maya have paid nothing toward it.
 		phoExp = fetchExpense(t, alice, phoExp.ID)
 		robSplit := splitByMember(phoExp.Splits, robMemberID)
 		patSplit := splitByMember(phoExp.Splits, patMemberID)
 		mayaSplit := splitByMember(phoExp.Splits, mayaMemberID)
-		if robSplit.SettledMinor != 100000 || robSplit.SettledAt == nil {
-			t.Fatalf("expected Rob's Pho 24 split to be settled, got %+v", robSplit)
+		if robSplit.PaidMinor != 100000 {
+			t.Fatalf("expected Rob's Pho 24 paid_minor=100000, got %+v", robSplit)
 		}
-		if patSplit.SettledMinor != 0 || mayaSplit.SettledMinor != 0 {
-			t.Fatalf("expected Pat and Maya splits on Pho 24 to remain unsettled: pat=%+v maya=%+v", patSplit, mayaSplit)
+		if patSplit.PaidMinor != 0 || mayaSplit.PaidMinor != 0 {
+			t.Fatalf("expected Pat and Maya paid_minor=0 on Pho 24: pat=%+v maya=%+v", patSplit, mayaSplit)
 		}
 
 		// Verify net balances sum to exact 0 in every currency.
@@ -732,105 +717,56 @@ func TestFullProductE2E(t *testing.T) {
 		}
 	}
 
-	// 10. Toggle simplify_debts ON vs OFF and verify balances switch between simplified and pairwise transfers while conserving zero-sum nets.
+	// 10. Four VND balances settle in two suggested transfers.
 	{
-		// Currently simplify_debts == true: VND has 2 simplified transfers vs 4 pairwise transfers.
-		balSimplified := fetchBalances(t, alice, group.ID)
-		assertZeroSumBalances(t, balSimplified)
-		if !balSimplified.SimplifyDebts {
-			t.Fatalf("expected simplify_debts=true initially")
+		bal := fetchBalances(t, alice, group.ID)
+		assertZeroSumBalances(t, bal)
+		if got := len(findCurrencyBalance(t, bal, "VND").Transfers); got != 2 {
+			t.Fatalf("expected 2 suggested VND transfers, got %d", got)
 		}
-		vndOn := findCurrencyBalance(t, balSimplified, "VND")
-		if len(vndOn.Transfers) != 2 || len(vndOn.SimplifiedTransfers) != 2 || len(vndOn.PairwiseTransfers) != 4 {
-			t.Fatalf("expected simplify_debts=true VND transfers=2 (simplified=2, pairwise=4), got transfers=%d simplified=%d pairwise=%d",
-				len(vndOn.Transfers), len(vndOn.SimplifiedTransfers), len(vndOn.PairwiseTransfers))
-		}
-
-		// Toggle simplify_debts OFF.
-		resp, raw := alice.do(http.MethodPatch, "/api/v1/groups/"+group.ID, map[string]any{
-			"simplify_debts": false,
-		}, nil)
-		assertStatus(t, "PATCH group simplify_debts=false", resp, raw, http.StatusOK)
-
-		balPairwise := fetchBalances(t, alice, group.ID)
-		assertZeroSumBalances(t, balPairwise)
-		if balPairwise.SimplifyDebts {
-			t.Fatalf("expected simplify_debts=false after toggle")
-		}
-		vndOff := findCurrencyBalance(t, balPairwise, "VND")
-		if len(vndOff.Transfers) != 4 || len(vndOff.PairwiseTransfers) != 4 || len(vndOff.SimplifiedTransfers) != 2 {
-			t.Fatalf("expected simplify_debts=false VND transfers=4 (pairwise=4, simplified=2), got transfers=%d pairwise=%d simplified=%d",
-				len(vndOff.Transfers), len(vndOff.PairwiseTransfers), len(vndOff.SimplifiedTransfers))
-		}
-
-		// Confirm exact net balances are conserved across toggle.
-		netsOn := netMapByCurrency(t, balSimplified, "VND")
-		netsOff := netMapByCurrency(t, balPairwise, "VND")
-		for mID, want := range netsOn {
-			if netsOff[mID] != want {
-				t.Fatalf("net balance changed across simplify_debts toggle for %s: on=%d off=%d", mID, want, netsOff[mID])
-			}
-		}
-
-		// Toggle simplify_debts back ON.
-		resp, raw = alice.do(http.MethodPatch, "/api/v1/groups/"+group.ID, map[string]any{
-			"simplify_debts": true,
-		}, nil)
-		assertStatus(t, "PATCH group simplify_debts=true", resp, raw, http.StatusOK)
 	}
 
-	// 11. Total balance settle up (balance_total) + POST /api/v1/settlements/{id}/void verifying clean rollback of settled_minor and net balances.
+	// 11. Settle a whole balance, then POST /api/v1/settlements/{id}/void and verify net balances roll back.
 	{
 		balBefore := fetchBalances(t, alice, group.ID)
 		cadBefore := netMapByCurrency(t, balBefore, "CAD")
 		if cadBefore[robMemberID] != -10675 || cadBefore[aliceMemberID] != 20025 {
-			t.Fatalf("unexpected CAD nets before balance_total settlement: %+v", cadBefore)
+			t.Fatalf("unexpected CAD nets before settling up: %+v", cadBefore)
 		}
 
 		// Rob settles his full CAD balance (10000 Hotel Deposit + 675 Airport Taxi = 10675) to Alice.
 		resp, raw := rob.do(http.MethodPost, "/api/v1/groups/"+group.ID+"/settlements", map[string]any{
-			"mode":           "balance_total",
 			"from_member_id": robMemberID,
 			"to_member_id":   aliceMemberID,
 			"currency":       "CAD",
 			"amount_minor":   10675,
 			"payment_method": "etransfer",
 		}, nil)
-		assertStatus(t, "POST balance_total settlement", resp, raw, http.StatusCreated)
+		assertStatus(t, "POST settle-up", resp, raw, http.StatusCreated)
 		var balStl struct {
-			ID          string `json:"id"`
-			Mode        string `json:"mode"`
-			AmountMinor int64  `json:"amount_minor"`
-			Allocations []struct {
-				ExpenseID   string `json:"expense_id"`
-				MemberID    string `json:"member_id"`
-				AmountMinor int64  `json:"amount_minor"`
-			} `json:"allocations"`
+			ID          string  `json:"id"`
+			ExpenseID   *string `json:"expense_id"`
+			AmountMinor int64   `json:"amount_minor"`
 		}
 		mustUnmarshal(t, raw, &balStl)
-		if balStl.Mode != "balance_total" || balStl.AmountMinor != 10675 || len(balStl.Allocations) != 2 {
-			t.Fatalf("expected 2 FIFO allocations for CAD balance_total, got %+v", balStl)
+		if balStl.ExpenseID != nil || balStl.AmountMinor != 10675 {
+			t.Fatalf("unexpected settle-up: %+v", balStl)
 		}
 
-		// Verify Rob's CAD net balance is 0 and both CAD expenses show Rob's split as settled.
+		// Verify Rob's CAD net balance is 0, with no expense marked as paid by it.
 		balAfter := fetchBalances(t, alice, group.ID)
 		assertZeroSumBalances(t, balAfter)
 		cadAfter := netMapByCurrency(t, balAfter, "CAD")
 		if cadAfter[robMemberID] != 0 || cadAfter[aliceMemberID] != 9350 {
-			t.Fatalf("unexpected CAD nets after balance_total settlement: %+v", cadAfter)
+			t.Fatalf("unexpected CAD nets after settling up: %+v", cadAfter)
 		}
 
 		hotelExp = fetchExpense(t, alice, hotelExp.ID)
-		if splitByMember(hotelExp.Splits, robMemberID).SettledMinor != 10000 {
-			t.Fatalf("expected Rob's Hotel Deposit split settled_minor=10000, got %+v", splitByMember(hotelExp.Splits, robMemberID))
+		if sp := splitByMember(hotelExp.Splits, robMemberID); sp.PaidMinor != 0 {
+			t.Fatalf("settling up must not mark Hotel Deposit as paid, got %+v", sp)
 		}
 
-		taxiExp = fetchExpense(t, alice, taxiExp.ID)
-		if splitByMember(taxiExp.Splits, robMemberID).SettledMinor != 675 {
-			t.Fatalf("expected Rob's Airport Taxi split settled_minor=675, got %+v", splitByMember(taxiExp.Splits, robMemberID))
-		}
-
-		// Void the settlement and verify clean rollback of settled_minor and net balances!
+		// Void the settlement and verify net balances roll back.
 		resp, raw = alice.do(http.MethodPost, "/api/v1/settlements/"+balStl.ID+"/void", nil, nil)
 		assertStatus(t, "POST /settlements/{id}/void", resp, raw, http.StatusOK)
 		var voided struct {
@@ -846,17 +782,6 @@ func TestFullProductE2E(t *testing.T) {
 		resp, raw = alice.do(http.MethodPost, "/api/v1/settlements/"+balStl.ID+"/void", nil, nil)
 		assertStatus(t, "double void settlement", resp, raw, http.StatusConflict)
 		assertErrorCode(t, "double void settlement", raw, "ALREADY_VOIDED")
-
-		// Verify settled_minor rolled back to 0 on both Hotel Deposit and Airport Taxi.
-		hotelExp = fetchExpense(t, alice, hotelExp.ID)
-		if sp := splitByMember(hotelExp.Splits, robMemberID); sp.SettledMinor != 0 || sp.SettledAt != nil {
-			t.Fatalf("expected Hotel Deposit split rollback to 0, got %+v", sp)
-		}
-
-		taxiExp = fetchExpense(t, alice, taxiExp.ID)
-		if sp := splitByMember(taxiExp.Splits, robMemberID); sp.SettledMinor != 0 || sp.SettledAt != nil {
-			t.Fatalf("expected Airport Taxi split rollback to 0, got %+v", sp)
-		}
 
 		// Verify CAD net balances rolled back identically.
 		balRolledBack := fetchBalances(t, alice, group.ID)
@@ -890,12 +815,11 @@ func TestFullProductE2E(t *testing.T) {
 		resp, raw = agent.do(http.MethodGet, "/api/v1/balances/search?member=Pat", nil, nil)
 		assertStatus(t, "agent GET /balances/search", resp, raw, http.StatusOK)
 		var searchOut struct {
-			Items           []map[string]any `json:"items"`
-			UnsettledSplits []map[string]any `json:"unsettled_splits"`
+			Items []map[string]any `json:"items"`
 		}
 		mustUnmarshal(t, raw, &searchOut)
-		if len(searchOut.Items) == 0 || len(searchOut.UnsettledSplits) == 0 {
-			t.Fatalf("expected non-empty balance search results for Pat, got items=%d splits=%d", len(searchOut.Items), len(searchOut.UnsettledSplits))
+		if len(searchOut.Items) == 0 {
+			t.Fatalf("expected non-empty balance search results for Pat")
 		}
 
 		// GET /api/v1/groups/{id}/digest works with read:balances.
@@ -907,7 +831,6 @@ func TestFullProductE2E(t *testing.T) {
 			UnclaimedMembers []e2eMember `json:"unclaimed_members"`
 			Summary          struct {
 				TotalExpenses        int `json:"total_expenses"`
-				UnsettledExpenses    int `json:"unsettled_expense_count"`
 				UnclaimedMemberCount int `json:"unclaimed_member_count"`
 			} `json:"summary"`
 		}
@@ -1044,11 +967,10 @@ func TestFullProductE2E(t *testing.T) {
 		resp, raw := eve.do(http.MethodGet, "/api/v1/balances/search", nil, nil)
 		assertStatus(t, "Eve GET /balances/search", resp, raw, http.StatusOK)
 		var eveSearch struct {
-			Items           []any `json:"items"`
-			UnsettledSplits []any `json:"unsettled_splits"`
+			Items []any `json:"items"`
 		}
 		mustUnmarshal(t, raw, &eveSearch)
-		if len(eveSearch.Items) != 0 || len(eveSearch.UnsettledSplits) != 0 {
+		if len(eveSearch.Items) != 0 {
 			t.Fatalf("Eve balance search leaked data: %+v", eveSearch)
 		}
 	}
@@ -1172,16 +1094,6 @@ func findCurrencyBalance(t *testing.T, bal e2eBalances, currency string) struct 
 		ToMemberID   string `json:"to_member_id"`
 		AmountMinor  int64  `json:"amount_minor"`
 	} `json:"transfers"`
-	SimplifiedTransfers []struct {
-		FromMemberID string `json:"from_member_id"`
-		ToMemberID   string `json:"to_member_id"`
-		AmountMinor  int64  `json:"amount_minor"`
-	} `json:"simplified_transfers"`
-	PairwiseTransfers []struct {
-		FromMemberID string `json:"from_member_id"`
-		ToMemberID   string `json:"to_member_id"`
-		AmountMinor  int64  `json:"amount_minor"`
-	} `json:"pairwise_transfers"`
 } {
 	t.Helper()
 	for _, cur := range bal.Currencies {

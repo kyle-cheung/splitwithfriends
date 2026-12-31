@@ -97,13 +97,12 @@ type bulkDeleteExpensesRequest struct {
 }
 
 type expenseSplitResponse struct {
-	ExpenseID       string     `json:"expense_id"`
-	MemberID        string     `json:"member_id"`
-	ShareMinor      int64      `json:"share_minor"`
-	InputValueMinor *int64     `json:"input_value_minor,omitempty"`
-	SettledMinor    int64      `json:"settled_minor"`
-	SettledAt       *time.Time `json:"settled_at,omitempty"`
-	MemberName      string     `json:"member_name,omitempty"`
+	ExpenseID       string `json:"expense_id"`
+	MemberID        string `json:"member_id"`
+	ShareMinor      int64  `json:"share_minor"`
+	InputValueMinor *int64 `json:"input_value_minor,omitempty"`
+	PaidMinor       int64  `json:"paid_minor"`
+	MemberName      string `json:"member_name,omitempty"`
 }
 
 type expenseResponse struct {
@@ -149,15 +148,6 @@ func (h *ExpenseHandlers) ListExpenses(w http.ResponseWriter, r *http.Request) {
 	if paidBy == "" {
 		paidBy = strings.TrimSpace(q.Get("paid_by"))
 	}
-	status := strings.ToLower(strings.TrimSpace(q.Get("status")))
-	if status == "" {
-		status = strings.ToLower(strings.TrimSpace(q.Get("settled")))
-	}
-	if status != "" && status != "all" && status != "settled" && status != "unsettled" {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "status must be one of all, settled, unsettled", map[string]any{"field": "status"})
-		return
-	}
-
 	fromDate := strings.TrimSpace(q.Get("from"))
 	if fromDate == "" {
 		fromDate = strings.TrimSpace(q.Get("from_date"))
@@ -198,7 +188,6 @@ func (h *ExpenseHandlers) ListExpenses(w http.ResponseWriter, r *http.Request) {
 		MemberID:       strings.TrimSpace(q.Get("member_id")),
 		PaidByMemberID: paidBy,
 		Currency:       strings.TrimSpace(q.Get("currency")),
-		Status:         status,
 		FromDate:       fromDate,
 		ToDate:         toDate,
 		Query:          strings.TrimSpace(q.Get("q")),
@@ -692,6 +681,43 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 				updated.FXSource = &src
 			}
 
+			pairChanged := updated.PaidCurrency != existing.PaidCurrency || updated.SettleCurrency != existing.SettleCurrency
+			rateChanged := req.FXRateMicros != nil && (existing.FXRateMicros == nil || *existing.FXRateMicros != *req.FXRateMicros)
+			paidChanged := updated.PaidAmountMinor != existing.PaidAmountMinor
+			if pairChanged && req.FXRateMicros == nil {
+				updated.FXRateMicros = nil // the stored rate belongs to the old pair
+			}
+			switch {
+			case updated.PaidCurrency == updated.SettleCurrency:
+				if pairChanged && existing.PaidCurrency != existing.SettleCurrency && req.SettleAmountMinor == nil {
+					updated.SettleAmountMinor = updated.PaidAmountMinor
+				}
+			case req.SettleAmountMinor == nil && (pairChanged || rateChanged || paidChanged):
+				// As on creation, a sent settle amount wins; otherwise the rate decides it.
+				if updated.FXRateMicros == nil {
+					message, field := "settle_amount_minor is required when settle_currency differs from paid_currency", "settle_amount_minor"
+					if existing.SplitType == domain.SplitTypeItemized {
+						message, field = "fx_rate_micros is required when changing the currencies of an itemized expense", "fx_rate_micros"
+					}
+					return nil, &apiPatchValidationError{
+						status:  http.StatusBadRequest,
+						code:    "VALIDATION_ERROR",
+						message: message,
+						details: map[string]any{"field": field},
+					}
+				}
+				converted, ok := convertAmountByMicros(updated.PaidAmountMinor, updated.PaidCurrency, updated.SettleCurrency, *updated.FXRateMicros)
+				if !ok {
+					return nil, &apiPatchValidationError{
+						status:  http.StatusBadRequest,
+						code:    "INVALID_AMOUNT",
+						message: "Computed settle_amount_minor must be greater than zero and within supported limits",
+						details: map[string]any{"field": "fx_rate_micros", "max_amount_minor": domain.MaxAmountMinor},
+					}
+				}
+				updated.SettleAmountMinor = converted
+			}
+
 			if req.PaidByMemberID != nil {
 				payer := strings.TrimSpace(*req.PaidByMemberID)
 				if _, exists := memberSet[payer]; !exists {
@@ -838,10 +864,6 @@ func (h *ExpenseHandlers) UpdateExpense(w http.ResponseWriter, r *http.Request) 
 			WriteError(w, http.StatusConflict, "CANNOT_BULK_CONVERT_ITEMIZED", "Cannot bulk change split_type on itemized expenses", nil)
 			return
 		}
-		if errors.Is(err, store.ErrExpenseHasSettlements) || errors.Is(err, store.ErrExpenseSplitSettled) {
-			WriteError(w, http.StatusConflict, "EXPENSE_HAS_SETTLEMENTS", "Void settlements linked to this expense before modifying settled fields or reducing settled shares", nil)
-			return
-		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update expense", nil)
 		return
 	}
@@ -873,10 +895,6 @@ func (h *ExpenseHandlers) DeleteExpense(w http.ResponseWriter, r *http.Request) 
 	if err := h.store.SoftDeleteExpense(auditCtx, expenseID); err != nil {
 		if errors.Is(err, store.ErrExpenseNotFound) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
-			return
-		}
-		if errors.Is(err, store.ErrExpenseHasSettlements) {
-			WriteError(w, http.StatusConflict, "EXPENSE_HAS_SETTLEMENTS", "Void settlements linked to this expense before deleting it", nil)
 			return
 		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to delete expense", nil)
@@ -1030,10 +1048,6 @@ func (h *ExpenseHandlers) BulkUpdateExpenses(w http.ResponseWriter, r *http.Requ
 			WriteError(w, http.StatusConflict, "CANNOT_BULK_CONVERT_ITEMIZED", "Cannot bulk change split_type on itemized expenses", nil)
 			return
 		}
-		if errors.Is(err, store.ErrExpenseHasSettlements) || errors.Is(err, store.ErrExpenseSplitSettled) {
-			WriteError(w, http.StatusConflict, "EXPENSE_HAS_SETTLEMENTS", "Void settlements linked to targeted expenses before bulk updating settled fields", nil)
-			return
-		}
 		writeSplitEngineError(w, err)
 		return
 	}
@@ -1074,10 +1088,6 @@ func (h *ExpenseHandlers) BulkDeleteExpenses(w http.ResponseWriter, r *http.Requ
 		var missingErr *store.MissingExpensesError
 		if errors.As(err, &missingErr) {
 			WriteError(w, http.StatusNotFound, "NOT_FOUND", missingErr.Error(), map[string]any{"missing_expense_ids": missingErr.MissingIDs})
-			return
-		}
-		if errors.Is(err, store.ErrExpenseHasSettlements) {
-			WriteError(w, http.StatusConflict, "EXPENSE_HAS_SETTLEMENTS", "Void settlements linked to this expense before deleting it", nil)
 			return
 		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to delete expenses", nil)
@@ -1322,8 +1332,7 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 			MemberID:        sp.MemberID,
 			ShareMinor:      sp.ShareMinor,
 			InputValueMinor: sp.InputValueMinor,
-			SettledMinor:    sp.SettledMinor,
-			SettledAt:       sp.SettledAt,
+			PaidMinor:       sp.PaidMinor,
 			MemberName:      memberNames[sp.MemberID],
 		}
 	}

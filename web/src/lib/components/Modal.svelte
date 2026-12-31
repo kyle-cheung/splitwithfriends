@@ -54,6 +54,27 @@
     };
   }
 
+  function keepTabInside(e: KeyboardEvent): void {
+    if (!dialogEl) return;
+    const active = document.activeElement;
+    // Popovers and lightboxes opened from the dialog are portaled beside it.
+    const scope =
+      active?.closest('.ep-popover, .im-backfill-tooltip, [data-lightbox-open="true"]') ?? dialogEl;
+    const stops = Array.from(
+      scope.querySelectorAll<HTMLElement>('button, [href], input, textarea, [tabindex]'),
+    ).filter(
+      (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0,
+    );
+    if (stops.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+    if (active !== edge && active !== scope && scope.contains(active)) return;
+    e.preventDefault();
+    (e.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
+  }
+
   $effect(() => {
     if (!open) {
       pointerDownOnBackdrop = false;
@@ -94,6 +115,10 @@
     }
 
     const handleKeydown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' && !portalTarget && !e.defaultPrevented) {
+        keepTabInside(e);
+        return;
+      }
       if (e.key === 'Escape' && closeOnEscape) {
         if (
           e.defaultPrevented ||

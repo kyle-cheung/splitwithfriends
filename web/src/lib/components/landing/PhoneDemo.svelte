@@ -687,7 +687,6 @@
           availableCurrencies={store.group.available_currencies}
           defaultCurrency={store.group.default_currency}
           forceMobile={true}
-          hideRowSettle={true}
           hideBackfillDot={true}
           hotkeysActive={false}
           inspectedExpenseId={inspectedExpenseId}
@@ -769,7 +768,6 @@
               balances={store.balances}
               settlements={store.settlements}
               forceMobile={true}
-              hideModeToggle={true}
               compact={true}
               inertSettle={true}
               hideSubAmounts={true}

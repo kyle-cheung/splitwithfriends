@@ -41,7 +41,6 @@ type CreateGroupInput struct {
 	DefaultCurrency     string
 	AvailableCurrencies []string
 	DefaultSplitType    domain.SplitType
-	SimplifyDebts       bool
 	InitialMemberNames  []string
 }
 
@@ -52,7 +51,6 @@ type GroupPatch struct {
 	DefaultCurrency     *string
 	AvailableCurrencies *[]string
 	DefaultSplitType    *domain.SplitType
-	SimplifyDebts       *bool
 }
 
 type groupRowScanner interface {
@@ -118,7 +116,6 @@ func (s *Store) CreateGroup(
 		DefaultCurrency:     defCur,
 		AvailableCurrencies: availCurs,
 		DefaultSplitType:    defaultSplit,
-		SimplifyDebts:       in.SimplifyDebts,
 		InviteToken:         inviteToken,
 		CreatedBy:           userID,
 		CreatedAt:           now,
@@ -134,15 +131,14 @@ func (s *Store) CreateGroup(
 		ctx,
 		`INSERT INTO groups (
 			id, name, emoji, default_currency, available_currencies,
-			default_split_type, simplify_debts, invite_token, created_by, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			default_split_type, invite_token, created_by, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		group.ID,
 		group.Name,
 		group.Emoji,
 		group.DefaultCurrency,
 		string(availJSON),
 		string(group.DefaultSplitType),
-		boolToInt(group.SimplifyDebts),
 		group.InviteToken,
 		group.CreatedBy,
 		nowStr,
@@ -236,7 +232,7 @@ func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]domain.
 	rows, err := s.db.QueryContext(
 		ctx,
 		`SELECT g.id, g.name, g.emoji, g.default_currency, g.available_currencies, g.default_split_type,
-		        g.simplify_debts, g.invite_token, g.created_by, g.created_at
+		        g.invite_token, g.created_by, g.created_at
 		 FROM groups g
 		 INNER JOIN group_members gm ON gm.group_id = g.id
 		 WHERE gm.user_id = ? AND gm.access_scope = 'group'
@@ -271,7 +267,7 @@ func (s *Store) GetGroup(ctx context.Context, groupID string) (*domain.Group, er
 	row := s.db.QueryRowContext(
 		ctx,
 		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
-		        simplify_debts, invite_token, created_by, created_at
+		        invite_token, created_by, created_at
 		 FROM groups
 		 WHERE id = ?`,
 		groupID,
@@ -295,7 +291,7 @@ func (s *Store) GetGroupByInviteToken(ctx context.Context, token string) (*domai
 	row := s.db.QueryRowContext(
 		ctx,
 		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
-		        simplify_debts, invite_token, created_by, created_at
+		        invite_token, created_by, created_at
 		 FROM groups
 		 WHERE invite_token = ?`,
 		token,
@@ -327,7 +323,7 @@ func (s *Store) UpdateGroup(ctx context.Context, groupID string, patch GroupPatc
 	row := tx.QueryRowContext(
 		ctx,
 		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
-		        simplify_debts, invite_token, created_by, created_at
+		        invite_token, created_by, created_at
 		 FROM groups
 		 WHERE id = ?`,
 		groupID,
@@ -363,10 +359,6 @@ func (s *Store) UpdateGroup(ctx context.Context, groupID string, patch GroupPatc
 		g.DefaultSplitType = *patch.DefaultSplitType
 	}
 
-	if patch.SimplifyDebts != nil {
-		g.SimplifyDebts = *patch.SimplifyDebts
-	}
-
 	if patch.DefaultCurrency != nil || patch.AvailableCurrencies != nil {
 		nextDef := g.DefaultCurrency
 		if patch.DefaultCurrency != nil {
@@ -393,14 +385,13 @@ func (s *Store) UpdateGroup(ctx context.Context, groupID string, patch GroupPatc
 		ctx,
 		`UPDATE groups
 		 SET name = ?, emoji = ?, default_currency = ?, available_currencies = ?,
-		     default_split_type = ?, simplify_debts = ?
+		     default_split_type = ?
 		 WHERE id = ?`,
 		g.Name,
 		g.Emoji,
 		g.DefaultCurrency,
 		string(availJSON),
 		string(g.DefaultSplitType),
-		boolToInt(g.SimplifyDebts),
 		g.ID,
 	); err != nil {
 		return nil, fmt.Errorf("update group: %w", err)
@@ -1049,7 +1040,6 @@ func scanGroup(row groupRowScanner) (*domain.Group, error) {
 		g               domain.Group
 		availRaw        string
 		defaultSplitRaw string
-		simplifyInt     int
 		createdAtRaw    any
 	)
 	if err := row.Scan(
@@ -1059,7 +1049,6 @@ func scanGroup(row groupRowScanner) (*domain.Group, error) {
 		&g.DefaultCurrency,
 		&availRaw,
 		&defaultSplitRaw,
-		&simplifyInt,
 		&g.InviteToken,
 		&g.CreatedBy,
 		&createdAtRaw,
@@ -1074,7 +1063,6 @@ func scanGroup(row groupRowScanner) (*domain.Group, error) {
 		g.AvailableCurrencies = []string{g.DefaultCurrency}
 	}
 	g.DefaultSplitType = domain.SplitType(defaultSplitRaw)
-	g.SimplifyDebts = simplifyInt != 0
 
 	createdAt, err := parseGroupTime(createdAtRaw)
 	if err != nil {
@@ -1127,13 +1115,6 @@ func scanGroupMember(row groupRowScanner) (*domain.GroupMember, error) {
 	}
 	m.ClaimedAt = claimedAt
 	return &m, nil
-}
-
-func boolToInt(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
 }
 
 func formatGroupTime(t time.Time) string {

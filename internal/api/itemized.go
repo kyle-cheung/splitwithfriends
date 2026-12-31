@@ -376,7 +376,7 @@ func (h *ItemizedHandlers) AddItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	createdItem, detail, err := h.store.AddExpenseItem(r.Context(), expenseID, toStoreExpenseItemInput(req))
+	createdItem, detail, err := h.store.AddExpenseItem(withAuditActor(r.Context(), p, callerMemberID, ""), expenseID, toStoreExpenseItemInput(req))
 	if err != nil {
 		writeItemizedStoreError(w, err)
 		return
@@ -410,7 +410,7 @@ func (h *ItemizedHandlers) UpdateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updatedItem, detail, err := h.store.UpdateExpenseItem(r.Context(), expenseID, itemID, store.UpdateExpenseItemInput{
+	updatedItem, detail, err := h.store.UpdateExpenseItem(withAuditActor(r.Context(), p, callerMemberID, ""), expenseID, itemID, store.UpdateExpenseItemInput{
 		Description:    req.Description,
 		Quantity:       req.Quantity,
 		UnitPriceMinor: req.UnitPriceMinor,
@@ -445,7 +445,7 @@ func (h *ItemizedHandlers) DeleteItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detail, err := h.store.DeleteExpenseItem(r.Context(), expenseID, itemID)
+	detail, err := h.store.DeleteExpenseItem(withAuditActor(r.Context(), p, callerMemberID, ""), expenseID, itemID)
 	if err != nil {
 		writeItemizedStoreError(w, err)
 		return
@@ -545,7 +545,7 @@ func (h *ItemizedHandlers) SetItemClaims(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	detail, err := h.store.SetItemClaims(r.Context(), expenseID, itemID, claimsInput)
+	detail, err := h.store.SetItemClaims(withAuditActor(r.Context(), p, viewer.ID, ""), expenseID, itemID, claimsInput)
 	if err != nil {
 		writeItemizedStoreError(w, err)
 		return
@@ -739,8 +739,6 @@ func writeItemizedStoreError(w http.ResponseWriter, err error) {
 		})
 	case errors.As(err, &splitValErr):
 		WriteError(w, http.StatusBadRequest, splitValErr.Code, splitValErr.Message, splitValErr.Details)
-	case errors.Is(err, store.ErrExpenseHasSettlements), errors.Is(err, store.ErrExpenseSplitSettled):
-		WriteError(w, http.StatusConflict, "EXPENSE_HAS_SETTLEMENTS", "Void settlements linked to this expense before modifying settled shares or payer", nil)
 	case errors.Is(err, store.ErrExpenseNotFound), errors.Is(err, store.ErrExpenseGroupNotFound), errors.Is(err, store.ErrNotFound):
 		WriteError(w, http.StatusNotFound, "NOT_FOUND", "Resource not found", nil)
 	case errors.Is(err, store.ErrExpenseItemNotFound):

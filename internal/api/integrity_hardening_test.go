@@ -19,7 +19,7 @@ func TestIntegrity_RejectOverpaymentAndAlreadySettledOnBalanceSettlements(t *tes
 	bob, bobTok := env.createUserWithToken(t, "Bob", "bob@example.com", "venmo", "@bob", auth.AllScopes)
 	carol, carolTok := env.createUserWithToken(t, "Carol", "carol@example.com", "venmo", "@carol", auth.AllScopes)
 
-	groupID := env.seedGroupWithCurrencies(t, "Overpay Group", "USD", []string{"USD", "CAD"}, true, alice.ID)
+	groupID := env.seedGroupWithCurrencies(t, "Overpay Group", "USD", []string{"USD", "CAD"}, alice.ID)
 	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
 	bobMem := env.seedMember(t, groupID, &bob.ID, "Bob", "member")
 	carolMem := env.seedMember(t, groupID, &carol.ID, "Carol", "member")
@@ -51,9 +51,8 @@ func TestIntegrity_RejectOverpaymentAndAlreadySettledOnBalanceSettlements(t *tes
 		t.Fatalf("create tickets failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 1. Overpayment on simplified transfer Carol->Alice (5001 > 5000) -> 409 OVERPAYMENT.
+	// 1. Overpayment on suggested transfer Carol->Alice (5001 > 5000) -> 409 OVERPAYMENT.
 	overRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "balance_total",
 		"from_member_id": carolMem,
 		"to_member_id":   aliceMem,
 		"currency":       "USD",
@@ -71,22 +70,20 @@ func TestIntegrity_RejectOverpaymentAndAlreadySettledOnBalanceSettlements(t *tes
 		t.Fatalf("unexpected OVERPAYMENT details: %+v", overErr.Error.Details)
 	}
 
-	// 2. Overpayment on partial direct transfer Bob->Alice (6000 > 5000) -> 409 OVERPAYMENT.
-	partialOver := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "partial",
+	// 2. Bob is owed as much as he owes, so he has nothing to settle up -> 409 ALREADY_SETTLED.
+	bobRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
 		"from_member_id": bobMem,
 		"to_member_id":   aliceMem,
 		"currency":       "USD",
-		"amount_minor":   6000,
+		"amount_minor":   5000,
 		"payment_method": "cash",
 	}, authHeaders(bobTok))
-	if partialOver.Code != http.StatusConflict || decodeErrorEnvelope(t, partialOver).Error.Code != "OVERPAYMENT" {
-		t.Fatalf("expected 409 OVERPAYMENT on partial, got %d: %s", partialOver.Code, partialOver.Body.String())
+	if bobRec.Code != http.StatusConflict || decodeErrorEnvelope(t, bobRec).Error.Code != "ALREADY_SETTLED" {
+		t.Fatalf("expected 409 ALREADY_SETTLED for a member who is square, got %d: %s", bobRec.Code, bobRec.Body.String())
 	}
 
 	// 3. Reversed direction Alice->Carol (owes nothing) -> 409 ALREADY_SETTLED.
 	revRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "balance_total",
 		"from_member_id": aliceMem,
 		"to_member_id":   carolMem,
 		"currency":       "USD",
@@ -99,7 +96,6 @@ func TestIntegrity_RejectOverpaymentAndAlreadySettledOnBalanceSettlements(t *tes
 
 	// 4. Currency with no debt (CAD) -> 409 ALREADY_SETTLED.
 	cadRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "balance_total",
 		"from_member_id": carolMem,
 		"to_member_id":   aliceMem,
 		"currency":       "CAD",
@@ -110,28 +106,8 @@ func TestIntegrity_RejectOverpaymentAndAlreadySettledOnBalanceSettlements(t *tes
 		t.Fatalf("expected 409 ALREADY_SETTLED for currency with no balance, got %d: %s", cadRec.Code, cadRec.Body.String())
 	}
 
-	// 5. With simplify_debts=false, Carol->Alice has no direct debt -> 409 ALREADY_SETTLED.
-	if _, err := env.st.DB().Exec(`UPDATE groups SET simplify_debts = 0 WHERE id = ?`, groupID); err != nil {
-		t.Fatalf("disable simplify_debts: %v", err)
-	}
-	noSimpRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "balance_total",
-		"from_member_id": carolMem,
-		"to_member_id":   aliceMem,
-		"currency":       "USD",
-		"amount_minor":   5000,
-		"payment_method": "venmo",
-	}, authHeaders(carolTok))
-	if noSimpRec.Code != http.StatusConflict || decodeErrorEnvelope(t, noSimpRec).Error.Code != "ALREADY_SETTLED" {
-		t.Fatalf("expected 409 ALREADY_SETTLED for Carol->Alice when simplify_debts=false, got %d: %s", noSimpRec.Code, noSimpRec.Body.String())
-	}
-
-	// Re-enable simplify_debts=true and settle exact $50 Carol->Alice -> 201 Created, then repeat -> 409 ALREADY_SETTLED.
-	if _, err := env.st.DB().Exec(`UPDATE groups SET simplify_debts = 1 WHERE id = ?`, groupID); err != nil {
-		t.Fatalf("enable simplify_debts: %v", err)
-	}
+	// 5. Settle the exact $50 Carol->Alice -> 201 Created, then repeat -> 409 ALREADY_SETTLED.
 	okRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "balance_total",
 		"from_member_id": carolMem,
 		"to_member_id":   aliceMem,
 		"currency":       "USD",
@@ -139,11 +115,10 @@ func TestIntegrity_RejectOverpaymentAndAlreadySettledOnBalanceSettlements(t *tes
 		"payment_method": "venmo",
 	}, authHeaders(carolTok))
 	if okRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for exact simplified settlement, got %d: %s", okRec.Code, okRec.Body.String())
+		t.Fatalf("expected 201 for exact settlement, got %d: %s", okRec.Code, okRec.Body.String())
 	}
 
 	repeatRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "partial",
 		"from_member_id": carolMem,
 		"to_member_id":   aliceMem,
 		"currency":       "USD",
@@ -155,7 +130,7 @@ func TestIntegrity_RejectOverpaymentAndAlreadySettledOnBalanceSettlements(t *tes
 	}
 }
 
-func TestIntegrity_SimplifiedSettlementBlocksDoublePayAndClearsSearchAndDigest(t *testing.T) {
+func TestIntegrity_ChainSettleUpClearsBalancesAndSearch(t *testing.T) {
 	env := newLedgerTestEnv(t)
 
 	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "venmo", "@alice", auth.AllScopes)
@@ -163,7 +138,7 @@ func TestIntegrity_SimplifiedSettlementBlocksDoublePayAndClearsSearchAndDigest(t
 	carol, carolTok := env.createUserWithToken(t, "Carol", "carol@example.com", "venmo", "@carol", auth.AllScopes)
 
 	// Chain: A (Alice) owes B (Bob) $100, B owes C (Carol) $100.
-	groupID := env.seedGroup(t, "Simplify Chain", "USD", true, alice.ID)
+	groupID := env.seedGroup(t, "Simplify Chain", "USD", alice.ID)
 	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
 	bobMem := env.seedMember(t, groupID, &bob.ID, "Bob", "member")
 	carolMem := env.seedMember(t, groupID, &carol.ID, "Carol", "member")
@@ -198,9 +173,8 @@ func TestIntegrity_SimplifiedSettlementBlocksDoublePayAndClearsSearchAndDigest(t
 	var exp2 expenseResponse
 	_ = json.Unmarshal(r2.Body.Bytes(), &exp2)
 
-	// Alice pays Carol $100 via simplified balance_total settlement.
+	// Alice pays Carol $100 to settle the whole chain.
 	stlRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "balance_total",
 		"from_member_id": aliceMem,
 		"to_member_id":   carolMem,
 		"currency":       "USD",
@@ -208,65 +182,47 @@ func TestIntegrity_SimplifiedSettlementBlocksDoublePayAndClearsSearchAndDigest(t
 		"payment_method": "venmo",
 	}, authHeaders(aliceTok))
 	if stlRec.Code != http.StatusCreated {
-		t.Fatalf("simplified A->C settlement failed: %d %s", stlRec.Code, stlRec.Body.String())
+		t.Fatalf("A->C settlement failed: %d %s", stlRec.Code, stlRec.Body.String())
 	}
 
-	// Attempt double-payment: Alice tries to settle exp1 (Alice->Bob) via expense_split -> 409 ALREADY_SETTLED!
-	dbl1 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "expense_split",
-		"expense_id":     exp1.ID,
-		"from_member_id": aliceMem,
-		"payment_method": "cash",
-	}, authHeaders(aliceTok))
-	if dbl1.Code != http.StatusConflict {
-		t.Fatalf("expected 409 ALREADY_SETTLED on A->B after A->C simplified settlement, got %d: %s", dbl1.Code, dbl1.Body.String())
-	}
-	dbl1Err := decodeErrorEnvelope(t, dbl1)
-	if dbl1Err.Error.Code != "ALREADY_SETTLED" {
-		t.Fatalf("expected ALREADY_SETTLED, got %+v", dbl1Err)
-	}
-
-	// Attempt double-payment: Bob tries to settle exp2 (Bob->Carol) via expense_split -> 409 ALREADY_SETTLED!
-	dbl2 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "expense_split",
-		"expense_id":     exp2.ID,
-		"from_member_id": bobMem,
-		"payment_method": "cash",
-	}, authHeaders(bobTok))
-	if dbl2.Code != http.StatusConflict || decodeErrorEnvelope(t, dbl2).Error.Code != "ALREADY_SETTLED" {
-		t.Fatalf("expected 409 ALREADY_SETTLED on B->C after A->C simplified settlement, got %d: %s", dbl2.Code, dbl2.Body.String())
+	// Nobody has anything left to settle up, so a second payment between any pair is refused.
+	for _, pair := range []struct{ from, to, tok string }{
+		{aliceMem, bobMem, aliceTok},
+		{bobMem, carolMem, bobTok},
+		{aliceMem, carolMem, aliceTok},
+	} {
+		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
+			"from_member_id": pair.from,
+			"to_member_id":   pair.to,
+			"currency":       "USD",
+			"amount_minor":   10000,
+			"payment_method": "cash",
+		}, authHeaders(pair.tok))
+		if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "ALREADY_SETTLED" {
+			t.Fatalf("expected 409 ALREADY_SETTLED after the chain is settled, got %d: %s", rec.Code, rec.Body.String())
+		}
 	}
 
-	// /balances/search?status=unsettled must NOT tell agents to chase Alice or Bob!
-	searchRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/balances/search?status=unsettled", nil, authHeaders(aliceTok))
+	// /balances/search must NOT tell agents to chase Alice or Bob!
+	searchRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/balances/search", nil, authHeaders(aliceTok))
 	if searchRec.Code != http.StatusOK {
 		t.Fatalf("search balances failed: %d %s", searchRec.Code, searchRec.Body.String())
 	}
 	var searchResp balanceSearchResponse
 	_ = json.Unmarshal(searchRec.Body.Bytes(), &searchResp)
-	if len(searchResp.Items) != 0 || len(searchResp.UnsettledSplits) != 0 {
-		t.Fatalf("expected empty search results after simplified settlement, got items=%+v splits=%+v", searchResp.Items, searchResp.UnsettledSplits)
+	if len(searchResp.Items) != 0 {
+		t.Fatalf("expected empty search results after settling up, got %+v", searchResp.Items)
 	}
 
-	// /groups/{id}/balances must show 0 transfers and 0 unsettled_splits.
+	// /groups/{id}/balances must show 0 transfers.
 	balRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/balances", nil, authHeaders(aliceTok))
 	var balResp groupBalancesResponse
 	_ = json.Unmarshal(balRec.Body.Bytes(), &balResp)
-	if len(balResp.Currencies) != 1 || len(balResp.Currencies[0].Transfers) != 0 || len(balResp.Currencies[0].UnsettledSplits) != 0 {
-		t.Fatalf("expected 0 transfers and 0 unsettled_splits after simplified settlement, got %+v", balResp)
+	if len(balResp.Currencies) != 1 || len(balResp.Currencies[0].Transfers) != 0 {
+		t.Fatalf("expected 0 transfers after settling up, got %+v", balResp)
 	}
 
-	// /groups/{id}/digest must show 0 oldest_unsettled_expenses.
-	digRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/digest", nil, authHeaders(aliceTok))
-	var digResp groupDigestResponse
-	_ = json.Unmarshal(digRec.Body.Bytes(), &digResp)
-	if len(digResp.OldestUnsettledExpenses) != 0 || digResp.Summary.UnsettledExpenses != 0 {
-		t.Fatalf("expected 0 unsettled expenses in digest after simplified settlement, got %+v", digResp)
-	}
-
-	// Extra edge case: even if another member D now owes B $50 (so net[B] = +50 > 0),
-	// A still has net[A] == 0 with an unallocated simplified settlement, so A->B expense_split
-	// remains blocked (409 ALREADY_SETTLED) and /balances/search only lists D->B.
+	// A new debt between other members only shows that pair: Dave now owes Bob $50.
 	dave, _ := env.createUserWithToken(t, "Dave", "dave@example.com", "", "", auth.AllScopes)
 	daveMem := env.seedMember(t, groupID, &dave.ID, "Dave", "member")
 	r3 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
@@ -281,92 +237,11 @@ func TestIntegrity_SimplifiedSettlementBlocksDoublePayAndClearsSearchAndDigest(t
 		t.Fatalf("create exp3 failed: %d %s", r3.Code, r3.Body.String())
 	}
 
-	dbl3 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "expense_split",
-		"expense_id":     exp1.ID,
-		"from_member_id": aliceMem,
-		"payment_method": "cash",
-	}, authHeaders(aliceTok))
-	if dbl3.Code != http.StatusConflict || decodeErrorEnvelope(t, dbl3).Error.Code != "ALREADY_SETTLED" {
-		t.Fatalf("expected 409 ALREADY_SETTLED on A->B even when D owes B, got %d: %s", dbl3.Code, dbl3.Body.String())
-	}
-
-	searchAfterD := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/balances/search?status=unsettled", nil, authHeaders(aliceTok))
+	searchAfterD := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/balances/search", nil, authHeaders(aliceTok))
 	var searchAfterDResp balanceSearchResponse
 	_ = json.Unmarshal(searchAfterD.Body.Bytes(), &searchAfterDResp)
-	if len(searchAfterDResp.UnsettledSplits) != 1 || searchAfterDResp.UnsettledSplits[0].FromMemberID != daveMem {
-		t.Fatalf("expected only Dave->Bob in unsettled_splits, got %+v", searchAfterDResp.UnsettledSplits)
-	}
-}
-
-func TestIntegrity_PartialSimplifiedSettlementCapsExpenseSplit(t *testing.T) {
-	env := newLedgerTestEnv(t)
-
-	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
-	bob, bobTok := env.createUserWithToken(t, "Bob", "bob@example.com", "", "", auth.AllScopes)
-	carol, carolTok := env.createUserWithToken(t, "Carol", "carol@example.com", "", "", auth.AllScopes)
-
-	groupID := env.seedGroup(t, "Partial Simplify", "USD", true, alice.ID)
-	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
-	bobMem := env.seedMember(t, groupID, &bob.ID, "Bob", "member")
-	carolMem := env.seedMember(t, groupID, &carol.ID, "Carol", "member")
-
-	// Alice owes Bob $100; Bob owes Carol $60.
-	r1 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
-		"title":             "Airbnb",
-		"paid_currency":     "USD",
-		"paid_amount_minor": 10000,
-		"paid_by_member_id": bobMem,
-		"split_type":        "exact",
-		"splits":            []map[string]any{{"member_id": aliceMem, "share_minor": 10000}},
-	}, authHeaders(bobTok))
-	var exp1 expenseResponse
-	_ = json.Unmarshal(r1.Body.Bytes(), &exp1)
-
-	doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
-		"title":             "Car Rental",
-		"paid_currency":     "USD",
-		"paid_amount_minor": 6000,
-		"paid_by_member_id": carolMem,
-		"split_type":        "exact",
-		"splits":            []map[string]any{{"member_id": bobMem, "share_minor": 6000}},
-	}, authHeaders(carolTok))
-
-	// Alice pays Carol $60 (simplified). Remaining net: Alice = -4000, Bob = +4000, Carol = 0.
-	stlRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "balance_total",
-		"from_member_id": aliceMem,
-		"to_member_id":   carolMem,
-		"currency":       "USD",
-		"amount_minor":   6000,
-		"payment_method": "cash",
-	}, authHeaders(aliceTok))
-	if stlRec.Code != http.StatusCreated {
-		t.Fatalf("simplified partial A->C settlement failed: %d %s", stlRec.Code, stlRec.Body.String())
-	}
-
-	// Alice trying to pay $50 on exp1 (more than her remaining net debt of $40) must be rejected!
-	tooMuch := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "expense_split",
-		"expense_id":     exp1.ID,
-		"from_member_id": aliceMem,
-		"amount_minor":   5000,
-		"payment_method": "cash",
-	}, authHeaders(aliceTok))
-	if tooMuch.Code != http.StatusBadRequest || decodeErrorEnvelope(t, tooMuch).Error.Code != "AMOUNT_EXCEEDS_REMAINING" {
-		t.Fatalf("expected 400 AMOUNT_EXCEEDS_REMAINING capped at -net[Alice]=4000, got %d: %s", tooMuch.Code, tooMuch.Body.String())
-	}
-
-	// Alice paying her remaining $40 net debt succeeds and zeroes out the group!
-	exactRem := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "expense_split",
-		"expense_id":     exp1.ID,
-		"from_member_id": aliceMem,
-		"amount_minor":   4000,
-		"payment_method": "cash",
-	}, authHeaders(aliceTok))
-	if exactRem.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for capped $40 expense_split, got %d: %s", exactRem.Code, exactRem.Body.String())
+	if len(searchAfterDResp.Items) != 1 || searchAfterDResp.Items[0].FromMemberID != daveMem {
+		t.Fatalf("expected only Dave->Bob in search, got %+v", searchAfterDResp.Items)
 	}
 }
 
@@ -398,7 +273,7 @@ func TestIntegrity_OverflowGuardAndMaxAmountMinor(t *testing.T) {
 			Splits:            []domain.ExpenseSplit{{ExpenseID: "e2", MemberID: "bob", ShareMinor: huge}},
 		},
 	}
-	summary := split.ComputeGroupBalances(members, expenses, nil, true)["USD"]
+	summary := split.ComputeGroupBalances(members, expenses, nil)["USD"]
 	if summary.TotalSpendMinor != math.MaxInt64 {
 		t.Fatalf("expected TotalSpendMinor saturated at MaxInt64, got %d", summary.TotalSpendMinor)
 	}
@@ -408,17 +283,14 @@ func TestIntegrity_OverflowGuardAndMaxAmountMinor(t *testing.T) {
 	if summary.NetByMember["bob"] != math.MinInt64 {
 		t.Fatalf("expected bob net saturated at MinInt64, got %d", summary.NetByMember["bob"])
 	}
-	if len(summary.DirectTransfers) != 1 || summary.DirectTransfers[0].AmountMinor != math.MaxInt64 {
-		t.Fatalf("expected positive saturated direct transfer without MinInt64 wrap, got %+v", summary.DirectTransfers)
-	}
-	if len(summary.SimplifiedTransfers) != 1 || summary.SimplifiedTransfers[0].AmountMinor != math.MaxInt64 {
-		t.Fatalf("expected positive saturated simplified transfer without MinInt64 wrap, got %+v", summary.SimplifiedTransfers)
+	if len(summary.Transfers) != 1 || summary.Transfers[0].AmountMinor != math.MaxInt64 {
+		t.Fatalf("expected positive saturated transfer without MinInt64 wrap, got %+v", summary.Transfers)
 	}
 
 	// 3. API rejects amounts > MaxAmountMinor on create and update with 400 INVALID_AMOUNT.
 	env := newLedgerTestEnv(t)
 	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
-	groupID := env.seedGroup(t, "Limits", "USD", true, alice.ID)
+	groupID := env.seedGroup(t, "Limits", "USD", alice.ID)
 	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
 
 	overCreate := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
@@ -451,159 +323,11 @@ func TestIntegrity_OverflowGuardAndMaxAmountMinor(t *testing.T) {
 	}
 }
 
-func TestIntegrity_ProtectSettledExpensesFromDestructiveEditsAndDeletesUntilVoided(t *testing.T) {
-	env := newLedgerTestEnv(t)
-
-	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
-	bob, bobTok := env.createUserWithToken(t, "Bob", "bob@example.com", "", "", auth.AllScopes)
-	carol, _ := env.createUserWithToken(t, "Carol", "carol@example.com", "", "", auth.AllScopes)
-
-	groupID := env.seedGroupWithCurrencies(t, "Protected", "CAD", []string{"CAD", "USD"}, true, alice.ID)
-	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
-	bobMem := env.seedMember(t, groupID, &bob.ID, "Bob", "member")
-	carolMem := env.seedMember(t, groupID, &carol.ID, "Carol", "member")
-
-	// Create expense 1 ($90 CAD equal across 3 -> $30 each) and unsettled expense 2 ($30 CAD).
-	r1 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
-		"title":             "Cabin",
-		"paid_currency":     "CAD",
-		"paid_amount_minor": 9000,
-		"paid_by_member_id": aliceMem,
-		"split_type":        "equal",
-	}, authHeaders(aliceTok))
-	var exp1 expenseResponse
-	_ = json.Unmarshal(r1.Body.Bytes(), &exp1)
-
-	r2 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
-		"title":             "Firewood",
-		"paid_currency":     "CAD",
-		"paid_amount_minor": 3000,
-		"paid_by_member_id": aliceMem,
-		"split_type":        "equal",
-	}, authHeaders(aliceTok))
-	var exp2 expenseResponse
-	_ = json.Unmarshal(r2.Body.Bytes(), &exp2)
-
-	// Bob settles his $30 share of exp1.
-	stlRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"mode":           "expense_split",
-		"expense_id":     exp1.ID,
-		"from_member_id": bobMem,
-		"payment_method": "etransfer",
-	}, authHeaders(bobTok))
-	if stlRec.Code != http.StatusCreated {
-		t.Fatalf("bob settle exp1 failed: %d %s", stlRec.Code, stlRec.Body.String())
-	}
-	var stl settlementResponse
-	_ = json.Unmarshal(stlRec.Body.Bytes(), &stl)
-
-	// 1. Changing paid_by_member_id on settled expense -> 409 EXPENSE_HAS_SETTLEMENTS.
-	rec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp1.ID, map[string]any{
-		"paid_by_member_id": carolMem,
-	}, authHeaders(aliceTok))
-	if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "EXPENSE_HAS_SETTLEMENTS" {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS on payer change, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 2. Changing settle_currency on settled expense -> 409 EXPENSE_HAS_SETTLEMENTS.
-	rec = doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp1.ID, map[string]any{
-		"settle_currency": "USD",
-	}, authHeaders(aliceTok))
-	if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "EXPENSE_HAS_SETTLEMENTS" {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS on currency change, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 3. Reducing Bob's share below settled_minor (3000 -> 2000) -> 409 EXPENSE_HAS_SETTLEMENTS (never silently clamp!).
-	rec = doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp1.ID, map[string]any{
-		"paid_amount_minor": 6000,
-	}, authHeaders(aliceTok))
-	if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "EXPENSE_HAS_SETTLEMENTS" {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS on share reduction, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 4. Removing Bob (who has settled_minor > 0) -> 409 EXPENSE_HAS_SETTLEMENTS.
-	rec = doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp1.ID, map[string]any{
-		"split_type": "exact",
-		"splits": []map[string]any{
-			{"member_id": aliceMem, "share_minor": 4500},
-			{"member_id": carolMem, "share_minor": 4500},
-		},
-	}, authHeaders(aliceTok))
-	if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "EXPENSE_HAS_SETTLEMENTS" {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS removing settled member, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 5. Harmless title edit still succeeds and preserves Bob's settled_minor == 3000!
-	rec = doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp1.ID, map[string]any{
-		"title": "Mountain Cabin",
-	}, authHeaders(aliceTok))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for title-only patch on settled expense, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var afterTitle expenseResponse
-	_ = json.Unmarshal(rec.Body.Bytes(), &afterTitle)
-	for _, sp := range afterTitle.Splits {
-		if sp.MemberID == bobMem && sp.SettledMinor != 3000 {
-			t.Fatalf("expected Bob settled_minor untouched at 3000, got %+v", sp)
-		}
-	}
-
-	// 6. Bulk update changing payer/currency/split_type on settled expense -> 409 EXPENSE_HAS_SETTLEMENTS.
-	for _, body := range []map[string]any{
-		{"expense_ids": []string{exp1.ID, exp2.ID}, "paid_by_member_id": carolMem},
-		{"expense_ids": []string{exp1.ID, exp2.ID}, "settle_currency": "USD"},
-		{"expense_ids": []string{exp1.ID, exp2.ID}, "split_type": "equal"},
-	} {
-		rec = doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+groupID+"/expenses/bulk", body, authHeaders(aliceTok))
-		if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "EXPENSE_HAS_SETTLEMENTS" {
-			t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS on bulk update %+v, got %d: %s", body, rec.Code, rec.Body.String())
-		}
-	}
-
-	// 7. Single DELETE on settled expense -> 409 EXPENSE_HAS_SETTLEMENTS.
-	rec = doJSONReq(t, env.handler, http.MethodDelete, "/api/v1/expenses/"+exp1.ID, nil, authHeaders(aliceTok))
-	if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "EXPENSE_HAS_SETTLEMENTS" {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS on delete, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 8. Bulk DELETE containing settled exp1 + unsettled exp2 -> 409 EXPENSE_HAS_SETTLEMENTS, and exp2 remains intact!
-	rec = doJSONReq(t, env.handler, http.MethodDelete, "/api/v1/groups/"+groupID+"/expenses/bulk", map[string]any{
-		"expense_ids": []string{exp2.ID, exp1.ID},
-	}, authHeaders(aliceTok))
-	if rec.Code != http.StatusConflict || decodeErrorEnvelope(t, rec).Error.Code != "EXPENSE_HAS_SETTLEMENTS" {
-		t.Fatalf("expected 409 EXPENSE_HAS_SETTLEMENTS on bulk delete, got %d: %s", rec.Code, rec.Body.String())
-	}
-	checkExp2 := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+exp2.ID, nil, authHeaders(aliceTok))
-	if checkExp2.Code != http.StatusOK {
-		t.Fatalf("expected bulk delete rollback to preserve exp2, got %d", checkExp2.Code)
-	}
-
-	// 9. Void Bob's settlement -> now payer change, share reduction, currency change, and delete ALL SUCCEED!
-	voidRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/settlements/"+stl.ID+"/void", nil, authHeaders(aliceTok))
-	if voidRec.Code != http.StatusOK {
-		t.Fatalf("void settlement failed: %d %s", voidRec.Code, voidRec.Body.String())
-	}
-
-	rec = doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp1.ID, map[string]any{
-		"paid_by_member_id": carolMem,
-		"paid_currency":     "USD",
-		"paid_amount_minor": 6000,
-	}, authHeaders(aliceTok))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 patching expense after voiding settlement, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	rec = doJSONReq(t, env.handler, http.MethodDelete, "/api/v1/expenses/"+exp1.ID, nil, authHeaders(aliceTok))
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 deleting expense after voiding settlement, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestIntegrity_EnforceGroupAvailableCurrencies(t *testing.T) {
 	env := newLedgerTestEnv(t)
 
 	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
-	groupID := env.seedGroupWithCurrencies(t, "VND Only Group", "VND", []string{"VND"}, true, alice.ID)
+	groupID := env.seedGroupWithCurrencies(t, "VND Only Group", "VND", []string{"VND"}, alice.ID)
 	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
 
 	// 1. Standard USD expense in VND-only group -> 400 CURRENCY_NOT_ALLOWED.
@@ -685,7 +409,7 @@ func TestIntegrity_TransactionalPatchPreservesBackfilledSplitsAndReadOnlyBalance
 	bob, _ := env.createUserWithToken(t, "Bob", "bob@example.com", "", "", auth.AllScopes)
 	carol, _ := env.createUserWithToken(t, "Carol", "carol@example.com", "", "", auth.AllScopes)
 
-	groupID := env.seedGroup(t, "Concurrent Group", "USD", true, alice.ID)
+	groupID := env.seedGroup(t, "Concurrent Group", "USD", alice.ID)
 	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
 	bobMem := env.seedMember(t, groupID, &bob.ID, "Bob", "member")
 
@@ -725,7 +449,7 @@ func TestIntegrity_TransactionalPatchPreservesBackfilledSplitsAndReadOnlyBalance
 			return
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO expense_splits (expense_id, member_id, share_minor, settled_minor) VALUES (?, ?, 2000, 0)`,
+			`INSERT INTO expense_splits (expense_id, member_id, share_minor) VALUES (?, ?, 2000)`,
 			exp.ID, carolMem,
 		); err != nil {
 			t.Errorf("insert carol split: %v", err)

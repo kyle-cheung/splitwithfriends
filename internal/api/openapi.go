@@ -514,7 +514,6 @@ func buildOpenAPISpec() map[string]any {
 						{"name": "member_id", "in": "query", "schema": map[string]any{"type": "string"}, "description": "Filter expenses involving this member"},
 						{"name": "paid_by_member_id", "in": "query", "schema": map[string]any{"type": "string"}, "description": "Filter by payer member ID (alias: paid_by)"},
 						{"name": "currency", "in": "query", "schema": map[string]any{"type": "string"}, "description": "ISO 4217 currency code"},
-						{"name": "status", "in": "query", "schema": map[string]any{"type": "string", "enum": []string{"all", "settled", "unsettled"}}, "description": "Filter by settlement status (alias: settled)"},
 						{"name": "from", "in": "query", "schema": map[string]any{"type": "string", "format": "date"}, "description": "Start date YYYY-MM-DD inclusive (alias: from_date)"},
 						{"name": "to", "in": "query", "schema": map[string]any{"type": "string", "format": "date"}, "description": "End date YYYY-MM-DD inclusive (alias: to_date)"},
 						{"name": "q", "in": "query", "schema": map[string]any{"type": "string"}, "description": "Case-insensitive title substring search"},
@@ -595,8 +594,9 @@ func buildOpenAPISpec() map[string]any {
 					},
 					"responses": map[string]any{
 						"200": map[string]any{"description": "Updated expenses"},
-						"400": errorResponse("Validation error"),
+						"400": errorResponse("Validation error, or a currency change that leaves an expense's paid and settle currencies different. Nothing is saved"),
 						"404": errorResponse("One or more expenses not found in group"),
+						"409": errorResponse("Cannot bulk change split_type on itemized expenses"),
 					},
 				},
 				"delete": map[string]any{
@@ -662,9 +662,8 @@ func buildOpenAPISpec() map[string]any {
 					},
 					"responses": map[string]any{
 						"200": map[string]any{"description": "Updated expense", "content": jsonContent("Expense")},
-						"400": errorResponse("Validation error"),
+						"400": errorResponse("Validation error, an attempt to convert to or from an itemized split, or a currency change that leaves paid and settle currencies different without settle_amount_minor or fx_rate_micros (itemized: fx_rate_micros), or a new paid amount in a different currency with neither settle_amount_minor nor a stored or sent rate"),
 						"404": errorResponse("Expense not found"),
-						"409": errorResponse("Incompatible with settled splits"),
 					},
 				},
 				"delete": map[string]any{
@@ -954,7 +953,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/groups/{id}/settlements": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"Settlements"},
-					"summary":     "List non-voided group settlements with split allocations",
+					"summary":     "List non-voided group settlements",
 					"operationId": "listGroupSettlements",
 					"security":    scopedSecurity(auth.ScopeReadBalances),
 					"parameters": []map[string]any{
@@ -979,7 +978,7 @@ func buildOpenAPISpec() map[string]any {
 				},
 				"post": map[string]any{
 					"tags":        []string{"Settlements"},
-					"summary":     "Record an expense_split, balance_total, or partial settlement",
+					"summary":     "Record a payment, either for one expense or toward the overall balance",
 					"operationId": "createSettlement",
 					"security":    scopedSecurity(auth.ScopeWriteSettlements),
 					"parameters": []map[string]any{
@@ -993,14 +992,15 @@ func buildOpenAPISpec() map[string]any {
 					"responses": map[string]any{
 						"201": map[string]any{"description": "Settlement recorded", "content": jsonContent("Settlement")},
 						"400": errorResponse("Validation error"),
-						"409": errorResponse("Expense split already settled or idempotency conflict"),
+						"404": errorResponse("Expense not found in this group, or the sender is not part of it"),
+						"409": errorResponse("Nothing left to pay, amount over the limit, or idempotency conflict"),
 					},
 				},
 			},
 			"/api/v1/settlements/{id}/void": map[string]any{
 				"post": map[string]any{
 					"tags":        []string{"Settlements"},
-					"summary":     "Void a settlement and atomically roll back expense_splits.settled_minor",
+					"summary":     "Undo a payment; balances and paid_minor stop counting it",
 					"operationId": "voidSettlement",
 					"security":    scopedSecurity(auth.ScopeWriteSettlements),
 					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
@@ -1028,7 +1028,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/groups/{id}/balances": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"Balances"},
-					"summary":     "Compute per-currency member net balances, suggested transfers, unsettled splits, and unified default-currency FX summary",
+					"summary":     "Compute per-currency member net balances, suggested transfers, and unified default-currency FX summary",
 					"operationId": "getGroupBalances",
 					"security":    scopedSecurity(auth.ScopeReadBalances),
 					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
@@ -1050,7 +1050,6 @@ func buildOpenAPISpec() map[string]any {
 						{"name": "group_id", "in": "query", "schema": map[string]any{"type": "string"}, "description": "Filter by exact group ID"},
 						{"name": "group", "in": "query", "schema": map[string]any{"type": "string"}, "description": "Filter by group ID or case-insensitive group name substring"},
 						{"name": "currency", "in": "query", "schema": map[string]any{"type": "string"}, "description": "ISO 4217 currency code"},
-						{"name": "status", "in": "query", "schema": map[string]any{"type": "string", "enum": []string{"unsettled", "settled", "all"}, "default": "unsettled"}},
 					},
 					"responses": map[string]any{
 						"200": map[string]any{"description": "Matching balances and itemized splits", "content": jsonContent("BalanceSearchResponse")},
@@ -1060,7 +1059,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/groups/{id}/digest": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"Balances"},
-					"summary":     "Compact agent summary of who owes whom, oldest unsettled expenses, unclaimed seats, and recent activity",
+					"summary":     "Compact agent summary of who owes whom, unclaimed seats, and recent activity",
 					"operationId": "getGroupDigest",
 					"security":    scopedSecurity(auth.ScopeReadBalances),
 					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
@@ -1188,7 +1187,6 @@ func buildOpenAPISpec() map[string]any {
 						"default_currency":        map[string]any{"type": "string"},
 						"available_currencies":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"default_split_type":      map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}},
-						"simplify_debts":          map[string]any{"type": "boolean"},
 						"created_by":              map[string]any{"type": "string"},
 						"created_at":              map[string]any{"type": "string", "format": "date-time"},
 						"members":                 map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/GroupMember"}},
@@ -1204,7 +1202,6 @@ func buildOpenAPISpec() map[string]any {
 						"default_currency":     map[string]any{"type": "string", "default": "USD"},
 						"available_currencies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"default_split_type":   map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}, "default": "equal"},
-						"simplify_debts":       map[string]any{"type": "boolean", "default": true},
 						"initial_members":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"initial_member_names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					},
@@ -1217,7 +1214,6 @@ func buildOpenAPISpec() map[string]any {
 						"default_currency":     map[string]any{"type": "string"},
 						"available_currencies": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"default_split_type":   map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}},
-						"simplify_debts":       map[string]any{"type": "boolean"},
 					},
 				},
 				"InvitePreview": map[string]any{
@@ -1257,7 +1253,7 @@ func buildOpenAPISpec() map[string]any {
 					"required": []string{"display_name"},
 					"properties": map[string]any{
 						"display_name":                     map[string]any{"type": "string"},
-						"backfill_historical":              map[string]any{"type": "boolean", "default": false, "description": "If true, retroactively add this member to eligible unsettled all_group equal expenses"},
+						"backfill_historical":              map[string]any{"type": "boolean", "default": false, "description": "If true, retroactively add this member to all_group equal expenses that nobody has made a payment for"},
 						"add_to_historical_equal_expenses": map[string]any{"type": "boolean", "default": false, "description": "Alias for backfill_historical"},
 					},
 				},
@@ -1294,23 +1290,22 @@ func buildOpenAPISpec() map[string]any {
 						"member_name":       map[string]any{"type": "string"},
 						"share_minor":       map[string]any{"type": "integer", "format": "int64"},
 						"input_value_minor": map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
-						"settled_minor":     map[string]any{"type": "integer", "format": "int64"},
-						"settled_at":        map[string]any{"type": []string{"string", "null"}, "format": "date-time"},
+						"paid_minor":        map[string]any{"type": "integer", "format": "int64", "description": "Sum of active payments this member made to the current payer for this expense. Informational: 0 does not mean the member owes money; see balances."},
 					},
 				},
 				"Expense": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"id":                     map[string]any{"type": "string"},
-						"group_id":               map[string]any{"type": "string"},
-						"title":                  map[string]any{"type": "string"},
-						"paid_currency":          map[string]any{"type": "string"},
-						"paid_amount_minor":      map[string]any{"type": "integer", "format": "int64"},
-						"settle_currency":        map[string]any{"type": "string"},
-						"settle_amount_minor":    map[string]any{"type": "integer", "format": "int64"},
-						"fx_rate_micros":         map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
-						"fx_source":              map[string]any{"type": []string{"string", "null"}, "enum": []any{"manual", "auto", nil}},
-						"paid_by_member_id":      map[string]any{"type": "string"},
+						"id":                  map[string]any{"type": "string"},
+						"group_id":            map[string]any{"type": "string"},
+						"title":               map[string]any{"type": "string"},
+						"paid_currency":       map[string]any{"type": "string"},
+						"paid_amount_minor":   map[string]any{"type": "integer", "format": "int64"},
+						"settle_currency":     map[string]any{"type": "string"},
+						"settle_amount_minor": map[string]any{"type": "integer", "format": "int64"},
+						"fx_rate_micros":      map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
+						"fx_source":           map[string]any{"type": []string{"string", "null"}, "enum": []any{"manual", "auto", nil}},
+						"paid_by_member_id":   map[string]any{"type": "string"},
 						"split_type":          map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage", "itemized"}},
 						"split_scope":         map[string]any{"type": "string", "enum": []string{"all_group", "selected_members"}},
 						"subtotal_minor":      map[string]any{"type": "integer", "format": "int64"},
@@ -1322,11 +1317,11 @@ func buildOpenAPISpec() map[string]any {
 						"unclaimed_minor":     map[string]any{"type": "integer", "format": "int64"},
 						"has_share_token":     map[string]any{"type": "boolean"},
 						"receipt_id":          map[string]any{"type": []string{"string", "null"}},
-						"expense_date":           map[string]any{"type": "string", "format": "date"},
-						"created_by":             map[string]any{"type": "string"},
-						"created_at":             map[string]any{"type": "string", "format": "date-time"},
-						"updated_at":             map[string]any{"type": "string", "format": "date-time"},
-						"splits":                 map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ExpenseSplit"}},
+						"expense_date":        map[string]any{"type": "string", "format": "date"},
+						"created_by":          map[string]any{"type": "string"},
+						"created_at":          map[string]any{"type": "string", "format": "date-time"},
+						"updated_at":          map[string]any{"type": "string", "format": "date-time"},
+						"splits":              map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ExpenseSplit"}},
 					},
 				},
 				"CreateExpenseRequest": map[string]any{
@@ -1372,7 +1367,7 @@ func buildOpenAPISpec() map[string]any {
 						"paid_amount_minor":   map[string]any{"type": "integer", "format": "int64"},
 						"settle_currency":     map[string]any{"type": "string"},
 						"settle_amount_minor": map[string]any{"type": "integer", "format": "int64"},
-						"fx_rate_micros":      map[string]any{"type": []string{"integer", "null"}},
+						"fx_rate_micros":      map[string]any{"type": []string{"integer", "null"}, "description": "A new rate reconverts the settle amount from the paid amount, unless settle_amount_minor is sent. Without one, a new paid amount uses the stored rate, and a new currency pair clears it"},
 						"fx_source":           map[string]any{"type": []string{"string", "null"}},
 						"paid_by_member_id":   map[string]any{"type": "string"},
 						"split_type":          map[string]any{"type": "string", "enum": []string{"equal", "exact", "percentage"}},
@@ -1446,7 +1441,7 @@ func buildOpenAPISpec() map[string]any {
 								"`deleted` (`bulk`, `title`, `settle_amount_minor`, `settle_currency`); " +
 								"`restored` (`title`, `settle_amount_minor`, `settle_currency`); " +
 								"`backfilled` (`added_member_id`, `added_member_name`, `source`, `settle_currency`, `splits`); " +
-								"`split_settled` / `settlement_voided` (settlement ID/mode/parties/amounts and before/after split settled totals; `note`, `payment_method`, and `settlement_total_minor` are redacted for Bearer tokens lacking `read:balances`).",
+								"`split_settled` / `settlement_voided` (settlement ID, parties, amount, and before/after totals paid toward the expense, left out when a voided payment no longer counted toward the split; `note`, `payment_method`, and `settlement_total_minor` are redacted for Bearer tokens lacking `read:balances`).",
 						},
 						"created_at": map[string]any{"type": "string", "format": "date-time"},
 					},
@@ -1474,15 +1469,6 @@ func buildOpenAPISpec() map[string]any {
 						"next_before_seq": map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
 					},
 				},
-				"SettlementSplitAllocation": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"settlement_id": map[string]any{"type": "string"},
-						"expense_id":    map[string]any{"type": "string"},
-						"member_id":     map[string]any{"type": "string"},
-						"amount_minor":  map[string]any{"type": "integer", "format": "int64"},
-					},
-				},
 				"Settlement": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1492,26 +1478,23 @@ func buildOpenAPISpec() map[string]any {
 						"to_member_id":   map[string]any{"type": "string"},
 						"currency":       map[string]any{"type": "string"},
 						"amount_minor":   map[string]any{"type": "integer", "format": "int64"},
-						"mode":           map[string]any{"type": "string", "enum": []string{"expense_split", "balance_total", "partial"}},
+						"expense_id":     map[string]any{"type": "string", "description": "The expense this payment was for; omitted for a general settle-up"},
 						"payment_method": map[string]any{"type": "string", "enum": []string{"etransfer", "venmo", "zelle", "cashapp", "cash"}},
 						"note":           map[string]any{"type": []string{"string", "null"}},
 						"created_by":     map[string]any{"type": "string"},
 						"created_at":     map[string]any{"type": "string", "format": "date-time"},
 						"voided_at":      map[string]any{"type": []string{"string", "null"}, "format": "date-time"},
-						"allocations":    map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/SettlementSplitAllocation"}},
-						"splits":         map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/SettlementSplitAllocation"}},
 					},
 				},
 				"CreateSettlementRequest": map[string]any{
 					"type":     "object",
 					"required": []string{"from_member_id"},
 					"properties": map[string]any{
-						"mode":           map[string]any{"type": "string", "enum": []string{"expense_split", "balance_total", "partial"}},
-						"expense_id":     map[string]any{"type": "string", "description": "Required when mode is expense_split"},
+						"expense_id":     map[string]any{"type": "string", "description": "Set to pay toward one expense. The recipient and currency then come from that expense."},
 						"from_member_id": map[string]any{"type": "string"},
-						"to_member_id":   map[string]any{"type": "string", "description": "Required for balance_total and partial"},
-						"currency":       map[string]any{"type": "string", "description": "Required for balance_total and partial"},
-						"amount_minor":   map[string]any{"type": "integer", "format": "int64", "minimum": 1, "description": "Optional for expense_split (defaults to remaining share)"},
+						"to_member_id":   map[string]any{"type": "string", "description": "Required unless expense_id is set"},
+						"currency":       map[string]any{"type": "string", "description": "Required unless expense_id is set"},
+						"amount_minor":   map[string]any{"type": "integer", "format": "int64", "minimum": 1, "description": "With expense_id: at most the share not yet paid toward it, which is also the default. Without: required, at most what the sender owes the group and the recipient is owed."},
 						"payment_method": map[string]any{"type": "string", "enum": []string{"etransfer", "venmo", "zelle", "cashapp", "cash"}, "default": "cash"},
 						"note":           map[string]any{"type": "string"},
 					},
@@ -1519,8 +1502,7 @@ func buildOpenAPISpec() map[string]any {
 				"GroupBalancesResponse": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"group_id":       map[string]any{"type": "string"},
-						"simplify_debts": map[string]any{"type": "boolean"},
+						"group_id": map[string]any{"type": "string"},
 						"currencies": map[string]any{
 							"type": "array",
 							"items": map[string]any{
@@ -1531,10 +1513,6 @@ func buildOpenAPISpec() map[string]any {
 									"total_spend_formatted": map[string]any{"type": "string"},
 									"member_balances":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 									"transfers":             map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-									"simplified_transfers":  map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-									"pairwise_transfers":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-									"direct_transfers":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-									"unsettled_splits":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 								},
 							},
 						},
@@ -1594,7 +1572,6 @@ func buildOpenAPISpec() map[string]any {
 									"formatted":           map[string]any{"type": "string"},
 									"converted_minor":     map[string]any{"type": "integer", "format": "int64"},
 									"converted_formatted": map[string]any{"type": "string"},
-									"mode":                map[string]any{"type": "string", "enum": []string{"simplified", "direct"}},
 								},
 							},
 						},
@@ -1610,7 +1587,6 @@ func buildOpenAPISpec() map[string]any {
 									"formatted":           map[string]any{"type": "string"},
 									"converted_minor":     map[string]any{"type": "integer", "format": "int64"},
 									"converted_formatted": map[string]any{"type": "string"},
-									"mode":                map[string]any{"type": "string", "enum": []string{"simplified", "direct"}},
 								},
 							},
 						},
@@ -1642,23 +1618,21 @@ func buildOpenAPISpec() map[string]any {
 				"BalanceSearchResponse": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"items":            map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-						"unsettled_splits": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+						"items": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 					},
 				},
 				"GroupDigestResponse": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"group_id":                  map[string]any{"type": "string"},
-						"group_name":                map[string]any{"type": "string"},
-						"generated_at":              map[string]any{"type": "string", "format": "date-time"},
-						"member_count":              map[string]any{"type": "integer"},
-						"balances":                  map[string]any{"$ref": "#/components/schemas/GroupBalancesResponse"},
-						"oldest_unsettled_expenses": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Expense"}},
-						"recent_expenses":           map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Expense"}},
-						"recent_settlements":        map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Settlement"}},
-						"unclaimed_members":         map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/GroupMember"}},
-						"summary":                   map[string]any{"type": "object"},
+						"group_id":           map[string]any{"type": "string"},
+						"group_name":         map[string]any{"type": "string"},
+						"generated_at":       map[string]any{"type": "string", "format": "date-time"},
+						"member_count":       map[string]any{"type": "integer"},
+						"balances":           map[string]any{"$ref": "#/components/schemas/GroupBalancesResponse"},
+						"recent_expenses":    map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Expense"}},
+						"recent_settlements": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Settlement"}},
+						"unclaimed_members":  map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/GroupMember"}},
+						"summary":            map[string]any{"type": "object"},
 					},
 				},
 				"ExpenseItemInput": map[string]any{
@@ -1929,8 +1903,8 @@ func buildOpenAPISpec() map[string]any {
 						"can_assign_others":    map[string]any{"type": "boolean"},
 						"can_access_receipt":   map[string]any{"type": "boolean"},
 						"claimable_member_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"viewer_payable_minor": map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
-						"viewer_net_settled":   map[string]any{"type": "boolean"},
+						"viewer_payable_minor": map[string]any{"type": []string{"integer", "null"}, "format": "int64", "description": "Suggested payment to the payer: the viewer's unpaid share, capped by what the viewer owes and what the payer is owed. Omitted for non-members"},
+						"viewer_net_minor":     map[string]any{"type": []string{"integer", "null"}, "format": "int64", "description": "The viewer's net in the expense's settle currency, positive when the group owes them. Omitted for non-members"},
 						"expense":              map[string]any{"$ref": "#/components/schemas/Expense"},
 						"items":                map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ExpenseItem"}},
 						"members":              map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/SharedMember"}},
