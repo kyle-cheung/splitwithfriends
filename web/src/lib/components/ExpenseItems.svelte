@@ -1703,6 +1703,7 @@
         <!-- Organizer Item Row (Price Flush Right) -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div
+          data-demo="ei-item-{row.item.id}"
           class={[
             'ei-item',
             row.isUnclaimed && !brush && 'ei-item-unc',
@@ -2074,7 +2075,7 @@
 
   <!-- Merged People List (always expanded in organizer mode; collapsed toggle in self-claim mode) -->
   {#if canAssignOthers}
-    <div class="ei-people">
+    <div class="ei-people" data-demo="ei-people">
       <div class="ei-people-head">
         <span class="ei-sec-label">People</span>
         <span class="ei-spacer"></span>
@@ -2321,6 +2322,7 @@
       {/each}
       <button
         type="button"
+        data-demo="ei-claim-all"
         class={['ei-pill', compact && 'ei-pill-sm', scope.allOn && 'ei-pill-on']}
         aria-pressed={scope.allOn}
         title={scope.allOn
@@ -2475,6 +2477,7 @@
 )}
   <button
     type="button"
+    data-demo="ei-claim-{entry.member.id}"
     class={[
       'ei-av',
       entry.state === 'on' && 'ei-av-on',

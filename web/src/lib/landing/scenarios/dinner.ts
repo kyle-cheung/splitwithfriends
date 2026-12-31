@@ -1,7 +1,13 @@
 /** Friday dinner: everyone pays for what they ate. Script and storyboard: kata `p3j3`. */
 import type { Group, GroupMember } from '../../types';
+import { STOP, type DemoRun } from '../choreo.svelte';
 import { buildSeedExpense, makeMember, type ScenarioState } from '../demoStore.svelte';
-import { playAddThenBalances, type ScenarioDef } from './index';
+import type { DemoStage, ScenarioDef } from './index';
+
+/** Who had each line of `DINNER_RECEIPT`, in order. Calamari was shared. */
+const CLAIMS = ['m-you', 'm-maya', 'm-theo', 'all'] as const;
+/** The camera's light sweep, plus the items sheet sliding up and a moment to read it. */
+const READ_RECEIPT_MS = 1800;
 
 function seed(): ScenarioState {
   const groupId = 'p3j3';
@@ -63,12 +69,34 @@ function seed(): ScenarioState {
   };
 }
 
+/**
+ * Scan the sample receipt, tap who had each item, then rest on People: You $39.00, Maya $33.80, Theo $31.20.
+ * Every tap is a real click on the real `ExpenseItems`, so the totals update as they do in the app.
+ */
+async function script(run: DemoRun, stage: DemoStage): Promise<void> {
+  await run.tap('bar-scan', { then: () => stage.openScan(), after: 500 });
+  await run.tap('cam-shutter', { after: 0 });
+  await run.wait(READ_RECEIPT_MS);
+
+  const receiptId = stage.store.lastAddedExpenseId;
+  const items = receiptId ? stage.store.itemizedDetail(receiptId)?.items : undefined;
+  if (!items) throw STOP;
+  for (const [i, who] of CLAIMS.entries()) {
+    const row = run.find(`ei-item-${items[i].id}`);
+    const button = row.querySelector<HTMLElement>(`[data-demo="ei-claim-${who}"]`);
+    if (!button) throw STOP;
+    await run.tap(button, { after: 250 });
+  }
+
+  await run.wait(300);
+  await run.scrollTo(run.find('ei-people'));
+  await run.wait(1400);
+}
+
 export const dinner = {
   id: 'dinner' as const,
   label: 'Friday dinner',
   shortLabel: 'Dinner',
   seed,
-  // Placeholder until p3j3 adds the receipt scan and item claims
-  script: (run, stage) =>
-    playAddThenBalances(run, stage, { title: 'Trattoria Rosa', amount: '104.00', currency: 'USD' }),
+  script,
 } satisfies ScenarioDef;

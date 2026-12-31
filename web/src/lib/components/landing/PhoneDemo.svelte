@@ -2,12 +2,14 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import BalancesPanel from '../BalancesPanel.svelte';
   import ExpenseInspector from '../ExpenseInspector.svelte';
+  import ExpenseItems from '../ExpenseItems.svelte';
   import ExpenseTable from '../ExpenseTable.svelte';
   import Icon from '../Icon.svelte';
   import MobileActionBar from '../MobileActionBar.svelte';
   import QuickAddBar from '../QuickAddBar.svelte';
   import SettleModal, { type SettleContext } from '../SettleModal.svelte';
   import Sheet from '../Sheet.svelte';
+  import DemoReceiptCamera from './DemoReceiptCamera.svelte';
   import { Choreo, STOP } from '../../landing/choreo.svelte';
   import type { LandingDemoStore } from '../../landing/demoStore.svelte';
   import { prefersReducedMotion } from '../../landing/maps';
@@ -22,6 +24,7 @@
     CreateExpensePayload,
     CreateSettlementPayload,
     Expense,
+    SetItemClaimsInput,
     Settlement,
     SuggestedTransfer,
     UpdateExpensePayload,
@@ -49,6 +52,8 @@
   let balancesOpen = $state(false);
   let inspectedExpenseId = $state<string | null>(null);
   let settleRequest = $state.raw<SettleContext | null>(null);
+  let cameraOpen = $state(false);
+  let receiptExpenseId = $state<string | null>(null);
   let swapping = $state(false);
 
   const choreo = new Choreo(
@@ -69,7 +74,11 @@
       : null,
   );
   let panelOpen = $derived(balancesOpen || inspectedExpense !== null);
-  let hasOpenOverlay = $derived(panelOpen || settleRequest !== null);
+  // An itemized expense's items, shown here rather than in `ExpenseInspector`, which would fetch them from the API
+  let receiptDetail = $derived(receiptExpenseId ? store.itemizedDetail(receiptExpenseId) : null);
+  let hasOpenOverlay = $derived(
+    panelOpen || settleRequest !== null || cameraOpen || receiptDetail !== null,
+  );
   let memberNamesSubtitle = $derived(store.members.map((m) => m.display_name).join(', '));
 
   /** What scripts may open directly. See `DemoStage` in `landing/scenarios`. */
@@ -94,13 +103,14 @@
   /* ── Surfaces ─────────────────────────────────────────────────────── */
 
   function openBalances(): void {
-    inspectedExpenseId = null;
+    closeSurfaces();
     balancesOpen = true;
   }
 
   function openExpense(expense: Expense): void {
-    balancesOpen = false;
-    inspectedExpenseId = expense.id;
+    closeSurfaces();
+    if (expense.split_type === 'itemized') receiptExpenseId = expense.id;
+    else inspectedExpenseId = expense.id;
   }
 
   function closePanel(): void {
@@ -108,15 +118,36 @@
     inspectedExpenseId = null;
   }
 
-  // Placeholder until p3j3 adds the sample receipt camera: never a real camera or file picker
+  /** Closes the panel, the camera and the receipt's items. */
+  function closeSurfaces(): void {
+    closePanel();
+    cameraOpen = false;
+    receiptExpenseId = null;
+  }
+
+  /** The sample receipt camera, in every scenario. Never the visitor's camera or files, and no API. */
   function openScan(): void {
-    store.showToast('Receipt scanning works in the app', { kind: 'info' });
+    closeSurfaces();
+    cameraOpen = true;
+  }
+
+  function handleCapture(): void {
+    attempt(() => {
+      const expense = store.addScannedReceipt();
+      cameraOpen = false;
+      receiptExpenseId = expense.id;
+    }, 'Could not add the receipt');
+  }
+
+  /** Throws back to `ExpenseItems`, which shows the store's error in place, as it does for the API's. */
+  async function handleSetItemClaims(itemId: string, input: SetItemClaimsInput): Promise<void> {
+    if (receiptExpenseId) store.setItemClaims(receiptExpenseId, itemId, input);
   }
 
   /** Closes every sheet and drops any half-entered draft so a fresh run starts clean. */
   function resetDemoSurface(): void {
     quickAddRef?.clearDraft();
-    closePanel();
+    closeSurfaces();
     settleRequest = null;
   }
 
@@ -304,9 +335,9 @@
     if (settleRequest !== null) {
       e.preventDefault();
       settleRequest = null;
-    } else if (panelOpen) {
+    } else if (panelOpen || cameraOpen || receiptExpenseId !== null) {
       e.preventDefault();
-      closePanel();
+      closeSurfaces();
     }
   }
 
@@ -501,6 +532,37 @@
           onClose={closePanel}
           onOpenSettleTransfer={handleOpenSettleTransfer}
           onVoidSettlement={handleVoidSettlement}
+        />
+      {/if}
+    </Sheet>
+
+    <DemoReceiptCamera open={cameraOpen} onCapture={handleCapture} onClose={() => (cameraOpen = false)} />
+
+    <!-- An itemized expense: tap who had what. Only claims are wired, so nothing here opens an overlay or the API. -->
+    <Sheet
+      open={receiptDetail !== null}
+      onClose={() => (receiptExpenseId = null)}
+      label={receiptDetail?.expense.title ?? 'Items'}
+      contained
+      autoFocus={false}
+      blocking={false}
+      height="full"
+    >
+      {#if receiptDetail}
+        <ExpenseItems
+          detail={receiptDetail}
+          currentMemberId={store.currentMemberId}
+          canAssignOthers={true}
+          variant="sheet"
+          onToggleClaim={(itemId, memberId, on, unitIndex) =>
+            handleSetItemClaims(itemId, { member_id: memberId, on, unit_index: unitIndex ?? null })}
+          onSetClaims={(itemId, memberIds, unitIndex, opts) =>
+            handleSetItemClaims(
+              itemId,
+              opts?.all
+                ? { all: true, unit_index: unitIndex ?? null }
+                : { member_ids: memberIds, unit_index: unitIndex ?? null },
+            )}
         />
       {/if}
     </Sheet>
