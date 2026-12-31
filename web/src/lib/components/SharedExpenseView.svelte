@@ -5,6 +5,7 @@
   import GoogleContinueButton from './GoogleContinueButton.svelte';
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
+  import PaymentWarningModal from './PaymentWarningModal.svelte';
   import { APIError, api } from '../api/client';
   import { formatMinor, minorToInputString } from '../currency';
   import {
@@ -20,6 +21,7 @@
   import type {
     GroupMember,
     ItemizedExpenseDetail,
+    Settlement,
     SharedExpenseResponse,
     User,
   } from '../types';
@@ -95,6 +97,14 @@
   let lastRefreshAt = 0;
   let mutationQueue: Promise<void> = Promise.resolve();
   let mutationSeq = 0;
+  // The last claim change the server has answered. A preview read before that is already out of date.
+  let answeredSeq = 0;
+  // Set from a claim change until a fresh preview says what the viewer still has to pay.
+  let payStale = $state(false);
+  let paymentWarning = $state<{
+    payments: Settlement[];
+    resolve: (proceed: boolean) => void;
+  } | null>(null);
 
   let expenseItemsRef = $state<{ openReceipt: () => void } | null>(null);
 
@@ -133,6 +143,7 @@
   async function loadShared(activeToken: string, silent = false): Promise<void> {
     const seq = ++reqSeq;
     const startMutationSeq = mutationSeq;
+    const claimsAnswered = answeredSeq === mutationSeq;
     const isNewToken = activeToken !== loadedToken;
     if (!silent || isNewToken) {
       loading = true;
@@ -152,6 +163,7 @@
       }
 
       shared = res;
+      if (claimsAnswered) payStale = false;
     } catch (err) {
       if (seq !== reqSeq || startMutationSeq !== mutationSeq) return;
       if (err instanceof APIError && (err.status === 404 || err.status === 410)) {
@@ -178,6 +190,8 @@
     }
     if (activeToken !== loadedToken) {
       mutationSeq += 1;
+      answeredSeq = mutationSeq;
+      untrack(() => answerPaymentWarning(false));
     }
     const isSilent = untrack(() => Boolean(shared && loadedToken === activeToken));
     void untrack(() => loadShared(activeToken, isSilent));
@@ -286,25 +300,19 @@
   let mySettleMinor = $derived(
     mySplit?.share_minor ?? myBreakdown?.settle_minor ?? myTotalMinor,
   );
-  let mySettledMinor = $derived(mySplit?.settled_minor ?? 0);
-  let myRemainingMinor = $derived.by(() => {
-    if (
-      shared?.viewer_payable_minor !== undefined &&
-      shared?.viewer_payable_minor !== null
-    ) {
-      return Math.max(0, shared.viewer_payable_minor);
-    }
-    return Math.max(0, mySettleMinor - mySettledMinor);
-  });
+  let myPaidMinor = $derived(mySplit?.paid_minor ?? 0);
+  let myRemainingMinor = $derived(Math.max(0, shared?.viewer_payable_minor ?? 0));
   let formattedRemaining = $derived(formatMinor(myRemainingMinor, settleCurrency));
   let isViewerPayer = $derived(
     Boolean(viewerMemberId && shared?.expense.paid_by_member_id === viewerMemberId),
   );
-  let isViewerNetSettled = $derived(
-    !isViewerPayer &&
-      (Boolean(shared?.viewer_net_settled) ||
-        (mySettleMinor > 0 && myRemainingMinor === 0)),
+  let hasPaidShare = $derived(
+    !isViewerPayer && mySettleMinor > 0 && myPaidMinor >= mySettleMinor,
   );
+  // The viewer's net in the settle currency: positive when the group owes them.
+  let myNetMinor = $derived(shared?.viewer_net_minor ?? 0);
+  let formattedNet = $derived(formatMinor(Math.abs(myNetMinor), settleCurrency));
+  let canPay = $derived(!isViewerPayer && !payStale && myRemainingMinor > 0);
 
   // Payment helper derivations for payer
   let payerMethod = $derived(payer?.payment_method ?? '');
@@ -450,37 +458,72 @@
     }
   }
 
-  async function enqueueClaimMutation(
+  // Changing a claim moves the shares of the viewer and of everyone else on that item. If any of
+  // them already paid, the payment stays while the share moves, so ask first.
+  function confirmClaimImpact(itemId: string): Promise<boolean> {
+    if (!shared) return Promise.resolve(false);
+    const { expense, items } = shared;
+    const affected = new Set([
+      viewerMemberId,
+      ...(items.find((it) => it.id === itemId)?.claims ?? []).map((c) => c.member_id),
+    ]);
+    // This page only knows how much each member paid the payer, not the separate payments.
+    const payments = expense.splits
+      .filter((sp) => sp.paid_minor > 0 && affected.has(sp.member_id))
+      .map(
+        (sp) =>
+          ({
+            id: sp.member_id,
+            from_member_id: sp.member_id,
+            to_member_id: expense.paid_by_member_id,
+            currency: settleCurrency,
+            amount_minor: sp.paid_minor,
+          }) as Settlement,
+      );
+    if (payments.length === 0) return Promise.resolve(true);
+    answerPaymentWarning(false);
+    return new Promise((resolve) => {
+      paymentWarning = { payments, resolve };
+    });
+  }
+
+  function answerPaymentWarning(proceed: boolean): void {
+    const pending = paymentWarning;
+    paymentWarning = null;
+    pending?.resolve(proceed);
+  }
+
+  async function changeClaims(
+    itemId: string,
     action: (expenseId: string) => Promise<ItemizedExpenseDetail>,
   ): Promise<void> {
     if (!shared) return;
     const targetExpenseId = shared.expense.id;
     const activeToken = token;
-    const seq = ++mutationSeq;
+    if (!(await confirmClaimImpact(itemId)) || token !== activeToken) return;
 
-    const task = mutationQueue.then(async () => {
-      const updated = await action(targetExpenseId);
-      if (
-        seq === mutationSeq &&
-        token === activeToken &&
-        shared &&
-        shared.expense.id === targetExpenseId
-      ) {
-        shared = {
-          ...shared,
-          ...updated,
-        };
-      }
-    });
-    mutationQueue = task.catch(() => {});
+    const seq = ++mutationSeq;
+    const isLatest = () => seq === mutationSeq && token === activeToken;
+    payStale = true;
+    loadError = '';
+
+    const task = mutationQueue.then(() => action(targetExpenseId));
+    mutationQueue = task.then(
+      () => {},
+      () => {},
+    );
 
     try {
-      await task;
-    } catch (err) {
-      if (seq === mutationSeq && token === activeToken) {
+      const updated = await task;
+      if (isLatest() && shared?.expense.id === targetExpenseId) {
+        shared = { ...shared, ...updated };
+      }
+    } finally {
+      // Claim responses don't say what the viewer still has to pay, so re-read it.
+      if (isLatest()) {
+        answeredSeq = seq;
         void loadShared(activeToken, true);
       }
-      throw err;
     }
   }
 
@@ -490,7 +533,7 @@
     on: boolean,
     unitIndex?: number | null,
   ): Promise<void> {
-    await enqueueClaimMutation((expenseId) =>
+    await changeClaims(itemId, (expenseId) =>
       api.itemized.setClaims(expenseId, itemId, {
         member_id: memberId,
         on,
@@ -505,7 +548,7 @@
     unitIndex?: number | null,
     opts?: { all?: boolean },
   ): Promise<void> {
-    await enqueueClaimMutation((expenseId) =>
+    await changeClaims(itemId, (expenseId) =>
       api.itemized.setClaims(
         expenseId,
         itemId,
@@ -882,7 +925,7 @@
   {#if shared && isIdentified}
     <div class="se-sticky-foot">
       <div class="se-sticky-inner">
-        {#if payDrawerOpen && payer && hasPayerPaymentInfo && !isViewerNetSettled && myRemainingMinor > 0}
+        {#if payDrawerOpen && payer && hasPayerPaymentInfo && canPay}
           <div class="se-pay-drawer">
             <div class="se-pay-head">
               <span class="se-pay-title">
@@ -964,8 +1007,12 @@
           <div class="se-sfoot-left">
             <div class="se-f-lbl">
               Your share
-              {#if !isViewerPayer && !isViewerNetSettled && myRemainingMinor > 0 && payer && !hasPayerPaymentInfo}
-                <span class="se-f-owe">· Owe {firstName(payer.display_name)}</span>
+              {#if !isViewerPayer && !hasPaidShare && myPaidMinor > 0}
+                <span class="se-f-note">· {formatMinor(myPaidMinor, settleCurrency)} paid</span>
+              {:else if hasPaidShare && !payStale && myNetMinor > 0}
+                <span class="se-f-note">· You're owed {formattedNet}</span>
+              {:else if canPay && payer && !hasPayerPaymentInfo}
+                <span class="se-f-note">· Pay {firstName(payer.display_name)}</span>
               {/if}
             </div>
             <div class="se-f-amt mono-num">
@@ -989,12 +1036,17 @@
           <div class="se-sfoot-right">
             {#if isViewerPayer}
               <span class="se-foot-tag">You paid this bill</span>
-            {:else if isViewerNetSettled}
-              <span class="se-paid-badge">
-                <Icon name="check" size={13} strokeWidth={2.4} />
-                <span>Settled</span>
-              </span>
-            {:else if myRemainingMinor > 0 && payer && hasPayerPaymentInfo}
+            {:else if payStale && loadError}
+              <button
+                type="button"
+                class="btn se-pay-btn"
+                onclick={() => loadShared(token, true)}
+              >
+                Couldn't update. Retry
+              </button>
+            {:else if payStale}
+              <button type="button" class="btn se-pay-btn" disabled>Updating…</button>
+            {:else if canPay && payer && hasPayerPaymentInfo}
               <button
                 type="button"
                 class="btn btn-primary se-pay-btn"
@@ -1007,7 +1059,7 @@
                   size={13}
                 />
               </button>
-            {:else if myRemainingMinor > 0 && payer}
+            {:else if canPay && payer}
               <button
                 type="button"
                 class={['btn', 'btn-primary', 'se-pay-btn', copiedField === 'amount' && 'se-pay-btn-copied']}
@@ -1022,6 +1074,14 @@
                   {copiedField === 'amount' ? 'Copied' : `Copy ${formattedRemaining}`}
                 </span>
               </button>
+            {:else if hasPaidShare}
+              {@render settledBadge('Paid')}
+            {:else if myNetMinor > 0}
+              {@render settledBadge(`You're owed ${formattedNet}`)}
+            {:else if myNetMinor < 0}
+              <span class="se-foot-tag">You owe {formattedNet} in the group overall</span>
+            {:else if mySettleMinor > 0}
+              {@render settledBadge("You're settled up")}
             {:else}
               <button
                 type="button"
@@ -1037,6 +1097,24 @@
     </div>
   {/if}
 </div>
+
+{#if paymentWarning && shared}
+  <PaymentWarningModal
+    open
+    action="save"
+    payments={paymentWarning.payments}
+    members={shared.members}
+    onCancel={() => answerPaymentWarning(false)}
+    onConfirm={() => answerPaymentWarning(true)}
+  />
+{/if}
+
+{#snippet settledBadge(label: string)}
+  <span class="se-paid-badge">
+    <Icon name="check" size={13} strokeWidth={2.4} />
+    <span>{label}</span>
+  </span>
+{/snippet}
 
 <style>
   .se-page {
@@ -1543,7 +1621,7 @@
     text-overflow: ellipsis;
   }
 
-  .se-f-owe {
+  .se-f-note {
     color: var(--ink-secondary);
   }
 

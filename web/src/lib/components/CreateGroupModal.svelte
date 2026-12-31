@@ -41,7 +41,6 @@
   let availableCurrencies = $state<string[]>(['USD']);
   let extraCurrencyCodes = $state<string[]>([]);
   let defaultSplitType = $state<DefaultSplitType>('equal');
-  let simplifyDebts = $state(true);
   let advancedOpen = $state(false);
   let friendInput = $state('');
   let friendInputEl = $state<HTMLInputElement | null>(null);
@@ -86,9 +85,6 @@
       const mode = SPLIT_MODES.find((m) => m.value === defaultSplitType);
       parts.push(`${mode ? mode.label : defaultSplitType} split`);
     }
-    if (!simplifyDebts) {
-      parts.push('Simplify off');
-    }
     return parts.join(' · ');
   });
 
@@ -100,7 +96,6 @@
     availableCurrencies = [userCurrency];
     extraCurrencyCodes = [];
     defaultSplitType = 'equal';
-    simplifyDebts = true;
     advancedOpen = false;
     friendInput = '';
     friends = [];
@@ -279,7 +274,6 @@
         default_currency: defaultCurrency,
         available_currencies: currencies,
         default_split_type: defaultSplitType,
-        simplify_debts: simplifyDebts,
         ...(friends.length > 0 ? { initial_members: friends } : {}),
       });
       onCreated?.(created);
@@ -533,23 +527,6 @@
                 </button>
               {/each}
             </div>
-          </div>
-
-          <!-- Row 3: Simplify Debts -->
-          <div class="adv-row">
-            <div class="adv-row-copy">
-              <span class="field-label">Simplify debts</span>
-              <span class="field-help">Minimize the number of transfers across members.</span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={simplifyDebts}
-              aria-label="Simplify debts"
-              class="switch"
-              disabled={submitting}
-              onclick={() => (simplifyDebts = !simplifyDebts)}
-            ></button>
           </div>
         </div>
       </div>
@@ -1091,38 +1068,6 @@
       0 0 0 1px rgba(15, 23, 42, 0.04);
   }
 
-  /* Crisp switch */
-  .switch {
-    position: relative;
-    width: 36px;
-    height: 20px;
-    border-radius: var(--radius-full);
-    background: var(--border-strong);
-    flex-shrink: 0;
-    transition: background var(--dur-fast) ease;
-  }
-
-  .switch::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--bg-canvas);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
-    transition: transform var(--dur-fast) var(--ease-out);
-  }
-
-  .switch[aria-checked='true'] {
-    background: var(--action-primary);
-  }
-
-  .switch[aria-checked='true']::after {
-    transform: translateX(16px);
-  }
-
   @media (max-width: 767px) {
     .cg-form {
       --cg-control-h: 44px;
@@ -1188,20 +1133,11 @@
       padding: 0 10px;
       border-color: var(--border-hairline);
     }
-
-    /* Expand switch hit area to 44px without inflating visual track */
-    .switch::before {
-      content: '';
-      position: absolute;
-      inset: -12px -4px;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .adv-wrap,
     .adv-chevron,
-    .switch,
-    .switch::after,
     .cur-tag,
     .seg-btn,
     .friend-chip-box {

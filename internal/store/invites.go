@@ -45,7 +45,7 @@ func (s *Store) RotateInviteToken(ctx context.Context, groupID string) (string, 
 }
 
 // CountBackfillEligibleExpenses counts non-deleted expenses in groupID with split_type='equal',
-// split_scope='all_group', and zero non-payer settled splits.
+// split_scope='all_group', and no payments made for that expense.
 func (s *Store) CountBackfillEligibleExpenses(ctx context.Context, groupID string) (int, error) {
 	var count int
 	err := s.db.QueryRowContext(
@@ -58,10 +58,8 @@ func (s *Store) CountBackfillEligibleExpenses(ctx context.Context, groupID strin
 		   AND e.split_scope = 'all_group'
 		   AND NOT EXISTS (
 		       SELECT 1
-		       FROM expense_splits s
-		       WHERE s.expense_id = e.id
-		         AND s.member_id != e.paid_by_member_id
-		         AND s.settled_minor > 0
+		       FROM settlements s
+		       WHERE s.expense_id = e.id AND s.voided_at IS NULL
 		   )`,
 		strings.TrimSpace(groupID),
 	).Scan(&count)
@@ -312,7 +310,7 @@ func getGroupByTokenTx(ctx context.Context, tx *sql.Tx, token string) (*domain.G
 	row := tx.QueryRowContext(
 		ctx,
 		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
-		        simplify_debts, invite_token, created_by, created_at
+		        invite_token, created_by, created_at
 		 FROM groups
 		 WHERE invite_token = ?`,
 		token,
@@ -346,7 +344,7 @@ func lookupExistingMembershipTx(ctx context.Context, tx *sql.Tx, groupID, userID
 
 func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, toMemberID string) (bool, error) {
 	// Refuse merge if fromMemberID has overlapping expense_splits or expense_item_claims
-	// on the same expense with toMemberID, any settlement_splits, or settlements between the two seats.
+	// on the same expense with toMemberID, or settlements between the two seats.
 	var conflictCount int
 	if err := tx.QueryRowContext(
 		ctx,
@@ -361,8 +359,6 @@ func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, to
 			INNER JOIN expense_items ib ON ib.id = b.item_id AND ib.expense_id = ia.expense_id
 			WHERE a.member_id = ?
 		) + (
-			SELECT COUNT(1) FROM settlement_splits WHERE member_id = ?
-		) + (
 			SELECT COUNT(1) FROM settlements
 			WHERE (from_member_id = ? AND to_member_id = ?)
 			   OR (from_member_id = ? AND to_member_id = ?)
@@ -370,7 +366,6 @@ func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, to
 		toMemberID,
 		fromMemberID,
 		toMemberID,
-		fromMemberID,
 		fromMemberID,
 		fromMemberID,
 		toMemberID,
@@ -465,10 +460,8 @@ func backfillEligibleExpensesTx(
 		   AND e.split_scope = 'all_group'
 		   AND NOT EXISTS (
 		       SELECT 1
-		       FROM expense_splits s
-		       WHERE s.expense_id = e.id
-		         AND s.member_id != e.paid_by_member_id
-		         AND s.settled_minor > 0
+		       FROM settlements s
+		       WHERE s.expense_id = e.id AND s.voided_at IS NULL
 		   )
 		 ORDER BY e.expense_date ASC, e.id ASC`,
 		groupID,
@@ -503,11 +496,11 @@ func backfillEligibleExpensesTx(
 	backfilledCount := 0
 	for i := range expenses {
 		exp := &expenses[i]
-		splits, err := listExpenseSplitsTx(ctx, tx, exp.ID)
+		existing, err := loadSplitsForExpenses(ctx, tx, []string{exp.ID})
 		if err != nil {
 			return 0, err
 		}
-		exp.Splits = splits
+		exp.Splits = existing[exp.ID]
 
 		recalculated, changed, err := split.BackfillEqualExpense(*exp, newMemberID)
 		if err != nil {
@@ -517,34 +510,8 @@ func backfillEligibleExpensesTx(
 			continue
 		}
 
-		for _, sp := range recalculated {
-			var inputVal any
-			if sp.InputValueMinor != nil {
-				inputVal = *sp.InputValueMinor
-			}
-			var settledAt any
-			if sp.SettledAt != nil {
-				settledAt = formatGroupTime(*sp.SettledAt)
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO expense_splits (
-					expense_id, member_id, share_minor, input_value_minor, settled_minor, settled_at
-				) VALUES (?, ?, ?, ?, ?, ?)
-				ON CONFLICT(expense_id, member_id) DO UPDATE SET
-					share_minor = excluded.share_minor,
-					input_value_minor = excluded.input_value_minor,
-					settled_minor = excluded.settled_minor,
-					settled_at = excluded.settled_at`,
-				exp.ID,
-				sp.MemberID,
-				sp.ShareMinor,
-				inputVal,
-				sp.SettledMinor,
-				settledAt,
-			); err != nil {
-				return 0, fmt.Errorf("upsert backfilled split for expense %s member %s: %w", exp.ID, sp.MemberID, err)
-			}
+		if err := replaceExpenseSplitsTx(ctx, tx, exp.ID, recalculated); err != nil {
+			return 0, fmt.Errorf("save backfilled splits for expense %s: %w", exp.ID, err)
 		}
 
 		if _, err := tx.ExecContext(
@@ -640,52 +607,4 @@ func scanExpenseForBackfill(row groupRowScanner) (domain.Expense, error) {
 		return domain.Expense{}, fmt.Errorf("parse expense deleted_at: %w", err)
 	}
 	return exp, nil
-}
-
-func listExpenseSplitsTx(ctx context.Context, tx *sql.Tx, expenseID string) ([]domain.ExpenseSplit, error) {
-	rows, err := tx.QueryContext(
-		ctx,
-		`SELECT expense_id, member_id, share_minor, input_value_minor, settled_minor, settled_at
-		 FROM expense_splits
-		 WHERE expense_id = ?
-		 ORDER BY member_id ASC`,
-		expenseID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("query expense splits for %s: %w", expenseID, err)
-	}
-	defer rows.Close()
-
-	splits := make([]domain.ExpenseSplit, 0)
-	for rows.Next() {
-		var (
-			sp           domain.ExpenseSplit
-			inputVal     sql.NullInt64
-			settledAtRaw any
-		)
-		if err := rows.Scan(
-			&sp.ExpenseID,
-			&sp.MemberID,
-			&sp.ShareMinor,
-			&inputVal,
-			&sp.SettledMinor,
-			&settledAtRaw,
-		); err != nil {
-			return nil, fmt.Errorf("scan expense split: %w", err)
-		}
-		if inputVal.Valid {
-			v := inputVal.Int64
-			sp.InputValueMinor = &v
-		}
-		settledAt, err := parseNullableGroupTime(settledAtRaw)
-		if err != nil {
-			return nil, fmt.Errorf("parse expense split settled_at: %w", err)
-		}
-		sp.SettledAt = settledAt
-		splits = append(splits, sp)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate expense splits: %w", err)
-	}
-	return splits, nil
 }

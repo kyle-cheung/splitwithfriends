@@ -3,7 +3,6 @@ export type SplitType = DefaultSplitType | 'itemized';
 export type SplitScope = 'all_group' | 'selected_members';
 export type MemberAccessScope = 'group' | 'expense_only';
 export type MemberRole = 'owner' | 'member';
-export type SettlementMode = 'expense_split' | 'balance_total' | 'partial';
 export type FxSource = 'manual' | 'auto' | null;
 export type PaymentMethod = '' | 'etransfer' | 'venmo' | 'zelle' | 'cashapp' | 'cash';
 
@@ -56,7 +55,6 @@ export interface Group {
   default_currency: string;
   available_currencies: string[];
   default_split_type: DefaultSplitType;
-  simplify_debts: boolean;
   invite_token?: string;
   created_by: string;
   created_at: string;
@@ -69,8 +67,8 @@ export interface ExpenseSplit {
   member_id: string;
   share_minor: number;
   input_value_minor?: number | null;
-  settled_minor: number;
-  settled_at?: string | null;
+  /** Already paid toward this share to the current payer, from payments made for this expense. */
+  paid_minor: number;
   member_name?: string;
 }
 
@@ -104,13 +102,6 @@ export interface Expense {
   splits: ExpenseSplit[];
 }
 
-export interface SettlementSplitAllocation {
-  settlement_id: string;
-  expense_id: string;
-  member_id: string;
-  amount_minor: number;
-}
-
 export interface Settlement {
   id: string;
   group_id: string;
@@ -118,13 +109,13 @@ export interface Settlement {
   to_member_id: string;
   currency: string;
   amount_minor: number;
-  mode: SettlementMode;
+  /** The expense this payment was made for, if any. Balances ignore it. */
+  expense_id?: string | null;
   payment_method: Exclude<PaymentMethod, ''>;
   note?: string | null;
   created_by: string;
   created_at: string;
   voided_at?: string | null;
-  allocations?: SettlementSplitAllocation[];
 }
 
 export type AuditAction =
@@ -207,12 +198,14 @@ export interface ExpenseAuditChanges {
   source?: 'invite_join' | 'placeholder_add' | string;
   // split_settled / settlement_voided
   settlement_id?: string;
+  /** Only on events recorded before payments were tagged with their expense. */
   settlement_mode?: 'expense_split' | 'balance_total' | 'partial' | string;
   from_member_id?: string;
   from_member_name?: string;
   to_member_id?: string;
   to_member_name?: string;
   amount_minor?: number;
+  /** Only on events recorded before payments were tagged with their expense. */
   settlement_total_minor?: number;
   currency?: string;
   payment_method?: string;
@@ -256,8 +249,6 @@ export interface MemberBalance {
   formatted?: string;
 }
 
-export type UnifiedTransferMode = 'simplified' | 'direct';
-
 export interface SuggestedTransfer {
   from_member_id: string;
   from_name?: string;
@@ -268,24 +259,6 @@ export interface SuggestedTransfer {
   currency: string;
   amount_minor: number;
   formatted?: string;
-  mode?: UnifiedTransferMode;
-}
-
-export interface UnsettledSplitItem {
-  expense_id: string;
-  title: string;
-  expense_date: string;
-  currency: string;
-  from_member_id: string;
-  from_name: string;
-  to_member_id: string;
-  to_name: string;
-  to_payment_method?: PaymentMethod;
-  to_payment_handle?: string;
-  share_minor: number;
-  settled_minor: number;
-  remaining_minor: number;
-  formatted?: string;
 }
 
 export interface CurrencyBalances {
@@ -293,11 +266,7 @@ export interface CurrencyBalances {
   total_spend_minor: number;
   total_spend_formatted?: string;
   member_balances: MemberBalance[];
-  transfers?: SuggestedTransfer[];
-  simplified_transfers: SuggestedTransfer[];
-  pairwise_transfers?: SuggestedTransfer[];
-  direct_transfers?: SuggestedTransfer[];
-  unsettled_splits?: UnsettledSplitItem[];
+  transfers: SuggestedTransfer[];
 }
 
 export interface UnifiedCurrencyNet {
@@ -321,7 +290,6 @@ export interface UnifiedOwesItem {
   formatted: string;
   converted_minor?: number | null;
   converted_formatted?: string;
-  mode: UnifiedTransferMode;
 }
 
 export interface UnifiedOwedByItem {
@@ -332,7 +300,6 @@ export interface UnifiedOwedByItem {
   formatted: string;
   converted_minor?: number | null;
   converted_formatted?: string;
-  mode: UnifiedTransferMode;
 }
 
 export interface UnifiedMemberSummary {
@@ -375,7 +342,6 @@ export interface UnifiedBalancesSummary {
 
 export interface GroupBalancesResponse {
   group_id: string;
-  simplify_debts: boolean;
   currencies: CurrencyBalances[];
   unified_summary?: UnifiedBalancesSummary;
 }
@@ -390,13 +356,6 @@ export interface BalanceSearchItem {
   to_name: string;
   amount_minor: number;
   formatted?: string;
-  unsettled_expenses?: Array<{
-    expense_id: string;
-    title: string;
-    expense_date: string;
-    unsettled_minor: number;
-    formatted?: string;
-  }>;
 }
 
 export interface BalanceSearchResponse {
@@ -408,7 +367,6 @@ export interface GroupDigestResponse {
   group_name: string;
   generated_at: string;
   balances: GroupBalancesResponse;
-  oldest_unsettled_expenses: Expense[];
   recent_expenses: Expense[];
 }
 
@@ -488,7 +446,6 @@ export interface CreateGroupPayload {
   default_currency: string;
   available_currencies?: string[];
   default_split_type?: DefaultSplitType;
-  simplify_debts?: boolean;
   initial_members?: string[];
 }
 
@@ -498,7 +455,6 @@ export interface UpdateGroupPayload {
   default_currency?: string;
   available_currencies?: string[];
   default_split_type?: DefaultSplitType;
-  simplify_debts?: boolean;
 }
 
 export interface AddMemberPayload {
@@ -569,7 +525,6 @@ export interface BulkDeleteExpensesPayload {
 }
 
 export interface CreateSettlementPayload {
-  mode: SettlementMode;
   expense_id?: string;
   from_member_id: string;
   to_member_id?: string;
@@ -587,7 +542,6 @@ export interface CreateAPITokenPayload {
 export interface ListExpensesParams {
   member_id?: string;
   currency?: string;
-  settled?: 'all' | 'settled' | 'unsettled';
   q?: string;
   from_date?: string;
   to_date?: string;
@@ -598,7 +552,6 @@ export interface ListExpensesParams {
 export interface BalanceSearchParams {
   member?: string;
   group?: string;
-  status?: 'unsettled' | 'all';
   currency?: string;
 }
 
@@ -721,7 +674,8 @@ export interface SharedExpenseResponse extends ItemizedExpenseDetail {
   is_group_member: boolean;
   claimable_member_ids?: string[];
   viewer_payable_minor?: number | null;
-  viewer_net_settled?: boolean;
+  /** The viewer's net in the settle currency: positive when the group owes them. Members only. */
+  viewer_net_minor?: number | null;
   can_access_receipt?: boolean;
 }
 

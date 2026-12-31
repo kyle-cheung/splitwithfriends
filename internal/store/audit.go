@@ -390,38 +390,22 @@ type auditExpenseBackfilledChanges struct {
 	Splits          []auditSplitDiff `json:"splits"`
 }
 
-type auditSplitSettledChanges struct {
+// auditExpensePaymentChanges records a payment made for an expense, or its undo. The
+// split_settled_* names predate paid_minor and are kept so older history rows read the same way.
+type auditExpensePaymentChanges struct {
 	SettlementID            string `json:"settlement_id"`
-	SettlementMode          string `json:"settlement_mode"`
 	FromMemberID            string `json:"from_member_id"`
 	FromMemberName          string `json:"from_member_name"`
 	ToMemberID              string `json:"to_member_id"`
 	ToMemberName            string `json:"to_member_name"`
 	AmountMinor             int64  `json:"amount_minor"`
-	SettlementTotalMinor    int64  `json:"settlement_total_minor"`
 	Currency                string `json:"currency"`
 	PaymentMethod           string `json:"payment_method"`
 	Note                    string `json:"note,omitempty"`
-	SplitSettledBeforeMinor int64  `json:"split_settled_before_minor"`
-	SplitSettledAfterMinor  int64  `json:"split_settled_after_minor"`
-	SplitShareMinor         int64  `json:"split_share_minor"`
-	IsFullySettled          bool   `json:"is_fully_settled"`
-}
-
-type auditSettlementVoidedChanges struct {
-	SettlementID            string `json:"settlement_id"`
-	SettlementMode          string `json:"settlement_mode"`
-	FromMemberID            string `json:"from_member_id"`
-	FromMemberName          string `json:"from_member_name"`
-	ToMemberID              string `json:"to_member_id"`
-	ToMemberName            string `json:"to_member_name"`
-	AmountMinor             int64  `json:"amount_minor"`
-	SettlementTotalMinor    int64  `json:"settlement_total_minor"`
-	Currency                string `json:"currency"`
-	PaymentMethod           string `json:"payment_method"`
-	SplitSettledBeforeMinor int64  `json:"split_settled_before_minor"`
-	SplitSettledAfterMinor  int64  `json:"split_settled_after_minor"`
-	SplitShareMinor         int64  `json:"split_share_minor"`
+	SplitSettledBeforeMinor *int64 `json:"split_settled_before_minor,omitempty"`
+	SplitSettledAfterMinor  *int64 `json:"split_settled_after_minor,omitempty"`
+	SplitShareMinor         *int64 `json:"split_share_minor,omitempty"`
+	IsFullySettled          bool   `json:"is_fully_settled,omitempty"`
 }
 
 func cloneInt64Ptr(v *int64) *int64 {

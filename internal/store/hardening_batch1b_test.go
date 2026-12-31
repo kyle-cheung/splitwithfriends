@@ -77,30 +77,30 @@ func TestF01_ItemizedPayerEditRecompilesSplits_SingleAndBulk(t *testing.T) {
 		t.Fatalf("expected new payer Kyle share %d, got %d", spBefore[env.kyleMemID].ShareMinor, spAfterBulk[env.kyleMemID].ShareMinor)
 	}
 
-	// 3. Once Josh settles his share, changing payer via PatchExpense or BulkUpdateExpenses MUST fail with ErrExpenseHasSettlements.
-	if _, _, err := env.s.CreateExpenseSplitSettlement(ctx, CreateExpenseSplitSettlementInput{
+	// 3. Paying a share does not lock the payer: a mistake can still be corrected afterwards.
+	if _, err := env.s.CreateSettlement(ctx, CreateSettlementInput{
 		GroupID:       env.groupID,
 		ExpenseID:     detail.Expense.ID,
 		FromMemberID:  env.joshMemID,
 		PaymentMethod: domain.PaymentMethodCash,
 		CreatedBy:     env.aliceUserID,
 	}); err != nil {
-		t.Fatalf("CreateExpenseSplitSettlement failed: %v", err)
+		t.Fatalf("CreateSettlement failed: %v", err)
 	}
 
 	if _, _, err := env.s.PatchExpense(ctx, detail.Expense.ID, false, func(existing *domain.Expense, group *domain.Group, members []domain.GroupMember) (*domain.Expense, error) {
 		cp := *existing
 		cp.PaidByMemberID = env.aliceMemID
 		return &cp, nil
-	}); !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements on settled single payer edit, got %v", err)
+	}); err != nil {
+		t.Fatalf("single payer edit after a payment: %v", err)
 	}
 
 	if _, err := env.s.BulkUpdateExpenses(ctx, env.groupID, BulkUpdateExpensePatch{
 		ExpenseIDs:     []string{detail.Expense.ID},
-		PaidByMemberID: strPtr(env.aliceMemID),
-	}); !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements on settled bulk payer edit, got %v", err)
+		PaidByMemberID: strPtr(env.kyleMemID),
+	}); err != nil {
+		t.Fatalf("bulk payer edit after a payment: %v", err)
 	}
 }
 
@@ -678,7 +678,6 @@ func TestF27_GuestCannotBePromotedToOwnerAndNotCountedAsGroupOwner(t *testing.T)
 		DefaultCurrency:     "USD",
 		AvailableCurrencies: []string{"USD"},
 		DefaultSplitType:    domain.SplitTypeEqual,
-		SimplifyDebts:       true,
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -778,9 +777,9 @@ func TestF08_SettlementAndVoidTouchExpenseUpdatedAt(t *testing.T) {
 		}
 	}
 
-	// 1. Expense split settlement bumps updated_at.
+	// 1. A payment for the expense bumps updated_at.
 	backdate()
-	stl1, _, err := env.s.CreateExpenseSplitSettlement(ctx, CreateExpenseSplitSettlementInput{
+	stl1, err := env.s.CreateSettlement(ctx, CreateSettlementInput{
 		GroupID:       env.groupID,
 		ExpenseID:     exp.ID,
 		FromMemberID:  env.aliceMemID,
@@ -788,7 +787,7 @@ func TestF08_SettlementAndVoidTouchExpenseUpdatedAt(t *testing.T) {
 		CreatedBy:     env.bobUserID,
 	})
 	if err != nil {
-		t.Fatalf("CreateExpenseSplitSettlement: %v", err)
+		t.Fatalf("CreateSettlement: %v", err)
 	}
 	reloaded, err := env.s.GetExpense(ctx, exp.ID, false)
 	if err != nil {
@@ -808,26 +807,6 @@ func TestF08_SettlementAndVoidTouchExpenseUpdatedAt(t *testing.T) {
 		t.Fatalf("expected updated_at > %v after void settlement, got %v", oldTime, reloaded.UpdatedAt)
 	}
 
-	// 3. CreateBalanceSettlement bumps updated_at.
-	backdate()
-	stl2, err := env.s.CreateBalanceSettlement(ctx, CreateBalanceSettlementInput{
-		GroupID:       env.groupID,
-		FromMemberID:  env.aliceMemID,
-		ToMemberID:    env.kyleMemID,
-		Currency:      "USD",
-		AmountMinor:   1000,
-		Mode:          domain.SettlementModeBalanceTotal,
-		PaymentMethod: domain.PaymentMethodCash,
-		CreatedBy:     env.bobUserID,
-	})
-	if err != nil {
-		t.Fatalf("CreateBalanceSettlement: %v", err)
-	}
-	reloaded, _ = env.s.GetExpense(ctx, exp.ID, false)
-	if !reloaded.UpdatedAt.After(oldTime) {
-		t.Fatalf("expected updated_at > %v after balance settlement, got %v", oldTime, reloaded.UpdatedAt)
-	}
-	_ = stl2
 }
 
 func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
@@ -856,7 +835,7 @@ func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
 		t.Fatalf("create exp1: %v", err)
 	}
 
-	// Expense 2 (shared itemized): Alice pays $20 split Alice ($10) + Guest Dave ($10) -> Kyle +10, Alice 0, Guest -10.
+	// Expense 2 (shared itemized): Alice pays $20 split Josh ($10) + Guest Dave ($10) -> Kyle +10, Alice +10, Josh -10, Guest -10.
 	exp2, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
 		GroupID:        env.groupID,
 		Title:          "Late Night Tacos",
@@ -866,7 +845,7 @@ func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
 		ExpenseDate:    "2026-12-29",
 		CreatedBy:      env.bobUserID,
 		Items: []ExpenseItemInput{
-			{Description: "Alice Tacos", Quantity: 1, AmountMinor: 1000, MemberIDs: []string{env.aliceMemID}},
+			{Description: "Josh Tacos", Quantity: 1, AmountMinor: 1000, MemberIDs: []string{env.joshMemID}},
 			{Description: "Guest Tacos", Quantity: 1, AmountMinor: 1000},
 		},
 	})
@@ -888,24 +867,23 @@ func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
 		t.Fatalf("guest claim tacos: %v", err)
 	}
 
-	// Before simplified settlement: Guest owes $10 net -> ViewerPayableMinor=1000, ViewerNetSettled=false.
+	// Before simplified settlement: Guest owes $10 net -> ViewerPayableMinor=1000, ViewerNetMinor=-1000.
 	previewBefore, err := env.s.GetSharedExpensePreviewForUser(ctx, tok, env.guestUserID)
 	if err != nil {
 		t.Fatalf("preview before settlement: %v", err)
 	}
-	if previewBefore.ViewerPayableMinor == nil || *previewBefore.ViewerPayableMinor != 1000 || previewBefore.ViewerNetSettled {
-		t.Fatalf("expected ViewerPayableMinor=1000 ViewerNetSettled=false before settlement, got payable=%v settled=%v",
-			previewBefore.ViewerPayableMinor, previewBefore.ViewerNetSettled)
+	if previewBefore.ViewerPayableMinor == nil || *previewBefore.ViewerPayableMinor != 1000 || previewBefore.ViewerNetMinor == nil || *previewBefore.ViewerNetMinor != -1000 {
+		t.Fatalf("expected ViewerPayableMinor=1000 ViewerNetMinor=-1000 before settlement, got payable=%v net=%v",
+			previewBefore.ViewerPayableMinor, previewBefore.ViewerNetMinor)
 	}
 
 	// Partial simplified settlement: Guest pays Kyle $4 (net becomes -$6).
-	if _, err := env.s.CreateBalanceSettlement(ctx, CreateBalanceSettlementInput{
+	if _, err := env.s.CreateSettlement(ctx, CreateSettlementInput{
 		GroupID:       env.groupID,
 		FromMemberID:  guestMem.ID,
 		ToMemberID:    env.kyleMemID,
 		Currency:      "USD",
-		AmountMinor:   400,
-		Mode:          domain.SettlementModePartial,
+		AmountMinor:   int64Ptr(400),
 		PaymentMethod: domain.PaymentMethodVenmo,
 		CreatedBy:     env.guestUserID,
 	}); err != nil {
@@ -916,19 +894,18 @@ func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview after partial simplified settlement: %v", err)
 	}
-	if previewPartial.ViewerPayableMinor == nil || *previewPartial.ViewerPayableMinor != 600 || previewPartial.ViewerNetSettled {
-		t.Fatalf("expected capped ViewerPayableMinor=600 ViewerNetSettled=false, got payable=%v settled=%v",
-			previewPartial.ViewerPayableMinor, previewPartial.ViewerNetSettled)
+	if previewPartial.ViewerPayableMinor == nil || *previewPartial.ViewerPayableMinor != 600 || previewPartial.ViewerNetMinor == nil || *previewPartial.ViewerNetMinor != -600 {
+		t.Fatalf("expected capped ViewerPayableMinor=600 ViewerNetMinor=-600, got payable=%v net=%v",
+			previewPartial.ViewerPayableMinor, previewPartial.ViewerNetMinor)
 	}
 
-	// Remaining simplified settlement: Guest pays Kyle $6 (net becomes 0 even though exp2 split settled_minor is still 0!).
-	if _, err := env.s.CreateBalanceSettlement(ctx, CreateBalanceSettlementInput{
+	// Remaining simplified settlement: Guest pays Kyle $6 (net becomes 0 even though nothing was paid toward exp2 itself).
+	if _, err := env.s.CreateSettlement(ctx, CreateSettlementInput{
 		GroupID:       env.groupID,
 		FromMemberID:  guestMem.ID,
 		ToMemberID:    env.kyleMemID,
 		Currency:      "USD",
-		AmountMinor:   600,
-		Mode:          domain.SettlementModeBalanceTotal,
+		AmountMinor:   int64Ptr(600),
 		PaymentMethod: domain.PaymentMethodVenmo,
 		CreatedBy:     env.guestUserID,
 	}); err != nil {
@@ -939,9 +916,9 @@ func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview after full simplified settlement: %v", err)
 	}
-	if previewSettled.ViewerPayableMinor == nil || *previewSettled.ViewerPayableMinor != 0 || !previewSettled.ViewerNetSettled {
-		t.Fatalf("expected ViewerPayableMinor=0 ViewerNetSettled=true after simplified settlement, got payable=%v settled=%v",
-			previewSettled.ViewerPayableMinor, previewSettled.ViewerNetSettled)
+	if previewSettled.ViewerPayableMinor == nil || *previewSettled.ViewerPayableMinor != 0 || previewSettled.ViewerNetMinor == nil || *previewSettled.ViewerNetMinor != 0 {
+		t.Fatalf("expected ViewerPayableMinor=0 ViewerNetMinor=0 after simplified settlement, got payable=%v net=%v",
+			previewSettled.ViewerPayableMinor, previewSettled.ViewerNetMinor)
 	}
 }
 

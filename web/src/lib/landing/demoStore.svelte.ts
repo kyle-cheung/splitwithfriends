@@ -22,7 +22,6 @@ import type {
   MemberBalance,
   PaymentMethod,
   Settlement,
-  SettlementSplitAllocation,
   SplitScope,
   SplitType,
   SuggestedTransfer,
@@ -31,8 +30,6 @@ import type {
   UnifiedMemberSummary,
   UnifiedOwedByItem,
   UnifiedOwesItem,
-  UnifiedTransferMode,
-  UnsettledSplitItem,
   UpdateExpensePayload,
 } from '../types';
 import type { MapSceneId } from './maps';
@@ -59,21 +56,22 @@ export interface DemoActionScript {
   paidByMemberId: string;
 }
 
-export interface MemberCurrencyLedger {
-  member_id: string;
-  currency: string;
-  paid_minor: number;
-  owed_minor: number;
-  settled_out_minor: number;
-  settled_in_minor: number;
-  net_minor: number;
-}
-
 export interface SimpleTransfer {
   from_member_id: string;
   to_member_id: string;
   currency: string;
   amount_minor: number;
+}
+
+/** Settlement failure carrying the same code the API returns. */
+export class DemoSettlementError extends Error {
+  constructor(
+    readonly code: 'ALREADY_SETTLED' | 'OVERPAYMENT',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'DemoSettlementError';
+  }
 }
 
 export interface LandingDemoStore {
@@ -92,7 +90,6 @@ export interface LandingDemoStore {
   readonly expenses: Expense[];
   readonly settlements: Settlement[];
   readonly balances: GroupBalancesResponse;
-  readonly memberLedgerByCurrency: Record<string, Record<string, MemberCurrencyLedger>>;
   readonly totalSpendByCurrency: Record<string, number>;
   readonly lastAddedExpenseId: string | null;
   readonly canUndo: boolean;
@@ -428,112 +425,43 @@ function convertNetsZeroSumToUsd(
   return out;
 }
 
-/* ── Pairwise & balance ledger computation ────────────────────────────── */
+/* ── Balance ledger computation ───────────────────────────────────────── */
 
-interface PairKeyParts {
-  a: string;
-  b: string;
-}
+/** `paid_minor` is derived from settlements on read, so stored splits leave it out. */
+type StoredSplit = Omit<ExpenseSplit, 'paid_minor'>;
+type StoredExpense = Omit<Expense, 'splits'> & { splits: StoredSplit[] };
 
-function makePairKey(a: string, b: string): string {
-  return `${a}\u0000${b}`;
-}
-
-function splitPairKey(k: string): PairKeyParts {
-  const idx = k.indexOf('\u0000');
-  return { a: k.slice(0, idx), b: k.slice(idx + 1) };
-}
-
-function addPairDebt(
-  pairNet: Map<string, number>,
-  fromMemberId: string,
-  toMemberId: string,
-  delta: number,
-): void {
-  if (fromMemberId === toMemberId || delta === 0) return;
-  if (cmpCodepoint(fromMemberId, toMemberId) < 0) {
-    const key = makePairKey(fromMemberId, toMemberId);
-    pairNet.set(key, (pairNet.get(key) ?? 0) + delta);
-  } else {
-    const key = makePairKey(toMemberId, fromMemberId);
-    pairNet.set(key, (pairNet.get(key) ?? 0) - delta);
-  }
-}
-
-function computeDirectTransfers(
-  currency: string,
-  pairNet: Map<string, number>,
-): SimpleTransfer[] {
-  const transfers: SimpleTransfer[] = [];
-  for (const [key, net] of pairNet.entries()) {
-    const { a, b } = splitPairKey(key);
-    if (net > 0) {
-      transfers.push({
-        from_member_id: a,
-        to_member_id: b,
-        currency,
-        amount_minor: net,
-      });
-    } else if (net < 0) {
-      transfers.push({
-        from_member_id: b,
-        to_member_id: a,
-        currency,
-        amount_minor: -net,
-      });
-    }
-  }
-
-  transfers.sort((x, y) => {
-    if (x.amount_minor !== y.amount_minor) return y.amount_minor - x.amount_minor;
-    const fromCmp = cmpCodepoint(x.from_member_id, y.from_member_id);
-    if (fromCmp !== 0) return fromCmp;
-    return cmpCodepoint(x.to_member_id, y.to_member_id);
-  });
-
-  return transfers;
-}
-
-function computeUnallocatedPaidByCurrency(
-  settlements: readonly Settlement[],
-): Record<string, Record<string, number>> {
-  const out: Record<string, Record<string, number>> = {};
-  for (const st of settlements) {
-    if (st.voided_at) continue;
-    const allocated = (st.allocations ?? []).reduce((acc, a) => acc + a.amount_minor, 0);
-    if (st.amount_minor <= allocated) continue;
-    const cur = st.currency.trim().toUpperCase();
-    if (!out[cur]) out[cur] = {};
-    out[cur][st.from_member_id] = (out[cur][st.from_member_id] ?? 0) + (st.amount_minor - allocated);
-  }
-  return out;
-}
-
-function isSplitClearedByLedger(
-  currency: string,
-  fromMemberId: string,
-  toMemberId: string,
-  netByMember: Record<string, number>,
-  unallocatedByCur: Record<string, Record<string, number>>,
-): boolean {
-  const netFrom = netByMember[fromMemberId] ?? 0;
-  const netTo = netByMember[toMemberId] ?? 0;
-  const unallocFrom = unallocatedByCur[currency]?.[fromMemberId] ?? 0;
-  return netFrom >= 0 && (netTo <= 0 || unallocFrom > 0);
+/** Fills in what each member already paid the current payer for this expense. */
+function withPaidMinor(expense: StoredExpense, settlements: readonly Settlement[]): Expense {
+  const payments = settlements.filter(
+    (st) =>
+      !st.voided_at &&
+      st.expense_id === expense.id &&
+      st.to_member_id === expense.paid_by_member_id &&
+      st.currency === expense.settle_currency,
+  );
+  return {
+    ...expense,
+    splits: expense.splits.map((sp) => ({
+      ...sp,
+      paid_minor: payments
+        .filter((st) => st.from_member_id === sp.member_id)
+        .reduce((sum, st) => sum + st.amount_minor, 0),
+    })),
+  };
 }
 
 interface ComputedLedgerState {
   balances: GroupBalancesResponse;
-  memberLedgerByCurrency: Record<string, Record<string, MemberCurrencyLedger>>;
+  /** currency -> member -> `paid - shares + sent - received` */
+  netsByCurrency: Record<string, Record<string, number>>;
   totalSpendByCurrency: Record<string, number>;
-  directDebtByCurrency: Record<string, Map<string, number>>;
-  unallocatedByCurrency: Record<string, Record<string, number>>;
 }
 
 function computeLedgerState(
   group: Group,
   members: readonly GroupMember[],
-  expenses: readonly Expense[],
+  expenses: readonly StoredExpense[],
   settlements: readonly Settlement[],
   rateDate: string,
 ): ComputedLedgerState {
@@ -545,14 +473,10 @@ function computeLedgerState(
   }
 
   const defCur = (group.default_currency || 'USD').trim().toUpperCase();
-  const simplifyDebts = group.simplify_debts;
-  const transferMode: UnifiedTransferMode = simplifyDebts ? 'simplified' : 'direct';
 
   interface CurrencyAcc {
-    currency: string;
     totalSpendMinor: number;
-    ledger: Record<string, MemberCurrencyLedger>;
-    pairNet: Map<string, number>;
+    nets: Record<string, number>;
   }
 
   const accumulators = new Map<string, CurrencyAcc>();
@@ -560,24 +484,7 @@ function computeLedgerState(
     const cur = rawCur.trim().toUpperCase();
     let acc = accumulators.get(cur);
     if (!acc) {
-      const ledger: Record<string, MemberCurrencyLedger> = {};
-      for (const m of members) {
-        ledger[m.id] = {
-          member_id: m.id,
-          currency: cur,
-          paid_minor: 0,
-          owed_minor: 0,
-          settled_out_minor: 0,
-          settled_in_minor: 0,
-          net_minor: 0,
-        };
-      }
-      acc = {
-        currency: cur,
-        totalSpendMinor: 0,
-        ledger,
-        pairNet: new Map<string, number>(),
-      };
+      acc = { totalSpendMinor: 0, nets: Object.fromEntries(memberIds.map((id) => [id, 0])) };
       accumulators.set(cur, acc);
     }
     return acc;
@@ -587,37 +494,18 @@ function computeLedgerState(
     if (exp.deleted_at) continue;
     const acc = getAcc(exp.settle_currency);
     acc.totalSpendMinor += exp.settle_amount_minor;
-    if (acc.ledger[exp.paid_by_member_id]) {
-      acc.ledger[exp.paid_by_member_id].paid_minor += exp.settle_amount_minor;
-      acc.ledger[exp.paid_by_member_id].net_minor += exp.settle_amount_minor;
-    }
-
+    acc.nets[exp.paid_by_member_id] += exp.settle_amount_minor;
     for (const sp of exp.splits) {
-      if (acc.ledger[sp.member_id]) {
-        acc.ledger[sp.member_id].owed_minor += sp.share_minor;
-        acc.ledger[sp.member_id].net_minor -= sp.share_minor;
-      }
-      if (sp.member_id !== exp.paid_by_member_id && sp.share_minor !== 0) {
-        addPairDebt(acc.pairNet, sp.member_id, exp.paid_by_member_id, sp.share_minor);
-      }
+      acc.nets[sp.member_id] -= sp.share_minor;
     }
   }
 
   for (const st of settlements) {
     if (st.voided_at) continue;
-    const acc = getAcc(st.currency);
-    if (acc.ledger[st.from_member_id]) {
-      acc.ledger[st.from_member_id].settled_out_minor += st.amount_minor;
-      acc.ledger[st.from_member_id].net_minor += st.amount_minor;
-    }
-    if (acc.ledger[st.to_member_id]) {
-      acc.ledger[st.to_member_id].settled_in_minor += st.amount_minor;
-      acc.ledger[st.to_member_id].net_minor -= st.amount_minor;
-    }
-    addPairDebt(acc.pairNet, st.from_member_id, st.to_member_id, -st.amount_minor);
+    const { nets } = getAcc(st.currency);
+    nets[st.from_member_id] += st.amount_minor;
+    nets[st.to_member_id] -= st.amount_minor;
   }
-
-  const unallocatedByCurrency = computeUnallocatedPaidByCurrency(settlements);
 
   const availOrder = new Map<string, number>();
   group.available_currencies.forEach((c, idx) => availOrder.set(c.trim().toUpperCase(), idx));
@@ -631,7 +519,7 @@ function computeLedgerState(
     return cmpCodepoint(a, b);
   });
 
-  const enrichTransfer = (t: SimpleTransfer, mode: UnifiedTransferMode): SuggestedTransfer => {
+  const enrichTransfer = (t: SimpleTransfer): SuggestedTransfer => {
     const fromM = memberById.get(t.from_member_id);
     const toM = memberById.get(t.to_member_id);
     return {
@@ -644,14 +532,12 @@ function computeLedgerState(
       currency: t.currency,
       amount_minor: t.amount_minor,
       formatted: formatMinor(t.amount_minor, t.currency),
-      mode,
     };
   };
 
   const currencySections: CurrencyBalances[] = [];
-  const memberLedgerByCurrency: Record<string, Record<string, MemberCurrencyLedger>> = {};
+  const netsByCurrency: Record<string, Record<string, number>> = {};
   const totalSpendByCurrency: Record<string, number> = {};
-  const directDebtByCurrency: Record<string, Map<string, number>> = {};
 
   // Unified summary accumulators
   const unifiedCurrencyNetsByMember = new Map<string, UnifiedCurrencyNet[]>();
@@ -670,31 +556,14 @@ function computeLedgerState(
 
   for (const cur of sortedCurrencies) {
     const acc = accumulators.get(cur)!;
-    const netByMember: Record<string, number> = {};
-    let conservationSum = 0;
-
-    for (const m of members) {
-      const net = acc.ledger[m.id]?.net_minor ?? 0;
-      netByMember[m.id] = net;
-      conservationSum += net;
-    }
-
-    if (conservationSum !== 0) {
-      throw new Error(`Ledger conservation violated in ${cur}: SUM(net)=${conservationSum}`);
-    }
-
-    memberLedgerByCurrency[cur] = acc.ledger;
+    const netByMember = acc.nets;
+    netsByCurrency[cur] = netByMember;
     if (acc.totalSpendMinor > 0) {
       totalSpendByCurrency[cur] = acc.totalSpendMinor;
     }
-    directDebtByCurrency[cur] = acc.pairNet;
 
-    const simplifiedRaw = computeSimplifiedTransfers(cur, netByMember);
-    const directRaw = computeDirectTransfers(cur, acc.pairNet);
-
-    const simplifiedTransfers = simplifiedRaw.map((t) => enrichTransfer(t, 'simplified'));
-    const directTransfers = directRaw.map((t) => enrichTransfer(t, 'direct'));
-    const activeTransfers = simplifyDebts ? simplifiedTransfers : directTransfers;
+    // Throws if the nets don't sum to zero.
+    const transfers = computeSimplifiedTransfers(cur, netByMember).map(enrichTransfer);
 
     const memberBalances: MemberBalance[] = members.map((m) => {
       const net = netByMember[m.id] ?? 0;
@@ -707,56 +576,12 @@ function computeLedgerState(
       };
     });
 
-    const unsettledSplits: UnsettledSplitItem[] = [];
-    for (const exp of expenses) {
-      if (exp.deleted_at) continue;
-      if (exp.settle_currency.trim().toUpperCase() !== cur) continue;
-      const toM = memberById.get(exp.paid_by_member_id);
-      for (const sp of exp.splits) {
-        if (sp.member_id === exp.paid_by_member_id) continue;
-        const remaining = sp.share_minor - sp.settled_minor;
-        if (remaining <= 0) continue;
-        if (
-          isSplitClearedByLedger(
-            cur,
-            sp.member_id,
-            exp.paid_by_member_id,
-            netByMember,
-            unallocatedByCurrency,
-          )
-        ) {
-          continue;
-        }
-        const fromM = memberById.get(sp.member_id);
-        unsettledSplits.push({
-          expense_id: exp.id,
-          title: exp.title,
-          expense_date: exp.expense_date,
-          currency: cur,
-          from_member_id: sp.member_id,
-          from_name: fromM?.display_name ?? sp.member_name ?? 'Member',
-          to_member_id: exp.paid_by_member_id,
-          to_name: toM?.display_name ?? 'Member',
-          to_payment_method: toM?.payment_method ?? '',
-          to_payment_handle: toM?.payment_handle ?? '',
-          share_minor: sp.share_minor,
-          settled_minor: sp.settled_minor,
-          remaining_minor: remaining,
-          formatted: formatMinor(remaining, cur),
-        });
-      }
-    }
-
     currencySections.push({
       currency: cur,
       total_spend_minor: acc.totalSpendMinor,
       total_spend_formatted: formatMinor(acc.totalSpendMinor, cur),
       member_balances: memberBalances,
-      transfers: activeTransfers.map((t) => ({ ...t })),
-      simplified_transfers: simplifiedTransfers,
-      pairwise_transfers: directTransfers.map((t) => ({ ...t })),
-      direct_transfers: directTransfers,
-      unsettled_splits: unsettledSplits,
+      transfers,
     });
 
     // Convert currency balances into default_currency ('USD') for unified_summary
@@ -808,7 +633,7 @@ function computeLedgerState(
       }
     }
 
-    for (const tr of activeTransfers) {
+    for (const tr of transfers) {
       const convMinor = isDef
         ? tr.amount_minor
         : defCur === 'USD'
@@ -828,7 +653,6 @@ function computeLedgerState(
           formatted: tr.formatted ?? formatMinor(tr.amount_minor, tr.currency),
           converted_minor: convMinor,
           converted_formatted: convFormatted,
-          mode: transferMode,
         });
       }
 
@@ -843,7 +667,6 @@ function computeLedgerState(
           formatted: tr.formatted ?? formatMinor(tr.amount_minor, tr.currency),
           converted_minor: convMinor,
           converted_formatted: convFormatted,
-          mode: transferMode,
         });
       }
     }
@@ -883,80 +706,12 @@ function computeLedgerState(
   return {
     balances: {
       group_id: group.id,
-      simplify_debts: simplifyDebts,
       currencies: currencySections,
       unified_summary: unifiedSummary,
     },
-    memberLedgerByCurrency,
+    netsByCurrency,
     totalSpendByCurrency,
-    directDebtByCurrency,
-    unallocatedByCurrency,
   };
-}
-
-/* ── FIFO pairwise settlement allocation (mirrors internal/split/ledger.go) ── */
-
-function allocatePairwiseSettlement(
-  expenses: readonly Expense[],
-  fromMemberId: string,
-  toMemberId: string,
-  currency: string,
-  amountMinor: number,
-): Array<{ expense_id: string; member_id: string; amount_minor: number }> {
-  if (amountMinor <= 0 || !fromMemberId || !toMemberId || fromMemberId === toMemberId) {
-    return [];
-  }
-  const normCur = currency.trim().toUpperCase();
-
-  interface Candidate {
-    expenseId: string;
-    memberId: string;
-    expenseDate: string;
-    createdAt: string;
-    remaining: number;
-  }
-
-  const candidates: Candidate[] = [];
-  for (const exp of expenses) {
-    if (exp.deleted_at) continue;
-    if (exp.settle_currency.trim().toUpperCase() !== normCur) continue;
-    if (exp.paid_by_member_id !== toMemberId) continue;
-
-    for (const sp of exp.splits) {
-      if (sp.member_id !== fromMemberId) continue;
-      const remaining = sp.share_minor - sp.settled_minor;
-      if (remaining <= 0) continue;
-      candidates.push({
-        expenseId: exp.id,
-        memberId: sp.member_id,
-        expenseDate: exp.expense_date,
-        createdAt: exp.created_at,
-        remaining,
-      });
-    }
-  }
-
-  candidates.sort((a, b) => {
-    const dateCmp = cmpCodepoint(a.expenseDate, b.expenseDate);
-    if (dateCmp !== 0) return dateCmp;
-    const createdCmp = cmpCodepoint(a.createdAt, b.createdAt);
-    if (createdCmp !== 0) return createdCmp;
-    return cmpCodepoint(a.expenseId, b.expenseId);
-  });
-
-  const allocations: Array<{ expense_id: string; member_id: string; amount_minor: number }> = [];
-  let budget = amountMinor;
-  for (const c of candidates) {
-    if (budget <= 0) break;
-    const take = Math.min(budget, c.remaining);
-    allocations.push({
-      expense_id: c.expenseId,
-      member_id: c.memberId,
-      amount_minor: take,
-    });
-    budget -= take;
-  }
-  return allocations;
 }
 
 /* ── Curated seed scenarios (faithful to Opus 5.6) ────────────────────── */
@@ -971,7 +726,7 @@ interface ScenarioState {
   demoAction: DemoActionScript;
   group: Group;
   members: GroupMember[];
-  expenses: Expense[];
+  expenses: StoredExpense[];
   settlements: Settlement[];
 }
 
@@ -1012,7 +767,7 @@ function buildSeedExpense(opts: {
   participantIds?: string[];
   exactShares?: Record<string, number>;
   bpsShares?: Record<string, number>;
-}): Expense {
+}): StoredExpense {
   let shareMap: Record<string, number>;
   let inputMap: Record<string, number> | null = null;
   let splitScope: SplitScope = 'selected_members';
@@ -1037,15 +792,13 @@ function buildSeedExpense(opts: {
     splitScope = 'selected_members';
   }
 
-  const splits: ExpenseSplit[] = Object.keys(shareMap)
+  const splits: StoredSplit[] = Object.keys(shareMap)
     .sort(cmpCodepoint)
     .map((memberId) => ({
       expense_id: opts.id,
       member_id: memberId,
       share_minor: shareMap[memberId],
       input_value_minor: inputMap ? (inputMap[memberId] ?? null) : null,
-      settled_minor: 0,
-      settled_at: null,
       member_name: opts.memberMap.get(memberId)?.display_name ?? 'Member',
     }));
 
@@ -1083,7 +836,7 @@ function createTokyoScenario(): ScenarioState {
   const memberMap = new Map(members.map((m) => [m.id, m]));
   const allIds = members.map((m) => m.id);
 
-  const expenses: Expense[] = [
+  const expenses: StoredExpense[] = [
     buildSeedExpense({
       id: 'exp-tokyo-1',
       groupId,
@@ -1198,7 +951,6 @@ function createTokyoScenario(): ScenarioState {
     default_currency: 'USD',
     available_currencies: ['JPY', 'USD', 'CAD'],
     default_split_type: 'equal',
-    simplify_debts: true,
     created_by: 'u-demo-m-you',
     created_at: createdAt,
     members,
@@ -1251,13 +1003,6 @@ function createNightScenario(): ScenarioState {
     exactShares: { 'm-you': 2500, 'm-alex': 2500, 'm-priya': 1500, 'm-devon': 1500 },
   });
 
-  const jazzSettledAt = '2026-06-12T22:45:00Z';
-  const youJazzSplit = jazzExpense.splits.find((sp) => sp.member_id === 'm-you');
-  if (youJazzSplit) {
-    youJazzSplit.settled_minor = 2500;
-    youJazzSplit.settled_at = jazzSettledAt;
-  }
-
   const settlements: Settlement[] = [
     {
       id: 'stl-night-1',
@@ -1266,24 +1011,16 @@ function createNightScenario(): ScenarioState {
       to_member_id: 'm-devon',
       currency: 'USD',
       amount_minor: 2500,
-      mode: 'expense_split',
+      expense_id: 'exp-night-3',
       payment_method: 'cashapp',
       note: 'Jazz club cover',
       created_by: 'u-demo-m-you',
-      created_at: jazzSettledAt,
+      created_at: '2026-06-12T22:45:00Z',
       voided_at: null,
-      allocations: [
-        {
-          settlement_id: 'stl-night-1',
-          expense_id: jazzExpense.id,
-          member_id: 'm-you',
-          amount_minor: 2500,
-        },
-      ],
     },
   ];
 
-  const expenses: Expense[] = [
+  const expenses: StoredExpense[] = [
     buildSeedExpense({
       id: 'exp-night-1',
       groupId,
@@ -1347,7 +1084,6 @@ function createNightScenario(): ScenarioState {
     default_currency: 'USD',
     available_currencies: ['USD'],
     default_split_type: 'equal',
-    simplify_debts: true,
     created_by: 'u-demo-m-you',
     created_at: createdAt,
     members,
@@ -1390,10 +1126,7 @@ function cloneScenarioState(s: ScenarioState): ScenarioState {
       ...e,
       splits: e.splits.map((sp) => ({ ...sp })),
     })),
-    settlements: s.settlements.map((st) => ({
-      ...st,
-      allocations: st.allocations ? st.allocations.map((a) => ({ ...a })) : undefined,
-    })),
+    settlements: s.settlements.map((st) => ({ ...st })),
   };
 }
 
@@ -1428,6 +1161,10 @@ export function createLandingDemoStore(
       activeState.settlements,
       activeState.today,
     ),
+  );
+
+  let expensesWithPaid = $derived(
+    activeState.expenses.map((e) => withPaidMinor(e, activeState.settlements)),
   );
 
   let groupWithTotals = $derived.by<Group>(() => ({
@@ -1506,8 +1243,7 @@ export function createLandingDemoStore(
     splitType: SplitType,
     splitScope: SplitScope | undefined,
     rawSplits: CreateExpenseInput['splits'],
-    existingSplitsByMember?: Map<string, ExpenseSplit>,
-  ): { splits: ExpenseSplit[]; splitScope: SplitScope } {
+  ): { splits: StoredSplit[]; splitScope: SplitScope } {
     const memberById = new Map(activeState.members.map((m) => [m.id, m]));
     const allMemberIds = activeState.members.map((m) => m.id);
 
@@ -1554,33 +1290,17 @@ export function createLandingDemoStore(
       throw new Error(`Unsupported split type "${String(splitType)}".`);
     }
 
-    const splits: ExpenseSplit[] = Object.keys(shareMap)
+    const splits: StoredSplit[] = Object.keys(shareMap)
       .sort(cmpCodepoint)
-      .map((memberId) => {
-        const prev = existingSplitsByMember?.get(memberId);
-        return {
-          expense_id: expenseId,
-          member_id: memberId,
-          share_minor: shareMap[memberId],
-          input_value_minor: inputMap ? (inputMap[memberId] ?? null) : null,
-          settled_minor: prev?.settled_minor ?? 0,
-          settled_at: prev?.settled_at ?? null,
-          member_name: memberById.get(memberId)?.display_name ?? 'Member',
-        };
-      });
+      .map((memberId) => ({
+        expense_id: expenseId,
+        member_id: memberId,
+        share_minor: shareMap[memberId],
+        input_value_minor: inputMap ? (inputMap[memberId] ?? null) : null,
+        member_name: memberById.get(memberId)?.display_name ?? 'Member',
+      }));
 
     return { splits, splitScope: resolvedScope };
-  }
-
-  function expenseHasActiveSettlements(expense: Expense): boolean {
-    if (expense.splits.some((sp) => sp.settled_minor > 0)) {
-      return true;
-    }
-    return activeState.settlements.some(
-      (st) =>
-        !st.voided_at &&
-        (st.allocations ?? []).some((alloc) => alloc.expense_id === expense.id && alloc.amount_minor > 0),
-    );
   }
 
   function switchScenario(
@@ -1622,7 +1342,7 @@ export function createLandingDemoStore(
     );
 
     const nowIso = new Date().toISOString();
-    const expense: Expense = {
+    const expense: StoredExpense = {
       id: expenseId,
       group_id: activeState.group.id,
       title,
@@ -1661,7 +1381,7 @@ export function createLandingDemoStore(
     lastAddedExpenseId = expense.id;
     persistScenario();
     showToast(`Added ${title}`, { undoable: true, kind: 'success' });
-    return expense;
+    return withPaidMinor(expense, activeState.settlements);
   }
 
   function updateExpense(id: string, input: UpdateExpenseInput): Expense {
@@ -1670,7 +1390,6 @@ export function createLandingDemoStore(
       throw new Error('Expense not found.');
     }
     const existing = activeState.expenses[idx];
-    const hasSettlements = expenseHasActiveSettlements(existing);
 
     const title = input.title !== undefined ? input.title.trim() : existing.title;
     if (!title) {
@@ -1705,17 +1424,7 @@ export function createLandingDemoStore(
       input.paid_by_member_id !== undefined ? input.paid_by_member_id : existing.paid_by_member_id;
     resolveMemberOrThrow(paidByMemberId, 'Payer');
 
-    if (hasSettlements) {
-      if (paidByMemberId !== existing.paid_by_member_id) {
-        throw new Error('Expense has recorded settlements; payer cannot be changed.');
-      }
-      if (settleCurrency !== existing.settle_currency) {
-        throw new Error('Expense has recorded settlements; currency cannot be changed.');
-      }
-    }
-
     const splitType = input.split_type ?? existing.split_type;
-    const existingSplitsByMember = new Map(existing.splits.map((sp) => [sp.member_id, sp]));
 
     let nextSplits = existing.splits.map((sp) => ({ ...sp }));
     let nextSplitScope = input.split_scope ?? existing.split_scope;
@@ -1741,35 +1450,12 @@ export function createLandingDemoStore(
         splitType,
         input.split_scope ?? (input.split_type === 'equal' ? existing.split_scope : undefined),
         splitInputs,
-        existingSplitsByMember,
       );
       nextSplits = built.splits;
       nextSplitScope = built.splitScope;
     }
 
-    // Never silently clamp settled_minor: reject dropping settled participants or lowering share below settled_minor.
-    if (hasSettlements) {
-      const nextByMember = new Map(nextSplits.map((sp) => [sp.member_id, sp]));
-      for (const oldSp of existing.splits) {
-        if (oldSp.settled_minor <= 0) continue;
-        const newSp = nextByMember.get(oldSp.member_id);
-        if (!newSp) {
-          throw new Error(
-            'Expense has recorded settlements; settled participants cannot be removed.',
-          );
-        }
-        if (newSp.share_minor < oldSp.settled_minor) {
-          throw new Error(
-            `Expense has recorded settlements; share cannot be lower than ${formatMinor(oldSp.settled_minor, settleCurrency)}.`,
-          );
-        }
-        newSp.settled_minor = oldSp.settled_minor;
-        newSp.settled_at =
-          newSp.settled_minor >= newSp.share_minor ? (oldSp.settled_at ?? new Date().toISOString()) : null;
-      }
-    }
-
-    const updated: Expense = {
+    const updated: StoredExpense = {
       ...existing,
       title,
       paid_currency: paidCurrency,
@@ -1804,7 +1490,7 @@ export function createLandingDemoStore(
     };
     persistScenario();
     showToast(`Updated ${updated.title}`, { undoable: true, kind: 'success' });
-    return updated;
+    return withPaidMinor(updated, activeState.settlements);
   }
 
   function deleteExpense(id: string): void {
@@ -1812,12 +1498,6 @@ export function createLandingDemoStore(
     if (!existing) {
       throw new Error('Expense not found.');
     }
-    if (expenseHasActiveSettlements(existing)) {
-      throw new Error(
-        'Cannot delete an expense with recorded settlements. Void the settlement first.',
-      );
-    }
-
     const nextExpenses = activeState.expenses.filter((e) => e.id !== id);
     computeLedgerState(
       activeState.group,
@@ -1841,192 +1521,67 @@ export function createLandingDemoStore(
 
   function recordSettlement(input: CreateSettlementInput): Settlement {
     const fromMember = resolveMemberOrThrow(input.from_member_id, 'Payer');
-    const currentLedger = computed;
-    const nowIso = new Date().toISOString();
-    const settlementId = `stl-demo-${++settleSeq}`;
-
-    let toMemberId: string;
-    let currency: string;
-    let amountMinor: number;
-    let allocations: SettlementSplitAllocation[] = [];
-    let nextExpenses = activeState.expenses.map((e) => ({
-      ...e,
-      splits: e.splits.map((sp) => ({ ...sp })),
-    }));
-
-    if (input.mode === 'expense_split') {
-      if (!input.expense_id) {
-        throw new Error('An expense ID is required to settle an expense share.');
-      }
-      const exp = nextExpenses.find((e) => e.id === input.expense_id && !e.deleted_at);
-      if (!exp) {
-        throw new Error('Expense not found.');
-      }
-      toMemberId = input.to_member_id || exp.paid_by_member_id;
-      if (toMemberId !== exp.paid_by_member_id) {
-        throw new Error('Expense share settlement must pay the member who paid for the expense.');
-      }
-      if (toMemberId === fromMember.id) {
-        throw new Error('Cannot record a settlement to yourself.');
-      }
-
-      const targetSplit = exp.splits.find((sp) => sp.member_id === fromMember.id);
-      if (!targetSplit) {
-        throw new Error(`${fromMember.display_name} does not have a share on this expense.`);
-      }
-
-      currency = exp.settle_currency.trim().toUpperCase();
-      const remaining = targetSplit.share_minor - targetSplit.settled_minor;
-      if (remaining <= 0) {
-        throw new Error('This expense share is already settled.');
-      }
-
-      const curLedger = currentLedger.memberLedgerByCurrency[currency];
-      const netFrom = curLedger?.[fromMember.id]?.net_minor ?? 0;
-      const netTo = curLedger?.[toMemberId]?.net_minor ?? 0;
-      const unallocFrom = currentLedger.unallocatedByCurrency[currency]?.[fromMember.id] ?? 0;
-
-      if (netFrom >= 0 && (netTo <= 0 || unallocFrom > 0)) {
-        throw new Error(
-          `No remaining net balance owed in ${currency} — already offset by group balances.`,
-        );
-      }
-
-      const netCap = netFrom < 0 && -netFrom < remaining ? -netFrom : remaining;
-      amountMinor = input.amount_minor ?? netCap;
-      assertPositiveMinor(amountMinor, 'Settlement amount');
-
-      if (amountMinor > remaining) {
-        throw new Error(
-          `Settlement exceeds remaining share of ${formatMinor(remaining, currency)}.`,
-        );
-      }
-      if (netFrom < 0 && amountMinor > -netFrom) {
-        throw new Error(
-          `Settlement exceeds remaining net balance of ${formatMinor(-netFrom, currency)}.`,
-        );
-      }
-
-      targetSplit.settled_minor += amountMinor;
-      if (targetSplit.settled_minor >= targetSplit.share_minor) {
-        targetSplit.settled_at = nowIso;
-      }
-
-      allocations = [
-        {
-          settlement_id: settlementId,
-          expense_id: exp.id,
-          member_id: fromMember.id,
-          amount_minor: amountMinor,
-        },
-      ];
-    } else {
-      if (!input.to_member_id) {
-        throw new Error('Recipient member is required.');
-      }
-      toMemberId = input.to_member_id;
-      if (toMemberId === fromMember.id) {
-        throw new Error('Cannot record a settlement to yourself.');
-      }
-      const toMemberCheck = resolveMemberOrThrow(toMemberId, 'Recipient');
-
-      currency = (input.currency || activeState.group.default_currency).trim().toUpperCase();
-      const curLedger = currentLedger.memberLedgerByCurrency[currency];
-      if (!curLedger) {
-        throw new Error(`No outstanding balance in ${currency}.`);
-      }
-
-      let maxCap: number;
-      if (activeState.group.simplify_debts) {
-        const netFrom = curLedger[fromMember.id]?.net_minor ?? 0;
-        const netTo = curLedger[toMemberId]?.net_minor ?? 0;
-        if (netFrom >= 0) {
-          throw new Error(`${fromMember.display_name} does not owe anything in ${currency}.`);
-        }
-        if (netTo <= 0) {
-          throw new Error(`${toMemberCheck.display_name} is not owed anything in ${currency}.`);
-        }
-        maxCap = Math.min(-netFrom, netTo);
-      } else {
-        const pairNet = currentLedger.directDebtByCurrency[currency];
-        const directDebt =
-          cmpCodepoint(fromMember.id, toMemberId) < 0
-            ? (pairNet?.get(makePairKey(fromMember.id, toMemberId)) ?? 0)
-            : -(pairNet?.get(makePairKey(toMemberId, fromMember.id)) ?? 0);
-        if (directDebt <= 0) {
-          throw new Error(`No balance owed to ${toMemberCheck.display_name} in ${currency}.`);
-        }
-        maxCap = directDebt;
-      }
-
-      amountMinor = input.amount_minor ?? maxCap;
-      assertPositiveMinor(amountMinor, 'Settlement amount');
-
-      if (amountMinor > maxCap) {
-        throw new Error(
-          `That's more than the ${formatMinor(maxCap, currency)} owed.`,
-        );
-      }
-
-      const rawAllocs = allocatePairwiseSettlement(
-        nextExpenses,
-        fromMember.id,
-        toMemberId,
-        currency,
-        amountMinor,
-      );
-
-      for (const alloc of rawAllocs) {
-        const exp = nextExpenses.find((e) => e.id === alloc.expense_id);
-        const sp = exp?.splits.find((s) => s.member_id === alloc.member_id);
-        if (sp) {
-          sp.settled_minor += alloc.amount_minor;
-          if (sp.settled_minor >= sp.share_minor) {
-            sp.settled_at = nowIso;
-          }
-        }
-        allocations.push({
-          settlement_id: settlementId,
-          expense_id: alloc.expense_id,
-          member_id: alloc.member_id,
-          amount_minor: alloc.amount_minor,
-        });
-      }
+    const inputCurrency = input.currency?.trim().toUpperCase();
+    const expense = input.expense_id
+      ? expensesWithPaid.find((e) => e.id === input.expense_id && !e.deleted_at)
+      : undefined;
+    if (input.expense_id && !expense) {
+      throw new Error('Expense not found.');
     }
 
+    const toMemberId = expense ? expense.paid_by_member_id : (input.to_member_id ?? '');
+    const currency = expense?.settle_currency ?? inputCurrency ?? activeState.group.default_currency;
+    if (expense && input.to_member_id && input.to_member_id !== toMemberId) {
+      throw new Error('A payment for an expense must go to the member who paid for it.');
+    }
+    if (expense && inputCurrency && inputCurrency !== currency) {
+      throw new Error(`A payment for this expense must be in ${currency}.`);
+    }
     const toMember = resolveMemberOrThrow(toMemberId, 'Recipient');
+    if (toMember.id === fromMember.id) {
+      throw new Error('Cannot record a settlement to yourself.');
+    }
+
+    let maxAllowed: number;
+    if (expense) {
+      const split = expense.splits.find((sp) => sp.member_id === fromMember.id);
+      if (!split) {
+        throw new Error(`${fromMember.display_name} does not have a share on this expense.`);
+      }
+      maxAllowed = split.share_minor - split.paid_minor;
+    } else {
+      const nets = computed.netsByCurrency[currency] ?? {};
+      maxAllowed = Math.min(-(nets[fromMember.id] ?? 0), nets[toMember.id] ?? 0);
+    }
+    if (maxAllowed <= 0) {
+      throw new DemoSettlementError('ALREADY_SETTLED', 'Nothing left to pay.');
+    }
+    const amountMinor = input.amount_minor ?? maxAllowed;
+    assertPositiveMinor(amountMinor, 'Settlement amount');
+    if (amountMinor > maxAllowed) {
+      throw new DemoSettlementError(
+        'OVERPAYMENT',
+        `That's more than the ${formatMinor(maxAllowed, currency)} left to pay.`,
+      );
+    }
 
     const settlement: Settlement = {
-      id: settlementId,
+      id: `stl-demo-${++settleSeq}`,
       group_id: activeState.group.id,
       from_member_id: fromMember.id,
       to_member_id: toMember.id,
       currency,
       amount_minor: amountMinor,
-      mode: input.mode,
+      expense_id: expense?.id ?? null,
       payment_method: input.payment_method,
       note: input.note?.trim() || null,
       created_by: 'u-demo-m-you',
-      created_at: nowIso,
+      created_at: new Date().toISOString(),
       voided_at: null,
-      allocations,
     };
-
-    const nextSettlements = [settlement, ...activeState.settlements];
-    computeLedgerState(
-      activeState.group,
-      activeState.members,
-      nextExpenses,
-      nextSettlements,
-      activeState.today,
-    );
 
     pushUndoSnapshot();
-    activeState = {
-      ...activeState,
-      expenses: nextExpenses,
-      settlements: nextSettlements,
-    };
+    activeState = { ...activeState, settlements: [settlement, ...activeState.settlements] };
     persistScenario();
 
     const toLabel = toMember.id === 'm-you' ? 'you' : toMember.display_name;
@@ -2034,51 +1589,21 @@ export function createLandingDemoStore(
       `${fromMember.display_name} paid ${toLabel} ${formatMinor(amountMinor, currency)}`,
       { undoable: true, kind: 'success' },
     );
-
     return settlement;
   }
 
   function voidSettlement(id: string): void {
-    const idx = activeState.settlements.findIndex((s) => s.id === id && !s.voided_at);
-    if (idx === -1) {
+    if (!activeState.settlements.some((s) => s.id === id && !s.voided_at)) {
       throw new Error('Settlement not found or already voided.');
     }
-    const target = activeState.settlements[idx];
-    const nowIso = new Date().toISOString();
-
-    const nextExpenses = activeState.expenses.map((e) => ({
-      ...e,
-      splits: e.splits.map((sp) => ({ ...sp })),
-    }));
-
-    for (const alloc of target.allocations ?? []) {
-      const exp = nextExpenses.find((e) => e.id === alloc.expense_id);
-      const sp = exp?.splits.find((s) => s.member_id === alloc.member_id);
-      if (sp) {
-        sp.settled_minor = Math.max(0, sp.settled_minor - alloc.amount_minor);
-        if (sp.settled_minor < sp.share_minor) {
-          sp.settled_at = null;
-        }
-      }
-    }
-
-    const nextSettlements = activeState.settlements.map((s, i) =>
-      i === idx ? { ...s, voided_at: nowIso } : s,
-    );
-
-    computeLedgerState(
-      activeState.group,
-      activeState.members,
-      nextExpenses,
-      nextSettlements,
-      activeState.today,
-    );
+    const voidedAt = new Date().toISOString();
 
     pushUndoSnapshot();
     activeState = {
       ...activeState,
-      expenses: nextExpenses,
-      settlements: nextSettlements,
+      settlements: activeState.settlements.map((s) =>
+        s.id === id ? { ...s, voided_at: voidedAt } : s,
+      ),
     };
     persistScenario();
     showToast('Settlement voided', { undoable: true, kind: 'info' });
@@ -2140,16 +1665,13 @@ export function createLandingDemoStore(
       return 'u-demo-m-you';
     },
     get expenses() {
-      return activeState.expenses;
+      return expensesWithPaid;
     },
     get settlements() {
       return activeState.settlements;
     },
     get balances() {
       return computed.balances;
-    },
-    get memberLedgerByCurrency() {
-      return computed.memberLedgerByCurrency;
     },
     get totalSpendByCurrency() {
       return computed.totalSpendByCurrency;

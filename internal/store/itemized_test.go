@@ -286,7 +286,7 @@ func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
 	}
 }
 
-func TestItemizedSettlementGuardAndStability(t *testing.T) {
+func TestItemizedPaidShareStaysEditable(t *testing.T) {
 	ctx := context.Background()
 	env := setupItemizedTestEnv(t)
 
@@ -318,7 +318,7 @@ func TestItemizedSettlementGuardAndStability(t *testing.T) {
 	}
 
 	// Alice settles her exact share immediately!
-	_, _, err = env.s.CreateExpenseSplitSettlement(ctx, CreateExpenseSplitSettlementInput{
+	_, err = env.s.CreateSettlement(ctx, CreateSettlementInput{
 		GroupID:       env.groupID,
 		ExpenseID:     detail.Expense.ID,
 		FromMemberID:  env.aliceMemID,
@@ -326,10 +326,10 @@ func TestItemizedSettlementGuardAndStability(t *testing.T) {
 		CreatedBy:     env.bobUserID,
 	})
 	if err != nil {
-		t.Fatalf("CreateExpenseSplitSettlement for Alice failed: %v", err)
+		t.Fatalf("CreateSettlement for Alice failed: %v", err)
 	}
 
-	// 1. Bob claims the UNRELATED unclaimed Steak -> MUST SUCCEED without disturbing Alice's settled share!
+	// 1. Bob claims the UNRELATED unclaimed Steak -> MUST SUCCEED without disturbing Alice's paid share!
 	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, steakID, SetItemClaimsInput{
 		MemberID: env.bobMemID,
 		On:       boolPtr(true),
@@ -338,41 +338,38 @@ func TestItemizedSettlementGuardAndStability(t *testing.T) {
 		t.Fatalf("Bob claiming unrelated item must succeed, got: %v", err)
 	}
 	aliceSplitAfter := splitMap(detail.Expense.Splits)[env.aliceMemID]
-	if aliceSplitAfter.ShareMinor != aliceShareBefore || aliceSplitAfter.SettledMinor != aliceShareBefore {
-		t.Fatalf("Alice's settled split changed: got share=%d settled=%d, want %d",
-			aliceSplitAfter.ShareMinor, aliceSplitAfter.SettledMinor, aliceShareBefore)
+	if aliceSplitAfter.ShareMinor != aliceShareBefore || aliceSplitAfter.PaidMinor != aliceShareBefore {
+		t.Fatalf("Alice's paid split changed: got share=%d paid=%d, want %d",
+			aliceSplitAfter.ShareMinor, aliceSplitAfter.PaidMinor, aliceShareBefore)
 	}
 
-	// 2. Trying to unclaim Alice from Salmon MUST fail with ErrExpenseHasSettlements (409)!
-	_, err = env.s.SetItemClaims(ctx, detail.Expense.ID, salmonID, SetItemClaimsInput{
-		MemberID: env.aliceMemID,
-		On:       boolPtr(false),
-	})
-	if !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements when unclaiming settled Alice, got %v", err)
-	}
-
-	// 3. Trying to split Alice's Salmon with Josh (lowering Alice's share) MUST fail with ErrExpenseHasSettlements!
-	_, err = env.s.SetItemClaims(ctx, detail.Expense.ID, salmonID, SetItemClaimsInput{
+	// 2. Josh joins Alice on the Salmon -> her share drops below what she paid, and the payment stands.
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, salmonID, SetItemClaimsInput{
 		MemberID: env.joshMemID,
 		On:       boolPtr(true),
 	})
-	if !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements when diluting settled Alice's item, got %v", err)
+	if err != nil {
+		t.Fatalf("splitting a paid item: %v", err)
+	}
+	aliceSplit := splitMap(detail.Expense.Splits)[env.aliceMemID]
+	if aliceSplit.ShareMinor >= aliceShareBefore || aliceSplit.PaidMinor != aliceShareBefore {
+		t.Fatalf("got share=%d paid=%d, want share below %d and paid %d", aliceSplit.ShareMinor, aliceSplit.PaidMinor, aliceShareBefore, aliceShareBefore)
 	}
 
-	// 4. Trying to change payer while settlements exist MUST fail with ErrExpenseHasSettlements!
-	_, err = env.s.UpdateItemizedExpense(ctx, detail.Expense.ID, UpdateItemizedExpenseInput{
-		PaidByMemberID: strPtr(env.joshMemID),
-	})
-	if !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements when changing payer on settled expense, got %v", err)
+	// 3. The paid item can be deleted. Alice then has no share, and is owed back what she paid.
+	detail, err = env.s.DeleteExpenseItem(ctx, detail.Expense.ID, salmonID)
+	if err != nil {
+		t.Fatalf("deleting a paid item: %v", err)
 	}
-
-	// 5. Trying to delete Alice's settled item MUST fail with ErrExpenseHasSettlements!
-	_, err = env.s.DeleteExpenseItem(ctx, detail.Expense.ID, salmonID)
-	if !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements when deleting settled member's item, got %v", err)
+	if _, stillThere := splitMap(detail.Expense.Splits)[env.aliceMemID]; stillThere {
+		t.Fatalf("expected Alice to have no share, got %+v", detail.Expense.Splits)
+	}
+	balances, err := loadGroupBalancesWithExec(ctx, env.s.DB(), env.groupID)
+	if err != nil {
+		t.Fatalf("load balances: %v", err)
+	}
+	if got := balances["USD"].NetByMember[env.aliceMemID]; got != aliceShareBefore {
+		t.Fatalf("Alice net = %d, want %d owed back", got, aliceShareBefore)
 	}
 }
 

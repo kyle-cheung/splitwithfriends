@@ -381,19 +381,11 @@ func BackfillEqualExpense(expense domain.Expense, newMemberID string) ([]domain.
 
 	members := make([]string, 0, len(expense.Splits)+1)
 	seen := make(map[string]struct{}, len(expense.Splits)+1)
-	var payerOldSplit *domain.ExpenseSplit
 
 	for i := range expense.Splits {
 		sp := expense.Splits[i]
 		if sp.MemberID == newMemberID {
 			return cloneSplits(expense.Splits), false, nil
-		}
-		if sp.MemberID != expense.PaidByMemberID && sp.SettledMinor > 0 {
-			return cloneSplits(expense.Splits), false, nil
-		}
-		if sp.MemberID == expense.PaidByMemberID {
-			cp := sp
-			payerOldSplit = &cp
 		}
 		if _, dup := seen[sp.MemberID]; !dup {
 			seen[sp.MemberID] = struct{}{}
@@ -409,19 +401,6 @@ func BackfillEqualExpense(expense domain.Expense, newMemberID string) ([]domain.
 
 	for i := range recalculated {
 		recalculated[i].ExpenseID = expense.ID
-		if payerOldSplit != nil && recalculated[i].MemberID == expense.PaidByMemberID && payerOldSplit.SettledMinor > 0 {
-			if payerOldSplit.ShareMinor > 0 && payerOldSplit.SettledMinor >= payerOldSplit.ShareMinor {
-				recalculated[i].SettledMinor = recalculated[i].ShareMinor
-				if payerOldSplit.SettledAt != nil {
-					t := *payerOldSplit.SettledAt
-					recalculated[i].SettledAt = &t
-				}
-			} else if payerOldSplit.SettledMinor <= recalculated[i].ShareMinor {
-				recalculated[i].SettledMinor = payerOldSplit.SettledMinor
-			} else {
-				recalculated[i].SettledMinor = recalculated[i].ShareMinor
-			}
-		}
 	}
 
 	return recalculated, true, nil
@@ -437,10 +416,6 @@ func cloneSplits(src []domain.ExpenseSplit) []domain.ExpenseSplit {
 		if sp.InputValueMinor != nil {
 			v := *sp.InputValueMinor
 			dst[i].InputValueMinor = &v
-		}
-		if sp.SettledAt != nil {
-			t := *sp.SettledAt
-			dst[i].SettledAt = &t
 		}
 	}
 	return dst

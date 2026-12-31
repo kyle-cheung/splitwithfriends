@@ -606,7 +606,7 @@ func TestHardeningB1_F25_R02_SharedExpensePrivacyAndNetPayable(t *testing.T) {
 		t.Fatalf("anon shared preview failed (%d): %s", anonRec.Code, anonRec.Body.String())
 	}
 	anonBody := anonRec.Body.String()
-	for _, forbidden := range []string{"@alice-payer-handle", "@bob-private-handle", alice.user.ID, bob.user.ID, scanResp.ReceiptID} {
+	for _, forbidden := range []string{"@alice-payer-handle", "@bob-private-handle", alice.user.ID, bob.user.ID, scanResp.ReceiptID, "viewer_net_minor", "viewer_payable_minor"} {
 		if strings.Contains(anonBody, forbidden) {
 			t.Fatalf("SECURITY VIOLATION: anonymous shared preview leaked %q", forbidden)
 		}
@@ -685,6 +685,9 @@ func TestHardeningB1_F25_R02_SharedExpensePrivacyAndNetPayable(t *testing.T) {
 	}
 	if daveResp.ViewerPayableMinor == nil || *daveResp.ViewerPayableMinor != 1500 {
 		t.Fatalf("expected viewer_payable_minor=1500, got %v", daveResp.ViewerPayableMinor)
+	}
+	if daveResp.ViewerNetMinor == nil || *daveResp.ViewerNetMinor != -1500 {
+		t.Fatalf("expected viewer_net_minor=-1500, got %v", daveResp.ViewerNetMinor)
 	}
 	for _, m := range daveResp.Members {
 		if m.ID != rfResp.Detail.Expense.PaidByMemberID && (m.PaymentMethod != "" || m.PaymentHandle != "") {

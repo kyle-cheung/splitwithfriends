@@ -102,7 +102,7 @@
         !e.deleted_at &&
         e.split_type === 'equal' &&
         e.split_scope === 'all_group' &&
-        e.splits.every((s) => s.member_id === e.paid_by_member_id || s.settled_minor === 0),
+        !appState.settlements.some((st) => st.expense_id === e.id && !st.voided_at),
     ),
   );
 
@@ -867,7 +867,7 @@
     {#if remainingEligibleCount > 0}
       <div class="im-tt-more">
         {#if visibleEligibleExpenses.length === 0}
-          {remainingEligibleCount} unsettled equal
+          {remainingEligibleCount} equal-split
           {remainingEligibleCount === 1 ? 'expense' : 'expenses'}
         {:else}
           +{remainingEligibleCount} more

@@ -27,17 +27,19 @@ Read only the doc(s) relevant to your task instead of loading the entire reposit
 | Task Area | Read First | Key Source Files |
 | :--- | :--- | :--- |
 | Server bootstrap, middleware, DB schema, migrations, Railway deploy | [`docs/architecture.md`](docs/architecture.md) | `cmd/server/main.go`, `internal/config/config.go`, `internal/api/router.go`, `internal/store/db.go`, `internal/store/migrations/`, `internal/store/audit.go`, `Dockerfile`, `railway.toml` |
-| Currencies, split math, balances, Simplify Debts, settlements, seat claiming & backfill | [`docs/financial-model.md`](docs/financial-model.md) | `internal/domain/currency.go`, `internal/split/split.go`, `internal/split/ledger.go`, `internal/store/expenses.go`, `internal/store/settlements.go`, `internal/store/invites.go`, `web/src/lib/currency.ts` |
+| Currencies, split math, balances, settlements, seat claiming & backfill | [`docs/financial-model.md`](docs/financial-model.md) | `internal/domain/currency.go`, `internal/split/split.go`, `internal/split/ledger.go`, `internal/store/expenses.go`, `internal/store/settlements.go`, `internal/store/invites.go`, `web/src/lib/currency.ts` |
 | Auth (sessions/CSRF vs Bearer tokens), scopes, rate limits, security hardening, `/api/v1` routes & error codes | [`docs/api-and-security.md`](docs/api-and-security.md) | `internal/auth/auth.go`, `internal/api/middleware.go`, `internal/api/idempotency.go`, `internal/api/errors.go`, `internal/api/*_handlers.go`, `internal/api/openapi.go` |
-| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile drawers, Landing Page reuse | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/components/SettleModal.svelte`, `web/src/lib/components/ExpenseChangeHistory.svelte`, `web/src/lib/time.ts` |
+| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile drawers, Landing Page reuse | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/payments.ts`, `web/src/lib/components/SettleModal.svelte`, `web/src/lib/components/ExpenseChangeHistory.svelte`, `web/src/lib/time.ts` |
 
 ## Non-Negotiable Invariants
 
 1. **Exact Integer Money Only:** All amounts are `int64` minor units (`*_minor`), never floating-point. Positive amounts are capped at `domain.MaxAmountMinor` (`1_000_000_000_000_000`). Keep Go (`ParseAmountToMinor`) and TypeScript (`parseToMinor` with `BigInt`) parsing semantics in lockstep, including 0-decimal currencies (`VND`, `JPY`, `KRW`, `IDR`, `TWD`).
 2. **Financial Integrity & Ledger Conservation:**
    - Per currency, `SUM(net_by_member)` MUST equal `0` (`paid - owed_shares + settlements_sent - settlements_received`).
-   - **Never silently clamp `settled_minor`** on expense edits; reject edits that change payer/settle currency, drop settled participants, or lower `share_minor < settled_minor` (`409 EXPENSE_HAS_SETTLEMENTS`), and reject deletes/bulk-deletes on expenses with active non-voided settlements.
-   - Enforce overpayment caps (`409 OVERPAYMENT`), already-settled guards (`409 ALREADY_SETTLED`), and simplified-settlement double-pay protection (`ErrMemberNetSettled`).
+   - **One ledger:** `split.ComputeGroupBalances` is the only answer to who owes whom. A settlement's optional `expense_id` says what the payment was for and never affects balances.
+   - **Never store paid state on an expense.** `paid_minor` is summed on read from active settlements, and is never shown as "unpaid" or "owes": someone with `paid_minor = 0` may still be square.
+   - Expenses with payments stay editable and deletable. The payment stays in the ledger, and the UI warns first.
+   - Enforce the two payment limits in `CreateSettlement` (`409 OVERPAYMENT`, `409 ALREADY_SETTLED`).
 3. **Security & Trust Boundaries:**
    - Never expose `invite_token` in general group DTOs (`GET /groups`, `GET /groups/{id}`) or access/panic logs (`redactLogPath` replaces `/join/<token>` and `/api/v1/join/<token>` with `[redacted]`).
    - Verify group membership on every group, member, expense, settlement, balance, digest, and **idempotency replay** check (before reading `idempotency_keys`).

@@ -56,7 +56,7 @@ type sharedExpenseResponse struct {
 	CanAccessReceipt   bool                        `json:"can_access_receipt"`
 	ClaimableMemberIDs []string                    `json:"claimable_member_ids"`
 	ViewerPayableMinor *int64                      `json:"viewer_payable_minor,omitempty"`
-	ViewerNetSettled   bool                        `json:"viewer_net_settled,omitempty"`
+	ViewerNetMinor     *int64                      `json:"viewer_net_minor,omitempty"`
 	Expense            expenseResponse             `json:"expense"`
 	Items              []domain.ExpenseItem        `json:"items"`
 	Members            []sharedMemberDTO           `json:"members"`
@@ -290,7 +290,7 @@ func (h *ItemizedHandlers) buildSharedExpenseResponse(
 		CanAccessReceipt:   canAccessReceipt,
 		ClaimableMemberIDs: claimable,
 		ViewerPayableMinor: preview.ViewerPayableMinor,
-		ViewerNetSettled:   preview.ViewerNetSettled,
+		ViewerNetMinor:     preview.ViewerNetMinor,
 		Expense:            expResp,
 		Items:              items,
 		Members:            memberDTOs,

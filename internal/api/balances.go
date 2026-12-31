@@ -65,33 +65,12 @@ type suggestedTransferResponse struct {
 	Formatted       string `json:"formatted"`
 }
 
-type unsettledSplitItem struct {
-	ExpenseID       string `json:"expense_id"`
-	Title           string `json:"title"`
-	ExpenseDate     string `json:"expense_date"`
-	Currency        string `json:"currency"`
-	FromMemberID    string `json:"from_member_id"`
-	FromName        string `json:"from_name"`
-	ToMemberID      string `json:"to_member_id"`
-	ToName          string `json:"to_name"`
-	ToPaymentMethod string `json:"to_payment_method,omitempty"`
-	ToPaymentHandle string `json:"to_payment_handle,omitempty"`
-	ShareMinor      int64  `json:"share_minor"`
-	SettledMinor    int64  `json:"settled_minor"`
-	RemainingMinor  int64  `json:"remaining_minor"`
-	Formatted       string `json:"formatted"`
-}
-
 type currencyBalancesResponse struct {
 	Currency            string                      `json:"currency"`
 	TotalSpendMinor     int64                       `json:"total_spend_minor"`
 	TotalSpendFormatted string                      `json:"total_spend_formatted"`
 	MemberBalances      []memberBalanceResponse     `json:"member_balances"`
 	Transfers           []suggestedTransferResponse `json:"transfers"`
-	SimplifiedTransfers []suggestedTransferResponse `json:"simplified_transfers"`
-	PairwiseTransfers   []suggestedTransferResponse `json:"pairwise_transfers"`
-	DirectTransfers     []suggestedTransferResponse `json:"direct_transfers"`
-	UnsettledSplits     []unsettledSplitItem        `json:"unsettled_splits"`
 }
 
 type unifiedCurrencyNetResponse struct {
@@ -115,7 +94,6 @@ type unifiedOwesResponse struct {
 	Formatted          string `json:"formatted"`
 	ConvertedMinor     *int64 `json:"converted_minor,omitempty"`
 	ConvertedFormatted string `json:"converted_formatted,omitempty"`
-	Mode               string `json:"mode"`
 }
 
 type unifiedOwedByResponse struct {
@@ -126,7 +104,6 @@ type unifiedOwedByResponse struct {
 	Formatted          string `json:"formatted"`
 	ConvertedMinor     *int64 `json:"converted_minor,omitempty"`
 	ConvertedFormatted string `json:"converted_formatted,omitempty"`
-	Mode               string `json:"mode"`
 }
 
 type unifiedMemberSummaryResponse struct {
@@ -169,40 +146,13 @@ type unifiedSummaryResponse struct {
 
 type groupBalancesResponse struct {
 	GroupID        string                     `json:"group_id"`
-	SimplifyDebts  bool                       `json:"simplify_debts"`
 	Currencies     []currencyBalancesResponse `json:"currencies"`
 	UnifiedSummary *unifiedSummaryResponse    `json:"unified_summary,omitempty"`
 }
 
-type balanceSearchExpenseRef struct {
-	ExpenseID      string `json:"expense_id"`
-	Title          string `json:"title"`
-	ExpenseDate    string `json:"expense_date"`
-	UnsettledMinor int64  `json:"unsettled_minor"`
-	Formatted      string `json:"formatted"`
-}
-
 type balanceSearchItem struct {
-	GroupID           string                    `json:"group_id"`
-	GroupName         string                    `json:"group_name"`
-	Currency          string                    `json:"currency"`
-	FromMemberID      string                    `json:"from_member_id"`
-	FromName          string                    `json:"from_name"`
-	ToMemberID        string                    `json:"to_member_id"`
-	ToName            string                    `json:"to_name"`
-	ToPaymentMethod   string                    `json:"to_payment_method,omitempty"`
-	ToPaymentHandle   string                    `json:"to_payment_handle,omitempty"`
-	AmountMinor       int64                     `json:"amount_minor"`
-	Formatted         string                    `json:"formatted"`
-	UnsettledExpenses []balanceSearchExpenseRef `json:"unsettled_expenses"`
-}
-
-type balanceSearchSplitItem struct {
 	GroupID         string `json:"group_id"`
 	GroupName       string `json:"group_name"`
-	ExpenseID       string `json:"expense_id"`
-	Title           string `json:"title"`
-	ExpenseDate     string `json:"expense_date"`
 	Currency        string `json:"currency"`
 	FromMemberID    string `json:"from_member_id"`
 	FromName        string `json:"from_name"`
@@ -210,43 +160,30 @@ type balanceSearchSplitItem struct {
 	ToName          string `json:"to_name"`
 	ToPaymentMethod string `json:"to_payment_method,omitempty"`
 	ToPaymentHandle string `json:"to_payment_handle,omitempty"`
-	ShareMinor      int64  `json:"share_minor"`
-	SettledMinor    int64  `json:"settled_minor"`
-	RemainingMinor  int64  `json:"remaining_minor"`
-	Settled         bool   `json:"settled"`
+	AmountMinor     int64  `json:"amount_minor"`
 	Formatted       string `json:"formatted"`
 }
 
 type balanceSearchResponse struct {
-	Items           []balanceSearchItem      `json:"items"`
-	UnsettledSplits []balanceSearchSplitItem `json:"unsettled_splits"`
-}
-
-type digestExpenseResponse struct {
-	expenseResponse
-	AgeDays            int    `json:"age_days"`
-	UnsettledMinor     int64  `json:"unsettled_minor"`
-	UnsettledFormatted string `json:"unsettled_formatted"`
+	Items []balanceSearchItem `json:"items"`
 }
 
 type digestSummaryResponse struct {
 	TotalExpenses        int                         `json:"total_expenses"`
-	UnsettledExpenses    int                         `json:"unsettled_expense_count"`
 	UnclaimedMemberCount int                         `json:"unclaimed_member_count"`
 	OutstandingTransfers []suggestedTransferResponse `json:"outstanding_transfers"`
 }
 
 type groupDigestResponse struct {
-	GroupID                 string                  `json:"group_id"`
-	GroupName               string                  `json:"group_name"`
-	GeneratedAt             string                  `json:"generated_at"`
-	MemberCount             int                     `json:"member_count"`
-	Balances                groupBalancesResponse   `json:"balances"`
-	OldestUnsettledExpenses []digestExpenseResponse `json:"oldest_unsettled_expenses"`
-	RecentExpenses          []expenseResponse       `json:"recent_expenses"`
-	RecentSettlements       []settlementResponse    `json:"recent_settlements"`
-	UnclaimedMembers        []domain.GroupMember    `json:"unclaimed_members"`
-	Summary                 digestSummaryResponse   `json:"summary"`
+	GroupID           string                `json:"group_id"`
+	GroupName         string                `json:"group_name"`
+	GeneratedAt       string                `json:"generated_at"`
+	MemberCount       int                   `json:"member_count"`
+	Balances          groupBalancesResponse `json:"balances"`
+	RecentExpenses    []expenseResponse     `json:"recent_expenses"`
+	RecentSettlements []settlementResponse  `json:"recent_settlements"`
+	UnclaimedMembers  []domain.GroupMember  `json:"unclaimed_members"`
+	Summary           digestSummaryResponse `json:"summary"`
 }
 
 // GetGroupBalances handles GET /api/v1/groups/{id}/balances.
@@ -281,15 +218,6 @@ func (h *BalanceHandlers) SearchBalances(w http.ResponseWriter, r *http.Request)
 	groupIDFilter := strings.TrimSpace(q.Get("group_id"))
 	groupQuery := strings.TrimSpace(q.Get("group"))
 	currencyFilter := strings.ToUpper(strings.TrimSpace(q.Get("currency")))
-	status := strings.ToLower(strings.TrimSpace(q.Get("status")))
-	if status == "" {
-		status = "unsettled"
-	}
-	if status != "unsettled" && status != "settled" && status != "all" {
-		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "status must be one of unsettled, settled, all", map[string]any{"field": "status"})
-		return
-	}
-
 	tx, err := h.store.DB().BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to start balance search transaction", nil)
@@ -304,7 +232,6 @@ func (h *BalanceHandlers) SearchBalances(w http.ResponseWriter, r *http.Request)
 	}
 
 	items := make([]balanceSearchItem, 0)
-	splitsOut := make([]balanceSearchSplitItem, 0)
 
 	for i := range groups {
 		g := groups[i]
@@ -332,134 +259,44 @@ func (h *BalanceHandlers) SearchBalances(w http.ResponseWriter, r *http.Request)
 		}
 
 		memberByID := indexMembersByID(members)
-		balancesByCur := split.ComputeGroupBalances(members, expenses, settlements, g.SimplifyDebts)
-		unallocatedByCur := computeUnallocatedPaidByCurrency(settlements)
+		balancesByCur := split.ComputeGroupBalances(members, expenses, settlements)
 
-		// Collect itemized expense splits matching filters.
-		type pairCurKey struct {
-			fromID   string
-			toID     string
-			currency string
+		curCodes := make([]string, 0, len(balancesByCur))
+		for cur := range balancesByCur {
+			curCodes = append(curCodes, cur)
 		}
-		unsettledByPair := make(map[pairCurKey][]balanceSearchExpenseRef)
+		sort.Strings(curCodes)
 
-		for _, exp := range expenses {
-			if exp.DeletedAt != nil {
-				continue
-			}
-			cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
+		for _, cur := range curCodes {
 			if currencyFilter != "" && cur != currencyFilter {
 				continue
 			}
 			summary := balancesByCur[cur]
-			payer := memberByID[exp.PaidByMemberID]
-			for _, sp := range exp.Splits {
-				if sp.MemberID == exp.PaidByMemberID || sp.ShareMinor <= 0 {
-					continue
-				}
-				debtor := memberByID[sp.MemberID]
-				remaining := sp.ShareMinor - sp.SettledMinor
-				if remaining < 0 {
-					remaining = 0
-				}
-				netFrom := summary.NetByMember[sp.MemberID]
-				clearedByLedger := isSplitClearedByLedger(cur, sp.MemberID, exp.PaidByMemberID, balancesByCur, unallocatedByCur)
-				isSettled := remaining == 0 || clearedByLedger
-
-				if remaining > 0 && netFrom < 0 && !clearedByLedger {
-					pk := pairCurKey{fromID: sp.MemberID, toID: exp.PaidByMemberID, currency: cur}
-					unsettledByPair[pk] = append(unsettledByPair[pk], balanceSearchExpenseRef{
-						ExpenseID:      exp.ID,
-						Title:          exp.Title,
-						ExpenseDate:    exp.ExpenseDate,
-						UnsettledMinor: remaining,
-						Formatted:      domain.FormatMinor(remaining, cur),
-					})
-				}
-
-				if status == "unsettled" && (isSettled || netFrom >= 0) {
-					continue
-				}
-				if status == "settled" && !isSettled {
-					continue
-				}
-				if memberQuery != "" && !memberMatchesQuery(debtor, memberQuery) && !memberMatchesQuery(payer, memberQuery) {
+			for _, tr := range summary.Transfers {
+				fromM := memberByID[tr.FromMemberID]
+				toM := memberByID[tr.ToMemberID]
+				if memberQuery != "" && !memberMatchesQuery(fromM, memberQuery) && !memberMatchesQuery(toM, memberQuery) {
 					continue
 				}
 
-				displayAmt := remaining
-				if isSettled {
-					displayAmt = sp.ShareMinor
-				}
-				splitsOut = append(splitsOut, balanceSearchSplitItem{
+				items = append(items, balanceSearchItem{
 					GroupID:         g.ID,
 					GroupName:       g.Name,
-					ExpenseID:       exp.ID,
-					Title:           exp.Title,
-					ExpenseDate:     exp.ExpenseDate,
 					Currency:        cur,
-					FromMemberID:    debtor.ID,
-					FromName:        debtor.DisplayName,
-					ToMemberID:      payer.ID,
-					ToName:          payer.DisplayName,
-					ToPaymentMethod: payer.PaymentMethod,
-					ToPaymentHandle: payer.PaymentHandle,
-					ShareMinor:      sp.ShareMinor,
-					SettledMinor:    sp.SettledMinor,
-					RemainingMinor:  remaining,
-					Settled:         isSettled,
-					Formatted:       domain.FormatMinor(displayAmt, cur),
+					FromMemberID:    tr.FromMemberID,
+					FromName:        fromM.DisplayName,
+					ToMemberID:      tr.ToMemberID,
+					ToName:          toM.DisplayName,
+					ToPaymentMethod: toM.PaymentMethod,
+					ToPaymentHandle: toM.PaymentHandle,
+					AmountMinor:     tr.AmountMinor,
+					Formatted:       domain.FormatMinor(tr.AmountMinor, cur),
 				})
-			}
-		}
-
-		// Collect net transfers when status includes unsettled debts.
-		if status != "settled" {
-			curCodes := make([]string, 0, len(balancesByCur))
-			for cur := range balancesByCur {
-				curCodes = append(curCodes, cur)
-			}
-			sort.Strings(curCodes)
-
-			for _, cur := range curCodes {
-				if currencyFilter != "" && cur != currencyFilter {
-					continue
-				}
-				summary := balancesByCur[cur]
-				for _, tr := range summary.Transfers {
-					fromM := memberByID[tr.FromMemberID]
-					toM := memberByID[tr.ToMemberID]
-					if memberQuery != "" && !memberMatchesQuery(fromM, memberQuery) && !memberMatchesQuery(toM, memberQuery) {
-						continue
-					}
-
-					refs := unsettledByPair[pairCurKey{fromID: tr.FromMemberID, toID: tr.ToMemberID, currency: cur}]
-					if refs == nil {
-						refs = []balanceSearchExpenseRef{}
-					}
-					items = append(items, balanceSearchItem{
-						GroupID:           g.ID,
-						GroupName:         g.Name,
-						Currency:          cur,
-						FromMemberID:      tr.FromMemberID,
-						FromName:          fromM.DisplayName,
-						ToMemberID:        tr.ToMemberID,
-						ToName:            toM.DisplayName,
-						ToPaymentMethod:   toM.PaymentMethod,
-						ToPaymentHandle:   toM.PaymentHandle,
-						AmountMinor:       tr.AmountMinor,
-						Formatted:         domain.FormatMinor(tr.AmountMinor, cur),
-						UnsettledExpenses: refs,
-					})
-				}
 			}
 		}
 	}
 
-	WriteJSON(w, http.StatusOK, balanceSearchResponse{
-		Items:           items,
-		UnsettledSplits: splitsOut,
-	})
+	WriteJSON(w, http.StatusOK, balanceSearchResponse{Items: items})
 }
 
 // GetGroupDigest handles GET /api/v1/groups/{id}/digest.
@@ -482,7 +319,6 @@ func (h *BalanceHandlers) GetGroupDigest(w http.ResponseWriter, r *http.Request)
 	}
 
 	now := time.Now().UTC()
-	today := now.Truncate(24 * time.Hour)
 	memberNames := indexMemberNames(members)
 	balancesResp := h.buildGroupBalancesResponse(r.Context(), group, members, expenses, settlements)
 
@@ -492,57 +328,6 @@ func (h *BalanceHandlers) GetGroupDigest(w http.ResponseWriter, r *http.Request)
 		if m.UserID == nil {
 			unclaimed = append(unclaimed, m)
 		}
-	}
-
-	// Unsettled expenses sorted oldest-first (expense_date ASC, created_at ASC),
-	// excluding splits already cleared by simplified settlements.
-	balancesByCur := split.ComputeGroupBalances(members, expenses, settlements, group.SimplifyDebts)
-	unallocatedByCur := computeUnallocatedPaidByCurrency(settlements)
-	unsettledList := make([]digestExpenseResponse, 0)
-	for _, exp := range expenses {
-		if exp.DeletedAt != nil {
-			continue
-		}
-		cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
-		var unsettledMinor int64
-		for _, sp := range exp.Splits {
-			if sp.MemberID == exp.PaidByMemberID || sp.SettledMinor >= sp.ShareMinor {
-				continue
-			}
-			if isSplitClearedByLedger(cur, sp.MemberID, exp.PaidByMemberID, balancesByCur, unallocatedByCur) {
-				continue
-			}
-			unsettledMinor += sp.ShareMinor - sp.SettledMinor
-		}
-		if unsettledMinor <= 0 {
-			continue
-		}
-		ageDays := 0
-		if parsedDate, parseErr := time.Parse("2006-01-02", exp.ExpenseDate); parseErr == nil {
-			d := int(today.Sub(parsedDate.UTC()).Hours() / 24)
-			if d > 0 {
-				ageDays = d
-			}
-		}
-		unsettledList = append(unsettledList, digestExpenseResponse{
-			expenseResponse:    buildExpenseResponse(exp, memberNames),
-			AgeDays:            ageDays,
-			UnsettledMinor:     unsettledMinor,
-			UnsettledFormatted: domain.FormatMinor(unsettledMinor, exp.SettleCurrency),
-		})
-	}
-	sort.Slice(unsettledList, func(i, j int) bool {
-		if unsettledList[i].ExpenseDate != unsettledList[j].ExpenseDate {
-			return unsettledList[i].ExpenseDate < unsettledList[j].ExpenseDate
-		}
-		if !unsettledList[i].CreatedAt.Equal(unsettledList[j].CreatedAt) {
-			return unsettledList[i].CreatedAt.Before(unsettledList[j].CreatedAt)
-		}
-		return unsettledList[i].ID < unsettledList[j].ID
-	})
-	totalUnsettledCount := len(unsettledList)
-	if len(unsettledList) > 10 {
-		unsettledList = unsettledList[:10]
 	}
 
 	// Recent expenses (already sorted newest-first).
@@ -571,18 +356,16 @@ func (h *BalanceHandlers) GetGroupDigest(w http.ResponseWriter, r *http.Request)
 	}
 
 	resp := groupDigestResponse{
-		GroupID:                 group.ID,
-		GroupName:               group.Name,
-		GeneratedAt:             now.Format(time.RFC3339),
-		MemberCount:             len(members),
-		Balances:                balancesResp,
-		OldestUnsettledExpenses: unsettledList,
-		RecentExpenses:          recentExpenses,
-		RecentSettlements:       recentSettlements,
-		UnclaimedMembers:        unclaimed,
+		GroupID:           group.ID,
+		GroupName:         group.Name,
+		GeneratedAt:       now.Format(time.RFC3339),
+		MemberCount:       len(members),
+		Balances:          balancesResp,
+		RecentExpenses:    recentExpenses,
+		RecentSettlements: recentSettlements,
+		UnclaimedMembers:  unclaimed,
 		Summary: digestSummaryResponse{
 			TotalExpenses:        len(expenses),
-			UnsettledExpenses:    totalUnsettledCount,
 			UnclaimedMemberCount: len(unclaimed),
 			OutstandingTransfers: outstandingTransfers,
 		},
@@ -617,18 +400,6 @@ func (h *BalanceHandlers) loadGroupLedgerData(ctx context.Context, groupID strin
 	return group, members, expenses, settlements, nil
 }
 
-func computeUnallocatedPaidByCurrency(settlements []domain.Settlement) map[string]map[string]int64 {
-	return split.ComputeUnallocatedPaidByCurrency(settlements)
-}
-
-func isSplitClearedByLedger(
-	currency, fromMemberID, toMemberID string,
-	balancesByCur map[string]split.CurrencyBalanceSummary,
-	unallocatedByCur map[string]map[string]int64,
-) bool {
-	return split.IsSplitClearedByLedger(currency, fromMemberID, toMemberID, balancesByCur, unallocatedByCur)
-}
-
 func (h *BalanceHandlers) buildGroupBalancesResponse(
 	ctx context.Context,
 	group *domain.Group,
@@ -636,70 +407,18 @@ func (h *BalanceHandlers) buildGroupBalancesResponse(
 	expenses []domain.Expense,
 	settlements []domain.Settlement,
 ) groupBalancesResponse {
-	byCurrency := split.ComputeGroupBalances(members, expenses, settlements, group.SimplifyDebts)
-	resp := computeGroupBalancesResponseFromLedger(group, members, expenses, settlements, byCurrency)
+	byCurrency := split.ComputeGroupBalances(members, expenses, settlements)
+	resp := computeGroupBalancesResponseFromLedger(group, members, byCurrency)
 	resp.UnifiedSummary = h.buildUnifiedSummary(ctx, group, members, expenses, settlements, byCurrency)
 	return resp
-}
-
-func computeGroupBalancesResponse(
-	group *domain.Group,
-	members []domain.GroupMember,
-	expenses []domain.Expense,
-	settlements []domain.Settlement,
-) groupBalancesResponse {
-	byCurrency := split.ComputeGroupBalances(members, expenses, settlements, group.SimplifyDebts)
-	return computeGroupBalancesResponseFromLedger(group, members, expenses, settlements, byCurrency)
 }
 
 func computeGroupBalancesResponseFromLedger(
 	group *domain.Group,
 	members []domain.GroupMember,
-	expenses []domain.Expense,
-	settlements []domain.Settlement,
 	byCurrency map[string]split.CurrencyBalanceSummary,
 ) groupBalancesResponse {
 	memberByID := indexMembersByID(members)
-	unallocatedByCur := computeUnallocatedPaidByCurrency(settlements)
-
-	// Index unsettled splits per currency, excluding splits cleared by simplified settlements.
-	unsettledByCur := make(map[string][]unsettledSplitItem)
-	for _, exp := range expenses {
-		if exp.DeletedAt != nil {
-			continue
-		}
-		cur := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
-		payer := memberByID[exp.PaidByMemberID]
-		for _, sp := range exp.Splits {
-			if sp.MemberID == exp.PaidByMemberID {
-				continue
-			}
-			remaining := sp.ShareMinor - sp.SettledMinor
-			if remaining <= 0 {
-				continue
-			}
-			if isSplitClearedByLedger(cur, sp.MemberID, exp.PaidByMemberID, byCurrency, unallocatedByCur) {
-				continue
-			}
-			debtor := memberByID[sp.MemberID]
-			unsettledByCur[cur] = append(unsettledByCur[cur], unsettledSplitItem{
-				ExpenseID:       exp.ID,
-				Title:           exp.Title,
-				ExpenseDate:     exp.ExpenseDate,
-				Currency:        cur,
-				FromMemberID:    debtor.ID,
-				FromName:        debtor.DisplayName,
-				ToMemberID:      payer.ID,
-				ToName:          payer.DisplayName,
-				ToPaymentMethod: payer.PaymentMethod,
-				ToPaymentHandle: payer.PaymentHandle,
-				ShareMinor:      sp.ShareMinor,
-				SettledMinor:    sp.SettledMinor,
-				RemainingMinor:  remaining,
-				Formatted:       domain.FormatMinor(remaining, cur),
-			})
-		}
-	}
 
 	curCodes := make([]string, 0, len(byCurrency))
 	for cur := range byCurrency {
@@ -739,32 +458,18 @@ func computeGroupBalancesResponseFromLedger(
 			})
 		}
 
-		simplified := mapSuggestedTransfers(summary.SimplifiedTransfers, memberByID)
-		direct := mapSuggestedTransfers(summary.DirectTransfers, memberByID)
-		active := mapSuggestedTransfers(summary.Transfers, memberByID)
-
-		unsettled := unsettledByCur[cur]
-		if unsettled == nil {
-			unsettled = []unsettledSplitItem{}
-		}
-
 		currencies = append(currencies, currencyBalancesResponse{
 			Currency:            cur,
 			TotalSpendMinor:     summary.TotalSpendMinor,
 			TotalSpendFormatted: domain.FormatMinor(summary.TotalSpendMinor, cur),
 			MemberBalances:      memberBalances,
-			Transfers:           active,
-			SimplifiedTransfers: simplified,
-			PairwiseTransfers:   direct,
-			DirectTransfers:     direct,
-			UnsettledSplits:     unsettled,
+			Transfers:           mapSuggestedTransfers(summary.Transfers, memberByID),
 		})
 	}
 
 	return groupBalancesResponse{
-		GroupID:       group.ID,
-		SimplifyDebts: group.SimplifyDebts,
-		Currencies:    currencies,
+		GroupID:    group.ID,
+		Currencies: currencies,
 	}
 }
 
@@ -787,7 +492,7 @@ func (h *BalanceHandlers) buildUnifiedSummary(
 	}
 	sort.Strings(curCodes)
 
-	// Identify active currencies (at least one member with net != 0) and their unsettled expense-date weights.
+	// Identify active currencies (at least one member with net != 0) and their expense-date weights.
 	dateWeightsByCur := split.ComputeCurrencyDateWeights(expenses, settlements, byCurrency)
 
 	// Collect all needed historical FX rate requests for foreign currencies with active balances.
@@ -925,12 +630,8 @@ func (h *BalanceHandlers) buildUnifiedSummary(
 		return ratesApplied[i].EffectiveDate < ratesApplied[j].EffectiveDate
 	})
 
-	// Build active per-member owes and owed_by slices respecting group.SimplifyDebts.
+	// Build active per-member owes and owed_by slices.
 	memberByID := indexMembersByID(members)
-	transferMode := "direct"
-	if group.SimplifyDebts {
-		transferMode = "simplified"
-	}
 	owesByMember := make(map[string][]unifiedOwesResponse)
 	owedByMember := make(map[string][]unifiedOwedByResponse)
 
@@ -963,7 +664,6 @@ func (h *BalanceHandlers) buildUnifiedSummary(
 				Formatted:          domain.FormatMinor(tr.AmountMinor, cur),
 				ConvertedMinor:     convMinor,
 				ConvertedFormatted: convFormatted,
-				Mode:               transferMode,
 			})
 
 			owedByMember[tr.ToMemberID] = append(owedByMember[tr.ToMemberID], unifiedOwedByResponse{
@@ -974,7 +674,6 @@ func (h *BalanceHandlers) buildUnifiedSummary(
 				Formatted:          domain.FormatMinor(tr.AmountMinor, cur),
 				ConvertedMinor:     convMinor,
 				ConvertedFormatted: convFormatted,
-				Mode:               transferMode,
 			})
 		}
 	}

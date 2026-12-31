@@ -67,7 +67,6 @@ type groupDTO struct {
 	DefaultCurrency      string           `json:"default_currency"`
 	AvailableCurrencies  []string         `json:"available_currencies"`
 	DefaultSplitType     domain.SplitType `json:"default_split_type"`
-	SimplifyDebts        bool             `json:"simplify_debts"`
 	CreatedBy            string           `json:"created_by"`
 	CreatedAt            time.Time        `json:"created_at"`
 	Members              []groupMemberDTO `json:"members"`
@@ -80,7 +79,6 @@ type createGroupRequest struct {
 	DefaultCurrency     string           `json:"default_currency"`
 	AvailableCurrencies []string         `json:"available_currencies"`
 	DefaultSplitType    domain.SplitType `json:"default_split_type"`
-	SimplifyDebts       *bool            `json:"simplify_debts"`
 	InitialMembers      []string         `json:"initial_members"`
 	InitialMemberNames  []string         `json:"initial_member_names"`
 }
@@ -91,7 +89,6 @@ type updateGroupRequest struct {
 	DefaultCurrency     *string           `json:"default_currency"`
 	AvailableCurrencies *[]string         `json:"available_currencies"`
 	DefaultSplitType    *domain.SplitType `json:"default_split_type"`
-	SimplifyDebts       *bool             `json:"simplify_debts"`
 }
 
 type addMemberRequest struct {
@@ -152,7 +149,6 @@ func toGroupDTO(g domain.Group, members []domain.GroupMember, totalSpend map[str
 		DefaultCurrency:      g.DefaultCurrency,
 		AvailableCurrencies:  avail,
 		DefaultSplitType:     g.DefaultSplitType,
-		SimplifyDebts:        g.SimplifyDebts,
 		CreatedBy:            g.CreatedBy,
 		CreatedAt:            g.CreatedAt,
 		Members:              toGroupMemberDTOs(members),
@@ -240,11 +236,6 @@ func (h *GroupHandlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		defaultSplit = domain.SplitTypeEqual
 	}
 
-	simplifyDebts := true
-	if req.SimplifyDebts != nil {
-		simplifyDebts = *req.SimplifyDebts
-	}
-
 	initialMembers := req.InitialMembers
 	if len(initialMembers) == 0 && len(req.InitialMemberNames) > 0 {
 		initialMembers = req.InitialMemberNames
@@ -260,7 +251,6 @@ func (h *GroupHandlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 			DefaultCurrency:     defaultCurrency,
 			AvailableCurrencies: req.AvailableCurrencies,
 			DefaultSplitType:    defaultSplit,
-			SimplifyDebts:       simplifyDebts,
 			InitialMemberNames:  initialMembers,
 		},
 	)
@@ -312,7 +302,6 @@ func (h *GroupHandlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		DefaultCurrency:     req.DefaultCurrency,
 		AvailableCurrencies: req.AvailableCurrencies,
 		DefaultSplitType:    req.DefaultSplitType,
-		SimplifyDebts:       req.SimplifyDebts,
 	}
 
 	updated, err := h.store.UpdateGroup(r.Context(), groupID, patch)
