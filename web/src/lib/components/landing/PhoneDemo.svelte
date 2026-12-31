@@ -418,7 +418,7 @@
         group={store.group}
         members={store.members}
         currentMemberId={store.currentMemberId}
-        balances={store.balances}
+        balances={store.composerBalances}
         forceMobile={true}
         containedSheet={true}
         hideBackfill={true}

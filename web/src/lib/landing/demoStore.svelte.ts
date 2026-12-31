@@ -86,6 +86,8 @@ export interface LandingDemoStore {
   readonly expenses: Expense[];
   readonly settlements: Settlement[];
   readonly balances: GroupBalancesResponse;
+  /** `balances` plus the fixed rate for every currency the group can pay in. Pass to `QuickAddBar` only. */
+  readonly composerBalances: GroupBalancesResponse;
   readonly totalSpendByCurrency: Record<string, number>;
   readonly lastAddedExpenseId: string | null;
   readonly canUndo: boolean;
@@ -353,18 +355,63 @@ interface DemoFxSpec {
 /**
  * Fixed demo FX table:
  * - 1 USD = 1.00 USD
- * - 1 USD = 149.80 JPY  -> 1 JPY (0 dec) = 100 / 149.80 USD cents = 10000 / 14980
+ * - 1 JPY = 0.006675 USD -> 1 JPY (0 dec) = 0.6675 USD cents = 267 / 400 (so ¥6,400 = $42.72 exactly)
  * - 1 USD = 1.36 CAD    -> 1 CAD cent = 100 / 136 USD cents
  * - 1 USD = 0.92 EUR    -> 1 EUR cent = 100 / 92 USD cents
  * - 1 USD = 0.79 GBP    -> 1 GBP cent = 100 / 79 USD cents
  */
 const DEMO_FX_TO_USD: Record<string, DemoFxSpec> = {
   USD: { toUsdNum: 1n, toUsdDen: 1n, rateToUsdStr: '1' },
-  JPY: { toUsdNum: 10000n, toUsdDen: 14980n, rateToUsdStr: '0.006676' },
+  JPY: { toUsdNum: 267n, toUsdDen: 400n, rateToUsdStr: '0.006675' },
   CAD: { toUsdNum: 100n, toUsdDen: 136n, rateToUsdStr: '0.7353' },
   EUR: { toUsdNum: 100n, toUsdDen: 92n, rateToUsdStr: '1.0870' },
   GBP: { toUsdNum: 100n, toUsdDen: 79n, rateToUsdStr: '1.2658' },
 };
+
+function demoRateApplied(
+  cur: string,
+  defCur: string,
+  fxSpec: DemoFxSpec,
+  rateDate: string,
+): FXRateApplied {
+  return {
+    base_currency: cur,
+    quote_currency: defCur,
+    rate_date: rateDate,
+    effective_date: rateDate,
+    rate: fxSpec.rateToUsdStr,
+    source: 'demo',
+    is_stale: false,
+  };
+}
+
+/**
+ * The balances with the fixed demo rate added for every currency the group can pay in, not only those the ledger
+ * converted, so the composer's "Settle in USD?" estimate works while every balance is still in USD. For the
+ * composer only: in `balances` an unused rate would claim "Converted to USD" with nothing converted.
+ */
+function withComposerRates(
+  balances: GroupBalancesResponse,
+  group: Group,
+  rateDate: string,
+): GroupBalancesResponse {
+  const summary = balances.unified_summary;
+  const defCur = (group.default_currency || 'USD').trim().toUpperCase();
+  if (!summary || defCur !== 'USD') return balances;
+  const have = new Set(summary.fx_status.rates_applied.map((r) => r.base_currency));
+  const extra = group.available_currencies
+    .map((c) => c.trim().toUpperCase())
+    .filter((cur) => cur !== defCur && !have.has(cur) && DEMO_FX_TO_USD[cur])
+    .map((cur) => demoRateApplied(cur, defCur, DEMO_FX_TO_USD[cur], rateDate));
+  if (extra.length === 0) return balances;
+  return {
+    ...balances,
+    unified_summary: {
+      ...summary,
+      fx_status: { ...summary.fx_status, rates_applied: [...summary.fx_status.rates_applied, ...extra] },
+    },
+  };
+}
 
 function floorDivBigInt(a: bigint, b: bigint): bigint {
   return a >= 0n ? a / b : -((-a + b - 1n) / b);
@@ -615,15 +662,7 @@ function computeLedgerState(
 
     if (hasAnyNonZeroInCur && !isDef) {
       if (fxSpec) {
-        ratesAppliedMap.set(cur, {
-          base_currency: cur,
-          quote_currency: defCur,
-          rate_date: rateDate,
-          effective_date: rateDate,
-          rate: fxSpec.rateToUsdStr,
-          source: 'demo',
-          is_stale: false,
-        });
+        ratesAppliedMap.set(cur, demoRateApplied(cur, defCur, fxSpec, rateDate));
       } else {
         missingCurrencies.add(cur);
       }
@@ -876,6 +915,10 @@ export function createLandingDemoStore(
       activeState.settlements,
       activeState.today,
     ),
+  );
+
+  let composerBalances = $derived(
+    withComposerRates(computed.balances, activeState.group, activeState.today),
   );
 
   let expensesWithPaid = $derived(
@@ -1380,6 +1423,9 @@ export function createLandingDemoStore(
     },
     get balances() {
       return computed.balances;
+    },
+    get composerBalances() {
+      return composerBalances;
     },
     get totalSpendByCurrency() {
       return computed.totalSpendByCurrency;
