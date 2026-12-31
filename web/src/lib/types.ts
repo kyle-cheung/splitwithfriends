@@ -595,6 +595,8 @@ export interface ValidatedReceiptExtraction {
   description: string;
   expense_date: string;
   currency: string;
+  /** Set only when the receipt printed an explicit currency code or unambiguous symbol/prefix. */
+  detected_currency?: string;
   items: ValidatedReceiptItem[];
   extracted_subtotal_minor?: number | null;
   computed_subtotal_minor: number;

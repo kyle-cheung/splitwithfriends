@@ -111,41 +111,77 @@ export function minorToInputString(minor: number, currency: string): string {
   return `${sign}${whole}.${frac}`;
 }
 
+export const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
+
+export type AmountParseErrorCode =
+  | 'required'
+  | 'invalid_format'
+  | 'negative'
+  | 'excess_decimals'
+  | 'too_large';
+
+export interface AmountParseResult {
+  minor: number | null;
+  errorCode: AmountParseErrorCode | null;
+  errorMessage: string | null;
+}
+
+export interface ParseAmountInputOptions {
+  allowBlank?: boolean;
+  maxMinor?: number;
+}
+
+function stripOptionalCurrencyPrefix(trimmed: string, info: CurrencyInfo): string {
+  const sym = info.symbol.trim();
+  if (sym && trimmed.startsWith(sym)) {
+    return trimmed.slice(sym.length).trimStart();
+  }
+  if (info.symbol.includes('$') && trimmed.startsWith('$')) {
+    return trimmed.slice(1).trimStart();
+  }
+  return trimmed;
+}
+
+function isValidWholeDigits(wholePart: string): boolean {
+  return (
+    wholePart === '' ||
+    /^\d+$/.test(wholePart) ||
+    /^\d{1,3}(,\d{3})+$/.test(wholePart)
+  );
+}
+
 /**
- * Strictly parse a user-entered non-negative monetary decimal string (or number)
- * into integer minor units using exact BigInt arithmetic (zero floating-point drift).
+ * Strictly parse a user-entered non-negative monetary decimal string into
+ * integer minor units using exact BigInt arithmetic (zero floating-point drift),
+ * returning a typed error code and concise inline error message on failure.
  * Matches backend ParseAmountToMinor semantics while optionally allowing a single
  * leading currency symbol and standard thousand-grouped commas.
- * Returns null if the input is empty, negative, or invalid.
  */
-export function parseToMinor(input: string | number, currency: string): number | null {
+export function parseAmountInput(
+  raw: string,
+  currency: string,
+  opts: ParseAmountInputOptions = {},
+): AmountParseResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    if (opts.allowBlank) {
+      return { minor: 0, errorCode: null, errorMessage: null };
+    }
+    return { minor: null, errorCode: 'required', errorMessage: 'Enter an amount' };
+  }
+
   const info = getCurrencyInfo(currency);
-
-  let raw: string;
-  if (typeof input === 'number') {
-    if (!Number.isFinite(input) || input < 0) return null;
-    raw = String(input);
-    if (raw.includes('e') || raw.includes('E')) return null;
-  } else {
-    raw = input;
+  const s = stripOptionalCurrencyPrefix(trimmed, info);
+  if (!s) {
+    return { minor: null, errorCode: 'invalid_format', errorMessage: 'Enter a valid amount' };
   }
-
-  let s = raw.trim();
-  if (!s) return null;
-
-  // Optionally strip a single leading currency symbol matching this currency.
-  const sym = info.symbol.trim();
-  if (sym && s.startsWith(sym)) {
-    s = s.slice(sym.length).trimStart();
-  } else if (info.symbol.includes('$') && s.startsWith('$')) {
-    s = s.slice(1).trimStart();
-  }
-
-  if (!s) return null;
 
   // Reject explicit signs, scientific notation, whitespace, or any unexpected symbols.
-  if (s.startsWith('-') || s.startsWith('+')) {
-    return null;
+  if (s.startsWith('-')) {
+    return { minor: null, errorCode: 'negative', errorMessage: 'Must be 0 or more' };
+  }
+  if (s.startsWith('+')) {
+    return { minor: null, errorCode: 'invalid_format', errorMessage: 'Enter a valid amount' };
   }
 
   const firstDot = s.indexOf('.');
@@ -155,51 +191,130 @@ export function parseToMinor(input: string | number, currency: string): number |
   if (firstDot !== -1) {
     // Reject multiple decimal points.
     if (s.indexOf('.', firstDot + 1) !== -1) {
-      return null;
-    }
-    // Reject decimal points entirely for 0-decimal currencies (e.g. VND, JPY).
-    if (info.decimals === 0) {
-      return null;
+      return { minor: null, errorCode: 'invalid_format', errorMessage: 'Enter a valid amount' };
     }
 
     wholePart = s.slice(0, firstDot);
     fracPart = s.slice(firstDot + 1);
 
-    // Allow a trailing decimal point (e.g. "3212." -> ".00") when wholePart is present,
-    // while enforcing at most info.decimals ASCII digits after the decimal point.
-    if (fracPart.length > info.decimals) {
-      return null;
+    if (wholePart === '' && fracPart === '') {
+      return { minor: null, errorCode: 'invalid_format', errorMessage: 'Enter a valid amount' };
+    }
+    if (!isValidWholeDigits(wholePart)) {
+      return { minor: null, errorCode: 'invalid_format', errorMessage: 'Enter a valid amount' };
     }
     if (fracPart.length > 0 && !/^\d+$/.test(fracPart)) {
-      return null;
+      return { minor: null, errorCode: 'invalid_format', errorMessage: 'Enter a valid amount' };
     }
-  }
 
-  if (wholePart === '' && fracPart === '') {
-    return null;
-  }
-
-  let wholeDigits = '';
-  if (wholePart !== '') {
-    // Accept either plain digits or standard 3-digit thousand-grouped commas (e.g. 1,234,567).
-    if (/^\d+$/.test(wholePart)) {
-      wholeDigits = wholePart;
-    } else if (/^\d{1,3}(,\d{3})+$/.test(wholePart)) {
-      wholeDigits = wholePart.replace(/,/g, '');
-    } else {
-      return null;
+    // Reject decimal points entirely for 0-decimal currencies (e.g. VND, JPY),
+    // and enforce at most info.decimals ASCII digits after the decimal point.
+    if (info.decimals === 0) {
+      return {
+        minor: null,
+        errorCode: 'excess_decimals',
+        errorMessage: `Remove decimals for ${info.code}`,
+      };
     }
+    if (fracPart.length > info.decimals) {
+      return {
+        minor: null,
+        errorCode: 'excess_decimals',
+        errorMessage: `Up to ${info.decimals} ${info.decimals === 1 ? 'decimal' : 'decimals'} for ${info.code}`,
+      };
+    }
+  } else if (wholePart === '' || !isValidWholeDigits(wholePart)) {
+    return { minor: null, errorCode: 'invalid_format', errorMessage: 'Enter a valid amount' };
   }
 
+  const wholeDigits = wholePart.includes(',') ? wholePart.replace(/,/g, '') : wholePart;
   const wholeBig = wholeDigits ? BigInt(wholeDigits) : 0n;
   const paddedFrac = info.decimals > 0 ? fracPart.padEnd(info.decimals, '0') : '';
   const fracBig = paddedFrac ? BigInt(paddedFrac) : 0n;
   const scale = 10n ** BigInt(info.decimals);
   const minorBig = wholeBig * scale + fracBig;
 
-  if (minorBig > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return null;
+  const maxMinor = opts.maxMinor ?? MAX_AMOUNT_MINOR;
+  if (minorBig > BigInt(maxMinor) || minorBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+    return { minor: null, errorCode: 'too_large', errorMessage: 'Amount is too large' };
   }
 
-  return Number(minorBig);
+  return { minor: Number(minorBig), errorCode: null, errorMessage: null };
+}
+
+/**
+ * Strictly parse a user-entered non-negative monetary decimal string (or number)
+ * into integer minor units using exact BigInt arithmetic (zero floating-point drift).
+ * Matches backend ParseAmountToMinor semantics while optionally allowing a single
+ * leading currency symbol and standard thousand-grouped commas.
+ * Returns null if the input is empty, negative, or invalid.
+ */
+export function parseToMinor(input: string | number, currency: string): number | null {
+  let raw: string;
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || input < 0) return null;
+    raw = String(input);
+    if (raw.includes('e') || raw.includes('E')) return null;
+  } else {
+    raw = input;
+  }
+
+  return parseAmountInput(raw, currency, { maxMinor: Number.MAX_SAFE_INTEGER }).minor;
+}
+
+/**
+ * Normalize an amount input string when switching to `targetCurrency` while
+ * preserving the printed face value (never re-scaling minor units by 100x).
+ *
+ * - Blank strings are returned unchanged.
+ * - If the input has more fractional digits than `targetCurrency` supports and
+ *   every excess digit is `'0'` (e.g. `"12.00"` -> JPY, `"12.500"` -> USD),
+ *   the trailing zero fractional digits (and `.` for 0-decimal currencies) are stripped.
+ * - If any excess fractional digit is non-zero (e.g. `"12.50"` -> JPY, `"12.125"` -> USD),
+ *   the input string is left untouched so the field is flagged inline by `parseAmountInput`.
+ */
+export function normalizeAmountInputForCurrency(
+  raw: string,
+  targetCurrency: string,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return raw;
+  }
+
+  const firstDot = trimmed.indexOf('.');
+  if (firstDot === -1 || trimmed.indexOf('.', firstDot + 1) !== -1) {
+    return raw;
+  }
+
+  const intPart = trimmed.slice(0, firstDot);
+  const fracPart = trimmed.slice(firstDot + 1);
+  if (!isValidWholeDigits(intPart)) {
+    return raw;
+  }
+  if (fracPart.length > 0 && !/^\d+$/.test(fracPart)) {
+    return raw;
+  }
+  if (intPart === '' && fracPart === '') {
+    return raw;
+  }
+
+  const targetDecimals = getCurrencyInfo(targetCurrency).decimals;
+  if (targetDecimals === 0) {
+    if (fracPart === '' || /^0+$/.test(fracPart)) {
+      return intPart || '0';
+    }
+    return raw;
+  }
+
+  if (fracPart.length > targetDecimals) {
+    const kept = fracPart.slice(0, targetDecimals);
+    const excess = fracPart.slice(targetDecimals);
+    if (/^0+$/.test(excess)) {
+      return `${intPart}.${kept}`;
+    }
+    return raw;
+  }
+
+  return raw;
 }

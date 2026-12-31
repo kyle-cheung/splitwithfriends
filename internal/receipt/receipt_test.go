@@ -504,6 +504,368 @@ func TestValidateAndReconcile_NegativeDiscountAndEdgeCases(t *testing.T) {
 	})
 }
 
+func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
+	t.Run("Pacific Cocktails SF folded unpriced and priced upcharge modifiers", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Pacific Cocktail Haven",
+			ExpenseDate: "2026-04-12",
+			Currency:    "USD",
+			Items: []RawLineItem{
+				{Description: "Espresso Martini (Grey Goose)", Quantity: "1", UnitPrice: "", TotalPrice: "16.00"},
+				{Description: "Espresso Martini (Grey Goose)", Quantity: "1", UnitPrice: "", TotalPrice: "18.00"},
+				{Description: "Old Fashioned (Blanton's)", Quantity: "1", UnitPrice: "", TotalPrice: "+22.00"},
+			},
+			Subtotal:   "56.00",
+			Tax:        "4.83",
+			Total:      "60.83",
+			Confidence: "high",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "USD")
+		if len(res.Discrepancies) != 0 {
+			t.Fatalf("expected 0 discrepancies, got %+v", res.Discrepancies)
+		}
+		if res.DetectedCurrency != "USD" || res.Currency != "USD" {
+			t.Errorf("expected USD/USD, got currency=%q detected=%q", res.Currency, res.DetectedCurrency)
+		}
+		if res.Items[0].AmountMinor != 1600 || res.Items[1].AmountMinor != 1800 || res.Items[2].AmountMinor != 2200 {
+			t.Errorf("unexpected item amounts: %+v", res.Items)
+		}
+		if res.ComputedSubtotalMinor != 5600 || res.TaxMinor != 483 || res.ComputedTotalMinor != 6083 {
+			t.Errorf("unexpected totals: sub=%d tax=%d total=%d", res.ComputedSubtotalMinor, res.TaxMinor, res.ComputedTotalMinor)
+		}
+	})
+
+	t.Run("PCH full total with tip and pre-tip Grand Total both reconcile cleanly", func(t *testing.T) {
+		basePCH := func(total string) *RawExtraction {
+			return &RawExtraction{
+				Merchant:    "Pacific Cocktail Haven",
+				ExpenseDate: "2026-04-12",
+				Currency:    "USD",
+				Items: []RawLineItem{
+					{Description: "GREY GOOSE (Espresso Martini)", Quantity: "1", UnitPrice: "", TotalPrice: "21.00"},
+					{Description: "KOALA LALALA", Quantity: "2", UnitPrice: "21.00", TotalPrice: "42.00"},
+					{Description: "Table Cocktails", Quantity: "1", UnitPrice: "", TotalPrice: "164.00"},
+				},
+				Subtotal:   "227.00",
+				Fee:        "11.35",
+				Tax:        "20.54",
+				Tip:        "29.18",
+				Total:      total,
+				Confidence: "high",
+			}
+		}
+
+		// Case 1: TOTAL WITH TIP extracted.
+		withTip := ValidateAndReconcile(basePCH("288.07"), "gemini", "USD")
+		if len(withTip.Discrepancies) != 0 {
+			t.Fatalf("PCH with Total With Tip: expected 0 discrepancies, got %+v", withTip.Discrepancies)
+		}
+		if withTip.ExtractedTotalMinor == nil || *withTip.ExtractedTotalMinor != 28807 || withTip.ComputedTotalMinor != 28807 {
+			t.Fatalf("PCH with tip: extracted=%v computed=%d", withTip.ExtractedTotalMinor, withTip.ComputedTotalMinor)
+		}
+
+		// Case 2: Pre-tip Grand Total ($258.89) extracted alongside Tip ($29.18) -> reconciles cleanly without mutating totals.
+		preTip := ValidateAndReconcile(basePCH("258.89"), "gemini", "USD")
+		if len(preTip.Discrepancies) != 0 {
+			t.Fatalf("PCH pre-tip Grand Total: expected 0 discrepancies, got %+v", preTip.Discrepancies)
+		}
+		if preTip.ExtractedTotalMinor == nil || *preTip.ExtractedTotalMinor != 25889 {
+			t.Fatalf("expected ExtractedTotalMinor preserved as 25889, got %v", preTip.ExtractedTotalMinor)
+		}
+		if preTip.ComputedTotalMinor != 28807 {
+			t.Fatalf("expected ComputedTotalMinor preserved as 28807, got %d", preTip.ComputedTotalMinor)
+		}
+
+		// Case 3: Genuine 1-cent mismatch ($258.90 vs $258.89) still emits TOTAL_MISMATCH SeverityError.
+		mismatch := ValidateAndReconcile(basePCH("258.90"), "gemini", "USD")
+		disc, ok := hasDiscrepancy(mismatch.Discrepancies, DiscrepancyTotalMismatch)
+		if !ok || disc.Severity != SeverityError {
+			t.Fatalf("expected SeverityError TOTAL_MISMATCH on 1-cent mismatch, got %+v", mismatch.Discrepancies)
+		}
+		if disc.Details["diff_minor"] != int64(2917) {
+			t.Errorf("expected diff_minor=2917, got %+v", disc.Details)
+		}
+	})
+
+	t.Run("invalid quantity with unit_price and blank total_price does not derive amount", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Garbled POS",
+			ExpenseDate: "2026-04-15",
+			Currency:    "USD",
+			Items: []RawLineItem{
+				{Description: "Cocktail", Quantity: "abc", UnitPrice: "10.00", TotalPrice: ""},
+			},
+			Subtotal:   "10.00",
+			Total:      "10.00",
+			Confidence: "medium",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "USD")
+		if res.Items[0].AmountMinor != 0 {
+			t.Fatalf("expected invalid-quantity item not to derive 1000, got %d", res.Items[0].AmountMinor)
+		}
+		foundMissingTotal := false
+		for _, d := range res.Discrepancies {
+			if d.Code == DiscrepancyInvalidAmountField && d.Field == "items[0].total_price" && d.Severity == SeverityError {
+				foundMissingTotal = true
+			}
+		}
+		if !foundMissingTotal {
+			t.Fatalf("expected SeverityError INVALID_AMOUNT_FIELD on items[0].total_price, got %+v", res.Discrepancies)
+		}
+	})
+
+	t.Run("Umi Sushi multi-quantity omakase receipt reconciles cleanly", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Umi Sushi",
+			ExpenseDate: "2026-04-15",
+			Currency:    "USD",
+			Items: []RawLineItem{
+				{Description: "Miyabi Omakase", Quantity: "4", UnitPrice: "145.00", TotalPrice: "580.00"},
+				{Description: "Umi House Sake Carafe", Quantity: "1", UnitPrice: "", TotalPrice: "16.00"},
+				{Description: "Shochu", Quantity: "1", UnitPrice: "", TotalPrice: "10.00"},
+				{Description: "Miso Soup", Quantity: "1", UnitPrice: "", TotalPrice: "6.00"},
+				{Description: "Tokyo Black", Quantity: "1", UnitPrice: "", TotalPrice: "9.00"},
+			},
+			Subtotal:   "621.00",
+			Tax:        "49.98",
+			Total:      "670.98",
+			Confidence: "high",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "USD")
+		if len(res.Discrepancies) != 0 {
+			t.Fatalf("expected 0 discrepancies for Umi Sushi, got %+v", res.Discrepancies)
+		}
+		if res.Items[0].QuantityMilli != 4000 || res.Items[0].AmountMinor != 58000 {
+			t.Errorf("expected Miyabi Omakase qty=4000 amount=58000, got %+v", res.Items[0])
+		}
+		if res.Items[0].UnitPriceMinor == nil || *res.Items[0].UnitPriceMinor != 14500 {
+			t.Errorf("expected Miyabi Omakase unit_price_minor=14500, got %v", res.Items[0].UnitPriceMinor)
+		}
+		if res.ComputedSubtotalMinor != 62100 || res.TaxMinor != 4998 || res.ComputedTotalMinor != 67098 {
+			t.Errorf("unexpected Umi Sushi totals: sub=%d tax=%d total=%d", res.ComputedSubtotalMinor, res.TaxMinor, res.ComputedTotalMinor)
+		}
+		if res.ExtractedTotalMinor == nil || *res.ExtractedTotalMinor != 67098 {
+			t.Errorf("expected extracted total 67098, got %v", res.ExtractedTotalMinor)
+		}
+	})
+
+	t.Run("multi-qty item with omitted total_price derives from qty * unit_price", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Umi Sushi",
+			ExpenseDate: "2026-04-15",
+			Currency:    "USD",
+			Items: []RawLineItem{
+				{Description: "Miyabi Omakase", Quantity: "4", UnitPrice: "145.00", TotalPrice: ""},
+			},
+			Subtotal:   "580.00",
+			Total:      "580.00",
+			Confidence: "high",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "USD")
+		if len(res.Discrepancies) != 0 {
+			t.Fatalf("expected 0 discrepancies when deriving omitted total_price, got %+v", res.Discrepancies)
+		}
+		if res.Items[0].AmountMinor != 58000 {
+			t.Fatalf("expected derived amount 58000, got %d", res.Items[0].AmountMinor)
+		}
+		if res.ComputedSubtotalMinor != 58000 || res.ComputedTotalMinor != 58000 {
+			t.Fatalf("unexpected totals: sub=%d total=%d", res.ComputedSubtotalMinor, res.ComputedTotalMinor)
+		}
+	})
+
+	t.Run("omitted total_price exceeding MaxAmountMinor emits error", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Big Receipt",
+			ExpenseDate: "2026-04-15",
+			Currency:    "JPY",
+			Items: []RawLineItem{
+				{Description: "Huge Item", Quantity: "999", UnitPrice: "1000000000000000", TotalPrice: ""},
+			},
+			Confidence: "high",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "JPY")
+		disc, ok := hasDiscrepancy(res.Discrepancies, DiscrepancyInvalidAmountField)
+		if !ok || disc.Severity != SeverityError {
+			t.Fatalf("expected SeverityError INVALID_AMOUNT_FIELD on overflow, got %+v", res.Discrepancies)
+		}
+	})
+
+	t.Run("item missing both unit_price and total_price still emits error", func(t *testing.T) {
+		raw := &RawExtraction{
+			Merchant:    "Incomplete Bar",
+			ExpenseDate: "2026-04-15",
+			Currency:    "USD",
+			Items: []RawLineItem{
+				{Description: "Grey Goose", Quantity: "1", UnitPrice: "", TotalPrice: ""},
+				{Description: "Espresso Martini", Quantity: "1", UnitPrice: "", TotalPrice: "18.00"},
+			},
+			Subtotal:   "18.00",
+			Total:      "18.00",
+			Confidence: "medium",
+		}
+		res := ValidateAndReconcile(raw, "gemini", "USD")
+		disc, ok := hasDiscrepancy(res.Discrepancies, DiscrepancyInvalidAmountField)
+		if !ok {
+			t.Fatalf("expected INVALID_AMOUNT_FIELD for item missing both unit_price and total_price, got %+v", res.Discrepancies)
+		}
+		if disc.Severity != SeverityError {
+			t.Errorf("expected SeverityError, got %q", disc.Severity)
+		}
+		if !strings.Contains(disc.Message, "is missing a total price") {
+			t.Errorf("unexpected error message: %q", disc.Message)
+		}
+	})
+
+	t.Run("leading plus and parenthesized discount cleaning", func(t *testing.T) {
+		plusCases := []string{"+2.00", "+$2.00", "$+2.00", "USD +2.00", "+USD 2.00"}
+		for _, price := range plusCases {
+			raw := &RawExtraction{
+				Merchant:    "Upcharge Cafe",
+				ExpenseDate: "2026-04-16",
+				Currency:    "USD",
+				Items: []RawLineItem{
+					{Description: "Add Shot", Quantity: "1", TotalPrice: price},
+				},
+				Subtotal:   "2.00",
+				Total:      "2.00",
+				Confidence: "high",
+			}
+			res := ValidateAndReconcile(raw, "gemini", "USD")
+			if len(res.Discrepancies) != 0 || res.Items[0].AmountMinor != 200 {
+				t.Errorf("price %q: expected 200 with 0 discrepancies, got amount=%d disc=%+v", price, res.Items[0].AmountMinor, res.Discrepancies)
+			}
+		}
+
+		parenDiscountCases := []string{"(5.00)", "($5.00)", "$(5.00)", "( 5.00 )", "USD (5.00)", "(5.00)€"}
+		for _, discStr := range parenDiscountCases {
+			raw := &RawExtraction{
+				Merchant:    "Discount Bistro",
+				ExpenseDate: "2026-04-16",
+				Currency:    "USD",
+				Items: []RawLineItem{
+					{Description: "Combo", Quantity: "1", TotalPrice: "25.00"},
+				},
+				Subtotal:   "25.00",
+				Discount:   discStr,
+				Total:      "20.00",
+				Confidence: "high",
+			}
+			res := ValidateAndReconcile(raw, "gemini", "USD")
+			if len(res.Discrepancies) != 0 || res.DiscountMinor != 500 || res.ComputedTotalMinor != 2000 {
+				t.Errorf("discount %q: expected discount=500 total=2000 with 0 discrepancies, got discount=%d total=%d disc=%+v", discStr, res.DiscountMinor, res.ComputedTotalMinor, res.Discrepancies)
+			}
+		}
+
+		// Parentheses are rejected on non-discount amounts; double signs are rejected everywhere.
+		invalidItemPrices := []string{"(5.00)", "++2.00", "+-2.00", "-2.00", "14,50"}
+		for _, bad := range invalidItemPrices {
+			raw := &RawExtraction{
+				Merchant:    "Strict Cafe",
+				ExpenseDate: "2026-04-16",
+				Currency:    "USD",
+				Items:       []RawLineItem{{Description: "Bad", Quantity: "1", TotalPrice: bad}},
+				Confidence:  "high",
+			}
+			res := ValidateAndReconcile(raw, "gemini", "USD")
+			if _, ok := hasDiscrepancy(res.Discrepancies, DiscrepancyInvalidAmountField); !ok {
+				t.Errorf("expected INVALID_AMOUNT_FIELD for item price %q, got %+v", bad, res.Discrepancies)
+			}
+		}
+
+		invalidDiscounts := []string{"(-5.00)", "--5.00", "(5.00", "5.00)"}
+		for _, bad := range invalidDiscounts {
+			raw := &RawExtraction{
+				Merchant:    "Strict Cafe",
+				ExpenseDate: "2026-04-16",
+				Currency:    "USD",
+				Items:       []RawLineItem{{Description: "Meal", Quantity: "1", TotalPrice: "20.00"}},
+				Discount:    bad,
+				Confidence:  "high",
+			}
+			res := ValidateAndReconcile(raw, "gemini", "USD")
+			if _, ok := hasDiscrepancy(res.Discrepancies, DiscrepancyInvalidAmountField); !ok {
+				t.Errorf("expected INVALID_AMOUNT_FIELD for discount %q, got %+v", bad, res.Discrepancies)
+			}
+		}
+	})
+
+	t.Run("DetectedCurrency distinguishes explicit currencies from fallback", func(t *testing.T) {
+		for _, code := range []string{"EUR", "JPY", "USD"} {
+			total := "10.00"
+			if code == "JPY" {
+				total = "1000"
+			}
+			raw := &RawExtraction{
+				Merchant:    "Explicit Currency Shop",
+				ExpenseDate: "2026-04-16",
+				Currency:    code,
+				Items:       []RawLineItem{{Description: "Item", Quantity: "1", TotalPrice: total}},
+				Total:       total,
+				Confidence:  "high",
+			}
+			res := ValidateAndReconcile(raw, "gemini", "CAD")
+			if res.Currency != code || res.DetectedCurrency != code {
+				t.Errorf("code %s: got currency=%q detected=%q", code, res.Currency, res.DetectedCurrency)
+			}
+			payload, err := json.Marshal(res)
+			if err != nil {
+				t.Fatalf("marshal failed: %v", err)
+			}
+			if !strings.Contains(string(payload), `"detected_currency":"`+code+`"`) {
+				t.Errorf("expected detected_currency %q in JSON: %s", code, string(payload))
+			}
+		}
+
+		// Ambiguous bare $ -> raw.Currency == "" -> falls back to CAD, DetectedCurrency is "" and omitted from JSON.
+		ambiguousRaw := &RawExtraction{
+			Merchant:    "Dollar Diner",
+			ExpenseDate: "2026-04-16",
+			Currency:    "",
+			Items:       []RawLineItem{{Description: "Burger", Quantity: "1", TotalPrice: "15.00"}},
+			Total:       "15.00",
+			Confidence:  "high",
+		}
+		ambiguousRes := ValidateAndReconcile(ambiguousRaw, "gemini", "CAD")
+		if ambiguousRes.Currency != "CAD" || ambiguousRes.DetectedCurrency != "" {
+			t.Errorf("ambiguous currency: got currency=%q detected=%q, want CAD and empty", ambiguousRes.Currency, ambiguousRes.DetectedCurrency)
+		}
+		if _, ok := hasDiscrepancy(ambiguousRes.Discrepancies, DiscrepancyMissingCurrency); !ok {
+			t.Errorf("expected MISSING_CURRENCY discrepancy, got %+v", ambiguousRes.Discrepancies)
+		}
+		ambiguousJSON, err := json.Marshal(ambiguousRes)
+		if err != nil {
+			t.Fatalf("marshal failed: %v", err)
+		}
+		if strings.Contains(string(ambiguousJSON), "detected_currency") {
+			t.Errorf("expected detected_currency omitted from JSON when empty: %s", string(ambiguousJSON))
+		}
+
+		// Unsupported currency -> falls back to CAD, DetectedCurrency is "" and omitted from JSON.
+		unsupportedRaw := &RawExtraction{
+			Merchant:    "Crypto Coffee",
+			ExpenseDate: "2026-04-16",
+			Currency:    "BTC",
+			Items:       []RawLineItem{{Description: "Latte", Quantity: "1", TotalPrice: "6.00"}},
+			Total:       "6.00",
+			Confidence:  "high",
+		}
+		unsupportedRes := ValidateAndReconcile(unsupportedRaw, "gemini", "CAD")
+		if unsupportedRes.Currency != "CAD" || unsupportedRes.DetectedCurrency != "" {
+			t.Errorf("unsupported currency: got currency=%q detected=%q, want CAD and empty", unsupportedRes.Currency, unsupportedRes.DetectedCurrency)
+		}
+		if _, ok := hasDiscrepancy(unsupportedRes.Discrepancies, DiscrepancyUnsupportedCurrency); !ok {
+			t.Errorf("expected UNSUPPORTED_CURRENCY discrepancy, got %+v", unsupportedRes.Discrepancies)
+		}
+		unsupportedJSON, err := json.Marshal(unsupportedRes)
+		if err != nil {
+			t.Fatalf("marshal failed: %v", err)
+		}
+		if strings.Contains(string(unsupportedJSON), "detected_currency") {
+			t.Errorf("expected detected_currency omitted from JSON for unsupported currency: %s", string(unsupportedJSON))
+		}
+	})
+}
+
 func TestGeminiExtractor(t *testing.T) {
 	t.Run("sends valid request and parses structured response", func(t *testing.T) {
 		const secretKey = "super-secret-gemini-key"

@@ -30,13 +30,18 @@ var extractionSystemPrompt = fmt.Sprintf(`You are a precision receipt parser for
 Extract all visible information from the receipt image strictly following the output JSON schema.
 
 Rules:
-1. Represent EVERY monetary amount and quantity as a plain decimal string (for example "14.50", "1", "4", "50000"). NEVER output numbers as JSON floats or include currency symbols or thousands commas inside numeric strings.
-2. Use the currency's decimal places. For zero-decimal currencies (%s), output integer strings without decimal points (for example "1200", "50000"). For three-decimal currencies (%s), keep up to 3 decimals (for example "1.250").
-3. Set "currency" to the 3-letter uppercase ISO 4217 code (for example "USD", "EUR", "JPY", "VND"), or "" if the currency cannot be determined.
-4. Set "expense_date" to YYYY-MM-DD, or "" if no clear date is printed on the receipt.
-5. Extract each line item exactly as printed. When a line shows a quantity greater than 1 (for example "4 Pitchers of Beer @ 18.00 = 72.00"), set quantity="4", unit_price="18.00", total_price="72.00". If no unit price is shown, set unit_price="". If no quantity is shown, set quantity="1".
-6. Set "discount" to a positive decimal string (for example "5.00") if a discount/coupon is present, or "" if none.
-7. NEVER invent, guess, or adjust any line item price, tax, tip, fee, subtotal, or total to make arithmetic add up. Always copy the exact printed numbers. If text is blurry, cut off, or ambiguous, leave the unreadable field as "", set confidence to "low", and explain in "notes".`, currencyCodesWithDecimals(0), currencyCodesWithDecimals(3))
+1. Represent EVERY monetary amount and quantity as a plain decimal string (for example "14.50", "1", "4", "50000"). NEVER output JSON floats, currency symbols, or thousands commas inside numeric strings.
+2. Use the currency's decimal places: zero-decimal currencies (%s) as integers ("1200", "50000"); three-decimal currencies (%s) with up to 3 decimals ("1.250").
+3. Currency: set "currency" to a 3-letter uppercase ISO 4217 code only when explicitly printed or unambiguous ("USD", "CAD", "EUR", "GBP", "JPY", "AUD", "€", "£", "CA$", "A$", "US$", "NT$", "HK$", "S$", "MX$", "₩", "₫", or "¥" with Japanese/Chinese cues). A bare "$" is ambiguous across multiple countries — NEVER guess "USD"; return "". Extract every amount in ONE single currency (for dual-currency/DCC receipts, use the receipt's primary itemized currency).
+4. Set "expense_date" to YYYY-MM-DD, or "" if no clear date is printed.
+5. Line items:
+   - Fold indented/secondary POS modifiers into their parent item instead of emitting separate lines: append unpriced or $0.00 modifiers to the parent description ("Espresso Martini (Grey Goose)"); for priced upcharges (whether parent + upcharge or unpriced parent + modifier price), emit ONE combined item with the combined total_price and unit_price="".
+   - Multi-quantity lines: total_price is ALWAYS the extended line total for all units; unit_price is the per-unit price (or "" if not printed); default quantity="1". Example: "Miyabi Omakase (4 @145.00) 580.00" -> description="Miyabi Omakase", quantity="4", unit_price="145.00", total_price="580.00".
+6. Totals, charges, and discounts:
+   - Set "discount" to a positive decimal string ("5.00") if present, or "" if none.
+   - Put mandatory service charges, auto-gratuity, or kitchen fees in "fee" (or printed actual gratuity in "tip"), never duplicated in "items". For tax-inclusive receipts (Subtotal == Total with an informational "Includes VAT/GST/Tax" note), set "tax": "" and mention it in "notes".
+   - Extract the final bill total, including any actual tip. Prefer "Total With Tip" or a completed handwritten final total over "Grand Total" or "Total". If only a pre-tip total is shown, copy it exactly and extract the tip separately. Never calculate a missing total. Ignore suggested tips, payment amounts, change, and remaining balances.
+7. Accuracy: before returning, double-check that item totals sum to subtotal and subtotal + tax + fee - discount (+ tip when included in the printed total) matches the printed total, re-checking for split modifiers, swapped unit/total prices, or duplicated charges. NEVER invent, guess, or fudge printed numbers. If text is blurry or cut off, leave the unreadable field "", set confidence to "low", and explain in "notes".`, currencyCodesWithDecimals(0), currencyCodesWithDecimals(3))
 
 // currencyCodesWithDecimals lists supported currency codes with the given minor-unit
 // precision, e.g. "JPY, VND, ..." for 0.

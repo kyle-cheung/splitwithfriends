@@ -276,6 +276,7 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 	switch {
 	case rawCurrency == "":
 		res.Currency = fallback
+		res.DetectedCurrency = ""
 		res.Discrepancies = append(res.Discrepancies, Discrepancy{
 			Code:     DiscrepancyMissingCurrency,
 			Severity: SeverityWarning,
@@ -287,6 +288,7 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 		})
 	case !domain.IsValidCurrency(rawCurrency):
 		res.Currency = fallback
+		res.DetectedCurrency = ""
 		res.Discrepancies = append(res.Discrepancies, Discrepancy{
 			Code:     DiscrepancyUnsupportedCurrency,
 			Severity: SeverityWarning,
@@ -299,6 +301,7 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 		})
 	default:
 		res.Currency = rawCurrency
+		res.DetectedCurrency = rawCurrency
 	}
 
 	// 2. Validate expense date (YYYY-MM-DD real calendar date).
@@ -337,7 +340,8 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 		}
 
 		qtyMilli, err := ParseQuantityToMilli(rawQty)
-		if err != nil {
+		qtyValid := err == nil
+		if !qtyValid {
 			res.Discrepancies = append(res.Discrepancies, Discrepancy{
 				Code:     DiscrepancyInvalidAmountField,
 				Severity: SeverityWarning,
@@ -375,17 +379,38 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 
 		var amountMinor int64
 		totalValid := false
+		derivedTotal := false
 		if rawTotal == "" {
-			res.Discrepancies = append(res.Discrepancies, Discrepancy{
-				Code:     DiscrepancyInvalidAmountField,
-				Severity: SeverityError,
-				Field:    fmt.Sprintf("items[%d].total_price", i),
-				Message:  fmt.Sprintf("Item %d (%q) is missing a total price.", i+1, desc),
-				Details: map[string]any{
-					"item_index": i,
-					"raw_value":  rawTotal,
-				},
-			})
+			if qtyValid && unitPriceMinor != nil {
+				if expected, ok := roundMulDiv1000(qtyMilli, *unitPriceMinor); ok && expected <= domain.MaxAmountMinor {
+					amountMinor = expected
+					totalValid = true
+					derivedTotal = true
+				} else {
+					res.Discrepancies = append(res.Discrepancies, Discrepancy{
+						Code:     DiscrepancyInvalidAmountField,
+						Severity: SeverityError,
+						Field:    fmt.Sprintf("items[%d].total_price", i),
+						Message:  fmt.Sprintf("Item %d (%q) total price computed from quantity × unit price exceeds supported range.", i+1, desc),
+						Details: map[string]any{
+							"item_index":       i,
+							"quantity_milli":   qtyMilli,
+							"unit_price_minor": *unitPriceMinor,
+						},
+					})
+				}
+			} else {
+				res.Discrepancies = append(res.Discrepancies, Discrepancy{
+					Code:     DiscrepancyInvalidAmountField,
+					Severity: SeverityError,
+					Field:    fmt.Sprintf("items[%d].total_price", i),
+					Message:  fmt.Sprintf("Item %d (%q) is missing a total price.", i+1, desc),
+					Details: map[string]any{
+						"item_index": i,
+						"raw_value":  rawTotal,
+					},
+				})
+			}
 		} else {
 			parsedTotal, totalErr := parseReceiptAmount(rawTotal, res.Currency, false)
 			if totalErr != nil {
@@ -406,7 +431,7 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 			}
 		}
 
-		if unitPriceMinor != nil && totalValid {
+		if unitPriceMinor != nil && totalValid && !derivedTotal {
 			expected, ok := roundMulDiv1000(qtyMilli, *unitPriceMinor)
 			if !ok || expected != amountMinor {
 				details := map[string]any{
@@ -574,23 +599,30 @@ func ValidateAndReconcile(raw *RawExtraction, provider string, fallbackCurrency 
 		})
 	}
 
-	if res.ExtractedTotalMinor != nil && *res.ExtractedTotalMinor != res.ComputedTotalMinor {
+	if res.ExtractedTotalMinor != nil {
 		diff := res.ComputedTotalMinor - *res.ExtractedTotalMinor
-		res.Discrepancies = append(res.Discrepancies, Discrepancy{
-			Code:     DiscrepancyTotalMismatch,
-			Severity: SeverityError,
-			Field:    "total",
-			Message: fmt.Sprintf(
-				"Computed total (%s) does not match extracted receipt total (%s).",
-				domain.FormatMinor(res.ComputedTotalMinor, res.Currency),
-				domain.FormatMinor(*res.ExtractedTotalMinor, res.Currency),
-			),
-			Details: map[string]any{
-				"extracted_minor": *res.ExtractedTotalMinor,
-				"computed_minor":  res.ComputedTotalMinor,
-				"diff_minor":      diff,
-			},
-		})
+		switch {
+		case diff == 0:
+			// Final total reconciles.
+		case res.TipMinor > 0 && diff == res.TipMinor:
+			// Extracted total reconciles exactly as pre-tip total (e.g. printed Grand Total + tip).
+		default:
+			res.Discrepancies = append(res.Discrepancies, Discrepancy{
+				Code:     DiscrepancyTotalMismatch,
+				Severity: SeverityError,
+				Field:    "total",
+				Message: fmt.Sprintf(
+					"Computed total (%s) does not match extracted receipt total (%s).",
+					domain.FormatMinor(res.ComputedTotalMinor, res.Currency),
+					domain.FormatMinor(*res.ExtractedTotalMinor, res.Currency),
+				),
+				Details: map[string]any{
+					"extracted_minor": *res.ExtractedTotalMinor,
+					"computed_minor":  res.ComputedTotalMinor,
+					"diff_minor":      diff,
+				},
+			})
+		}
 	}
 
 	if res.ComputedTotalMinor <= 0 {
@@ -639,30 +671,42 @@ func cleanAmountString(raw string, allowLeadingMinus bool) string {
 		return ""
 	}
 
-	strippedMinus := false
-	if allowLeadingMinus && strings.HasPrefix(s, "-") {
-		s = strings.TrimSpace(s[1:])
-		strippedMinus = true
+	s, strippedTrailing := stripTrailingCurrencySymbol(s)
+	s, strippedSign := stripSignOrParens(s, allowLeadingMinus)
+	s = strings.TrimSpace(stripLeadingCurrencyPrefix(s))
+	if !strippedSign {
+		s, _ = stripSignOrParens(s, allowLeadingMinus)
 	}
-
-	s = stripLeadingCurrencyPrefix(s)
-	s = strings.TrimSpace(s)
-
-	if allowLeadingMinus && !strippedMinus && strings.HasPrefix(s, "-") {
-		s = strings.TrimSpace(s[1:])
-	}
-
-	for _, sym := range trailingCurrencySymbols {
-		if strings.HasSuffix(s, sym) {
-			s = strings.TrimSpace(strings.TrimSuffix(s, sym))
-			break
-		}
+	if !strippedTrailing {
+		s, _ = stripTrailingCurrencySymbol(s)
 	}
 
 	if isThousandsFormatted(s) {
 		s = strings.ReplaceAll(s, ",", "")
 	}
 	return s
+}
+
+func stripSignOrParens(s string, allowNegative bool) (string, bool) {
+	switch {
+	case allowNegative && strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")"):
+		return strings.TrimSpace(s[1 : len(s)-1]), true
+	case strings.HasPrefix(s, "+"):
+		return strings.TrimSpace(s[1:]), true
+	case allowNegative && strings.HasPrefix(s, "-"):
+		return strings.TrimSpace(s[1:]), true
+	default:
+		return s, false
+	}
+}
+
+func stripTrailingCurrencySymbol(s string) (string, bool) {
+	for _, sym := range trailingCurrencySymbols {
+		if strings.HasSuffix(s, sym) {
+			return strings.TrimSpace(strings.TrimSuffix(s, sym)), true
+		}
+	}
+	return s, false
 }
 
 func stripLeadingCurrencyPrefix(s string) string {
@@ -677,10 +721,10 @@ func stripLeadingCurrencyPrefix(s string) string {
 			continue
 		}
 		// If the prefix is alphabetic (e.g. "USD", "CHF", "Rp"), require a separator,
-		// digit, or sign next so we never strip letters from arbitrary invalid text.
+		// digit, sign, or opening parenthesis next so we never strip letters from arbitrary invalid text.
 		if isAllASCIIAlpha(prefix) {
 			next := rest[0]
-			if next != ' ' && next != '\t' && next != '-' && next != '.' && (next < '0' || next > '9') {
+			if next != ' ' && next != '\t' && next != '-' && next != '+' && next != '(' && next != '.' && (next < '0' || next > '9') {
 				continue
 			}
 		}

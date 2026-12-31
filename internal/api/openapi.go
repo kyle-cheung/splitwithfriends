@@ -1865,6 +1865,7 @@ func buildOpenAPISpec() map[string]any {
 						"description":              map[string]any{"type": "string"},
 						"expense_date":             map[string]any{"type": "string"},
 						"currency":                 map[string]any{"type": "string"},
+						"detected_currency":        map[string]any{"type": "string", "description": "Explicitly detected ISO 4217 currency printed on the receipt; omitted when currency was ambiguous (e.g. bare $) or unsupported and fell back"},
 						"items":                    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 						"extracted_subtotal_minor": map[string]any{"type": []string{"integer", "null"}, "format": "int64"},
 						"computed_subtotal_minor":  map[string]any{"type": "integer", "format": "int64"},

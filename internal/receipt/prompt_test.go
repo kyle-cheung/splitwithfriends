@@ -15,3 +15,12 @@ func TestExtractionPromptListsCurrencyPrecision(t *testing.T) {
 		t.Errorf("extraction prompt has a formatting error: %s", extractionSystemPrompt)
 	}
 }
+
+func TestDefaultExtractorModels(t *testing.T) {
+	if defaultGeminiModel != "gemini-3.5-flash-lite" {
+		t.Errorf("defaultGeminiModel = %q, want %q", defaultGeminiModel, "gemini-3.5-flash-lite")
+	}
+	if defaultOpenAIModel != "gpt-4o-mini" {
+		t.Errorf("defaultOpenAIModel = %q, want %q", defaultOpenAIModel, "gpt-4o-mini")
+	}
+}

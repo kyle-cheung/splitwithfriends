@@ -117,6 +117,7 @@ type ValidatedExtraction struct {
 	Description            string          `json:"description"`
 	ExpenseDate            string          `json:"expense_date"`
 	Currency               string          `json:"currency"`
+	DetectedCurrency       string          `json:"detected_currency,omitempty"`
 	Items                  []ValidatedItem `json:"items"`
 	ExtractedSubtotalMinor *int64          `json:"extracted_subtotal_minor,omitempty"`
 	ComputedSubtotalMinor  int64           `json:"computed_subtotal_minor"`

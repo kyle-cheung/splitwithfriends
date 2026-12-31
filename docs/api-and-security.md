@@ -114,7 +114,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 ### Receipt Scanning & Receipt-First (`internal/api/receipts.go`)
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
-| `POST /api/v1/receipts/scan` | `write:expenses` (IP + per-user rate-limited) | Multipart `image` (+ optional `group_id`, `currency`); runs AI extraction + deterministic reconciliation (with sanitized provider errors); stores receipt BLOB and returns `{receipt_id, image_url, provider, extraction, discrepancies}` (`200`) |
+| `POST /api/v1/receipts/scan` | `write:expenses` (IP + per-user rate-limited) | Multipart `image` (+ optional `group_id`, `currency`); runs AI extraction + deterministic reconciliation (with sanitized provider errors); stores receipt BLOB and returns `{receipt_id, image_url, provider, extraction, discrepancies}` (`200`). `extraction.detected_currency` is populated only when a supported currency was explicitly printed on the receipt and omitted when falling back (e.g., ambiguous bare `$`) |
 | `GET /api/v1/receipts/{receiptId}` (alias `/image`) | `read:groups` | Streams stored receipt image (`Cache-Control: private, no-store`); accessible to uploader, full group members, or `expense_share_grants` grantees via `CanUserAccessExpense` |
 | `POST /api/v1/receipts/create-expense` | `write:expenses` (+ `manage:groups` when creating a new group) + Idem | Atomic Receipt-First or Group-First creation: attaches receipt, creates live itemized expense (auto-creating a new group + placeholders requires `manage:groups` scope; optional `create_share_token: true`) (`201`) |
 
