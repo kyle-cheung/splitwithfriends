@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import ExpenseRowMobile from './ExpenseRowMobile.svelte';
-  import { buildRowNames, hasUnclaimedItems } from './expenseRowText';
+  import { buildRowNames, desktopShareCell, formatPaidLabel, hasUnclaimedItems } from './expenseRowText';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
@@ -21,7 +21,6 @@
   import type {
     DefaultSplitType,
     Expense,
-    ExpenseSplit,
     ExpenseSplitInput,
     GroupMember,
     Settlement,
@@ -553,12 +552,6 @@
     return hasBackfillDot ? `${base} · All-group backfill enabled` : base;
   }
 
-  /** "Paid ✓", "$10.00 paid", or null when nothing was paid for this expense specifically. */
-  function formatPaidLabel(split: ExpenseSplit, currency: string): string | null {
-    if (split.paid_minor <= 0) return null;
-    return isFullyPaid(split) ? 'Paid ✓' : `${formatMinor(split.paid_minor, currency)} paid`;
-  }
-
   /** Who paid their share of this expense; null until at least one share is fully paid. */
   function formatPaidSummary(expense: Expense): string | null {
     const paidSplits = (expense.splits ?? []).filter((s) => s.paid_minor > 0);
@@ -571,20 +564,6 @@
           : `${paid} of ${formatMinor(s.share_minor, expense.settle_currency)}`;
       })
       .join(' · ');
-  }
-
-  interface YourShareInfo {
-    minor: number;
-    paidLabel: string | null;
-  }
-
-  function getYourShare(expense: Expense): YourShareInfo | null {
-    const mySplit = (expense.splits ?? []).find((s) => s.member_id === currentMemberId);
-    if (!mySplit || (mySplit.share_minor <= 0 && mySplit.paid_minor <= 0)) return null;
-    return {
-      minor: mySplit.share_minor,
-      paidLabel: formatPaidLabel(mySplit, expense.settle_currency),
-    };
   }
 
   function getQuickSettleMemberId(expense: Expense): string | null {
@@ -1087,7 +1066,7 @@
           ? `Inspect itemized split for ${expense.title}: ${splitSummary}`
           : `Edit split for ${expense.title}: ${splitSummary}`,
         paidSummary: formatPaidSummary(expense),
-        share: getYourShare(expense),
+        share: desktopShareCell(expense, currentMemberId, rowNames),
         quickSettleMemberId: getQuickSettleMemberId(expense),
         hasFxDiff,
       };
@@ -1586,24 +1565,26 @@
             <!-- Your Share + Inline Quick Settle (S) + Quiet Details Affordance -->
             <div class="et-col et-col-share" role="cell">
               <div class="et-share-cell">
-                {#if row.share}
-                  <span class="et-share-stack">
-                    <span class="et-share-val">
-                      <span class="mono-num">{formatMinor(row.share.minor, row.expense.settle_currency)}</span>
+                <span class="et-share-stack" title={row.share.title}>
+                  <span class="et-share-val mono-num tone-{row.share.amountTone}">{row.share.amount ?? '—'}</span>
+                  {#if row.share.label}
+                    <span class={['et-share-label', `tone-${row.share.labelTone}`, { 'mono-num': row.share.labelTone === 'paid', 'has-name': !!row.share.labelName }]}>
+                      {#if row.share.labelName}
+                        <span class="et-share-label-name">{row.share.labelName}</span>{' '}<span class="et-share-label-suffix">{row.share.label}</span>
+                      {:else}
+                        {row.share.label}
+                      {/if}
                     </span>
-                    {#if row.share.paidLabel}
-                      <span class="et-share-paid mono-num">{row.share.paidLabel}</span>
-                    {/if}
-                  </span>
-                {:else}
-                  <span class="et-share-none">—</span>
-                {/if}
+                  {/if}
+                </span>
                 {#if row.quickSettleMemberId}
                   <button
                     type="button"
                     class="et-settle-kbd-btn"
-                    title="Pay for this expense (S)"
-                    aria-label="Pay for {row.expense.title}"
+                    title={row.quickSettleMemberId === currentMemberId ? 'Pay for this expense (S)' : 'Record payment (S)'}
+                    aria-label={row.quickSettleMemberId === currentMemberId
+                      ? `Pay for ${row.expense.title}`
+                      : `Record payment for ${row.expense.title}`}
                     onclick={(e) => {
                       e.stopPropagation();
                       if (row.quickSettleMemberId) {
@@ -1840,11 +1821,11 @@
     display: grid;
     grid-template-columns:
       28px
-      minmax(180px, 2.3fr)
+      minmax(174px, 2.3fr)
       minmax(58px, 68px)
       minmax(168px, 192px)
       minmax(112px, 138px)
-      minmax(130px, 156px);
+      minmax(140px, 164px);
     align-items: center;
     padding: 0 14px 0 10px;
     gap: 8px;
@@ -2506,6 +2487,7 @@
 
   /* Your Share + Quick Settle column */
   .et-col-share {
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: flex-end;
@@ -2517,6 +2499,7 @@
     align-items: center;
     justify-content: flex-end;
     gap: 0;
+    min-width: 0;
     max-width: 100%;
   }
 
@@ -2524,27 +2507,59 @@
     display: inline-flex;
     flex-direction: column;
     align-items: flex-end;
-    min-width: 0;
+    /* Never narrower than the amount: only a lender's name may give way. */
+    min-width: min-content;
+    max-width: 100%;
   }
 
   .et-share-val {
     font-size: 12.5px;
     font-weight: 500;
-    color: var(--ink-primary);
     white-space: nowrap;
   }
 
-  .et-share-paid {
+  .et-share-label {
     margin-top: 1px;
-    font-size: 10.5px;
-    font-weight: 500;
-    color: var(--pos-ink);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: 10.5px;
   }
 
-  .et-share-none {
-    font-size: 12px;
+  /* A long lender name gives way before `lent` does. The `0` minimum keeps the name out of the stack's min-content. */
+  .et-share-label.has-name {
+    display: grid;
+    grid-template-columns: minmax(0, auto) auto;
+    column-gap: 0.3em;
+  }
+
+  .et-share-label-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .et-share-val.tone-lent,
+  .et-share-label.tone-paid {
+    color: var(--pos-ink);
+  }
+
+  .et-share-val.tone-borrowed {
+    color: var(--neg-ink);
+  }
+
+  .et-share-val.tone-muted,
+  .et-share-label.tone-muted {
     color: var(--ink-muted);
+  }
+
+  .et-share-label.tone-paid {
+    font-weight: 500;
+  }
+
+  .et-share-label.tone-warn {
+    color: var(--warn-ink);
   }
 
   /* Compact interactive [S] keycap button (1:1 visual language & glide motion with .et-kbd) */

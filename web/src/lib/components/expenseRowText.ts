@@ -1,5 +1,6 @@
+import { formatMinor } from '../currency';
 import { isFullyPaid } from '../payments';
-import type { Expense, GroupMember } from '../types';
+import type { Expense, ExpenseSplit, GroupMember } from '../types';
 
 /**
  * Wording of the phone's expense row. "Lent" describes one expense only, whatever people have paid back since. Who
@@ -85,4 +86,100 @@ export function expenseRowText(expense: Expense, viewerId: string | null, payerN
     paid,
     partlyPaidMinor: !paid && mine.paid_minor > 0 ? mine.paid_minor : null,
   };
+}
+
+/** "Paid ✓", "$10.00 paid", or null when nothing was paid for this expense specifically. */
+export function formatPaidLabel(split: ExpenseSplit, currency: string): string | null {
+  if (split.paid_minor <= 0) return null;
+  return isFullyPaid(split) ? 'Paid ✓' : `${formatMinor(split.paid_minor, currency)} paid`;
+}
+
+/**
+ * The desktop table's `Your share` cell: an unsigned amount over a quiet label, plus a hover title with the whole
+ * breakdown. Like the phone row, it describes this one expense and never says "owe", "owed" or "unpaid".
+ */
+export interface DesktopShareCell {
+  /** Formatted amount, or null to show `—`. */
+  amount: string | null;
+  amountTone: 'lent' | 'borrowed' | 'muted';
+  /** The lender's name, shown before `label` and cut short before it is, so `lent` always stays visible. */
+  labelName: string | null;
+  label: string | null;
+  labelTone: 'paid' | 'muted' | 'warn';
+  title: string;
+}
+
+export function desktopShareCell(
+  expense: Expense,
+  viewerId: string | null,
+  names: Map<string, string>,
+): DesktopShareCell {
+  const cur = expense.settle_currency;
+  const payerName = names.get(expense.paid_by_member_id) ?? 'Someone';
+  const unclaimed = hasUnclaimedItems(expense)
+    ? ` · ${formatMinor(expense.unclaimed_minor ?? 0, expense.paid_currency)} unclaimed`
+    : '';
+  const empty = { amount: null, amountTone: 'muted', labelName: null, label: null, labelTone: 'muted' } as const;
+
+  if (viewerId === null) {
+    return { ...empty, title: `${payerName} paid ${formatMinor(expense.settle_amount_minor, cur)}` };
+  }
+
+  const splits = expense.splits ?? [];
+  if (viewerId === expense.paid_by_member_id) {
+    return payerShareCell(expense, splits, viewerId, unclaimed);
+  }
+
+  const paidTitle = `${payerName} paid ${formatMinor(expense.settle_amount_minor, cur)}`;
+  const mine = splits.find((s) => s.member_id === viewerId);
+  if (mine && mine.share_minor > 0) {
+    const amount = formatMinor(mine.share_minor, cur);
+    const paidLabel = formatPaidLabel(mine, cur);
+    const title = `${paidTitle} · ${payerName} lent you ${amount}${paidLabel ? ` · ${paidLabel}` : ''}${unclaimed}`;
+    const cell = { amount, labelName: null, title } as const;
+    if (isFullyPaid(mine)) return { ...cell, amountTone: 'muted', label: 'Paid ✓', labelTone: 'paid' };
+    if (paidLabel) return { ...cell, amountTone: 'borrowed', label: paidLabel, labelTone: 'paid' };
+    return { ...cell, amountTone: 'borrowed', labelName: payerName, label: 'lent', labelTone: 'muted' };
+  }
+
+  const paidLabel = mine ? formatPaidLabel(mine, cur) : null;
+  if (mine && paidLabel) {
+    // Their share was lowered to zero after they paid toward it.
+    const title = `${paidTitle} · your share ${formatMinor(0, cur)} · ${paidLabel}${unclaimed}`;
+    return { ...empty, label: paidLabel, labelTone: 'paid', title };
+  }
+  if (unclaimed) return { ...empty, label: 'Unclaimed', labelTone: 'warn', title: `${paidTitle}${unclaimed}` };
+  return {
+    ...empty,
+    title: mine ? `${paidTitle} · your share ${formatMinor(0, cur)}` : `${paidTitle} · you aren’t in this split`,
+  };
+}
+
+function payerShareCell(
+  expense: Expense,
+  splits: ExpenseSplit[],
+  viewerId: string,
+  unclaimed: string,
+): DesktopShareCell {
+  const cur = expense.settle_currency;
+  const others = splits.filter((s) => s.member_id !== viewerId && s.share_minor > 0);
+  const lentMinor = others.reduce((sum, s) => sum + s.share_minor, 0);
+  const myShareMinor = splits.find((s) => s.member_id === viewerId)?.share_minor ?? 0;
+  const paidTitle = `You paid ${formatMinor(expense.settle_amount_minor, cur)}`;
+
+  if (lentMinor === 0) {
+    const cell = { amount: null, amountTone: 'muted', labelName: null } as const;
+    if (unclaimed) return { ...cell, label: 'Unclaimed', labelTone: 'warn', title: `${paidTitle}${unclaimed}` };
+    return { ...cell, label: 'Just you', labelTone: 'muted', title: `${paidTitle} · just you` };
+  }
+
+  const amount = formatMinor(lentMinor, cur);
+  const paid = others.every(isFullyPaid);
+  // Capped per share so a share lowered after someone paid can't inflate the total.
+  const paidBackMinor = others.reduce((sum, s) => sum + Math.min(s.paid_minor, s.share_minor), 0);
+  const status = paid ? ' · Paid ✓' : paidBackMinor > 0 ? ` · ${formatMinor(paidBackMinor, cur)} paid` : '';
+  const title = `${paidTitle} · your share ${formatMinor(myShareMinor, cur)} · you lent ${amount}${status}${unclaimed}`;
+  return paid
+    ? { amount, amountTone: 'muted', labelName: null, label: 'Paid ✓', labelTone: 'paid', title }
+    : { amount, amountTone: 'lent', labelName: null, label: 'You lent', labelTone: 'muted', title };
 }

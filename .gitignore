@@ -8,3 +8,8 @@ web/e2e/.results/
 *.db-wal
 *.db-shm
 docs/superpowers/
+
+# Secrets: keep local env files out of Git, but allow a shared example
+.env
+.env.*
+!.env.example
