@@ -24,6 +24,7 @@
     type MemberBadge,
   } from '../memberBadges';
   import { useOverlay } from '../overlays/stack.svelte';
+  import type { EditState } from '../editState';
   import type {
     ExpenseItem,
     ExpenseItemInput,
@@ -316,6 +317,8 @@
     open: receiptLightboxOpen && Boolean(detail.receipt_id),
     onClose: () => (receiptLightboxOpen = false),
   }));
+  useOverlay(() => ({ open: menuOpen && showOverflowMenu, onClose: closeMenu }));
+  useOverlay(() => ({ open: picker !== null && pickerTarget !== null, onClose: () => (picker = null) }));
   let peopleOpen = $state(false);
   let isNarrowViewport = $state(
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
@@ -327,6 +330,15 @@
     }
   }
 
+  /** Whether an item or the charges are half-edited here, or on their way to the server. */
+  export function editState(): EditState {
+    if (submittingAddItem || submittingEditItem || savingCharges) return 'saving';
+    const adding = addingItem && (addDesc.trim() !== '' || addAmount.trim() !== '');
+    const chargesChanged = extrasOpen && canAssignOthers && Boolean(onUpdateCharges) && chargesDirty;
+    return adding || chargesChanged || itemEditDirty ? 'dirty' : 'clean';
+  }
+
+  let rootEl = $state<HTMLDivElement | null>(null);
   let pendingCount = $state(0);
   let errorNotice = $state<{ message: string; code?: string } | null>(null);
   let lastExpenseId = $state('');
@@ -537,6 +549,8 @@
     if (!hasEscapeLayer) return;
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // Leave it to whatever is on top, or to the expense's edit form while that hides these items.
+      if (document.querySelector('.modal-backdrop, [data-sheet-blocking]') || !rootEl?.offsetParent) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -588,20 +602,25 @@
   // Set when the fetch outlived the tap: the next tap shares without waiting.
   let readyShare = $state<{ expenseId: string; url: string } | null>(null);
   let shareReady = $derived(readyShare?.expenseId === detail.expense.id);
+  /** Goes up when the link is reset, so a share begun before that can't bring the dead link back. */
+  let shareLinkVersion = 0;
 
   async function handleShareClick(): Promise<void> {
-    if (!onGetShareLink || preparingShare) return;
+    if (!onGetShareLink || preparingShare || resettingLink) return;
     const expenseId = detail.expense.id;
+    const version = shareLinkVersion;
+    const outdated = () => version !== shareLinkVersion || expenseId !== detail.expense.id;
     const held = readyShare?.expenseId === expenseId ? readyShare.url : null;
     let url = held;
     if (!url) {
       preparingShare = true;
       url = (await runMutation(onGetShareLink, 'Could not create share link.')) ?? null;
       preparingShare = false;
-      if (!url) return;
+      if (!url || outdated()) return;
     }
 
     const result = await shareLink(url, detail.expense.title);
+    if (outdated()) return;
     const retry = result === 'gesture-expired' && !held;
     readyShare = retry ? { expenseId, url } : null;
     if (result === 'failed' || (result === 'gesture-expired' && held)) {
@@ -610,8 +629,9 @@
   }
 
   async function handleResetLinkClick(): Promise<void> {
-    if (!onResetLink || resettingLink) return;
+    if (!onResetLink || resettingLink || preparingShare) return;
     resettingLink = true;
+    shareLinkVersion += 1;
     readyShare = null;
     try {
       const ok = await runMutation(async () => {
@@ -1199,6 +1219,16 @@
     focusInView(editDescEl);
   }
 
+  let itemEditDirty = $derived.by(() => {
+    const item = detail.items.find((i) => i.id === editingItemId);
+    if (!item) return false;
+    return (
+      editDesc.trim() !== item.description ||
+      editQty.trim() !== String(normalizeQty(item)) ||
+      parseToMinor(editAmount, paidCurrency) !== item.amount_minor
+    );
+  });
+
   function cancelEditItem(): void {
     editingItemId = null;
   }
@@ -1373,6 +1403,7 @@
 </script>
 
 <div
+  bind:this={rootEl}
   class={[
     'ei-sheet',
     variant === 'sheet' && 'ei-sheet-variant',
@@ -1390,7 +1421,7 @@
           <button
             type="button"
             class="ei-btn"
-            disabled={preparingShare}
+            disabled={preparingShare || resettingLink}
             onclick={handleShareClick}
           >
             <Icon name="share" size={13} />
@@ -2192,7 +2223,7 @@
       type="button"
       class="ei-menu-item"
       role="menuitem"
-      disabled={resettingLink}
+      disabled={resettingLink || preparingShare}
       onclick={handleResetLinkClick}
     >
       <Icon name="refresh" size={14} />

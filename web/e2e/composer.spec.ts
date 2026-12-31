@@ -114,9 +114,10 @@ test('controls are at least 44px and text at least 16px', async ({ page, api }) 
   const tooSmall = () =>
     page.getByRole('dialog').evaluate((el) =>
       [...el.querySelectorAll('button, input')].flatMap((control) => {
+        // 43.9: a sheet still sliding can measure 43.99997.
         const { width, height } = (control.closest('label') ?? control).getBoundingClientRect();
         const text = control.tagName === 'INPUT' ? parseFloat(getComputedStyle(control).fontSize) : 16;
-        return width < 44 || height < 44 || text < 16 ? [`${control.className} ${width}x${height} ${text}px`] : [];
+        return width < 43.9 || height < 43.9 || text < 16 ? [`${control.className} ${width}x${height} ${text}px`] : [];
       }),
     );
   expect(await tooSmall()).toEqual([]);

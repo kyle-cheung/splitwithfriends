@@ -331,11 +331,6 @@
     await tick();
   }
 
-  /** Reactive when read from a template or `$derived`. */
-  export function isSheetOpen(): boolean {
-    return mobileSheetOpen;
-  }
-
   export function openScan(): void {
     openItemizedModal('scan');
   }
