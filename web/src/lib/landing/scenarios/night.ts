@@ -89,8 +89,8 @@ export const night = {
     await run.tap('qa-payer', { after: 250 });
     await run.tap('qa-payer-m-joe', { after: 300 });
     // Hold on each split long enough to see $15.00 become $18.00: that change is the whole story
-    await run.tap('qa-split', { after: 1100 });
-    await run.tap('split-member-m-sandi', { after: 1700 });
+    await run.tap('qa-split', { after: 650 });
+    await run.tap('split-member-m-sandi', { after: 950 });
 
     await run.tap('qa-submit', {
       then: async () => {

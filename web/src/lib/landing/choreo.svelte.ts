@@ -10,10 +10,10 @@ export const STOP = Symbol('demo-stop');
 
 /** Containers a scripted tap scrolls to bring its target into view. */
 const SCROLLERS = '.bp-scroll, .phone-list, [data-sheet-body], [data-sheet-scroll], .cc-choices';
-const PRESS_MS = 145;
-const RELEASE_MS = 165;
-const GLIDE_MS = 640;
-const SCROLL_MS = 380;
+const PRESS_MS = 120;
+const RELEASE_MS = 135;
+const GLIDE_MS = 500;
+const SCROLL_MS = 300;
 
 export interface TapOptions {
   /** Runs instead of clicking the target. Use it for anything whose click would move focus later. */
@@ -22,6 +22,8 @@ export interface TapOptions {
   focus?: boolean;
   /** Pause after the tap, in ms. */
   after?: number;
+  /** How long the fingertip takes to glide to the target, in ms. Short for taps next to the last one. */
+  glide?: number;
 }
 
 /** What a scenario's script can do. */
@@ -50,10 +52,12 @@ export interface TipState {
   down: boolean;
   /** Jump without the glide transition. */
   instant: boolean;
+  /** The glide transition's length, in ms, so the fingertip arrives just as the tap waits for it. */
+  glideMs: number;
 }
 
 export class Choreo {
-  tip = $state<TipState>({ x: 268, y: 580, visible: false, down: false, instant: false });
+  tip = $state<TipState>({ x: 268, y: 580, visible: false, down: false, instant: false, glideMs: GLIDE_MS });
 
   #token = 0;
   #waits = new Map<ReturnType<typeof setTimeout>, (reason: unknown) => void>();
@@ -101,6 +105,7 @@ export class Choreo {
       moveTip: async (x, y, ms = GLIDE_MS) => {
         if (!alive()) throw STOP;
         this.tip.instant = false;
+        this.tip.glideMs = ms;
         this.tip.x = x;
         this.tip.y = y;
         await wait(ms);
@@ -191,7 +196,7 @@ export class Choreo {
 
   async #tap(
     target: string | HTMLElement,
-    { then, focus = false, after = 360 }: TapOptions,
+    { then, focus = false, after = 360, glide = GLIDE_MS }: TapOptions,
     wait: (ms: number) => Promise<void>,
     alive: () => boolean,
   ): Promise<void> {
@@ -201,9 +206,10 @@ export class Choreo {
 
     const pos = this.#pointInScreen(el);
     this.tip.instant = false;
+    this.tip.glideMs = glide;
     this.tip.x = pos.x;
     this.tip.y = pos.y;
-    await wait(GLIDE_MS);
+    await wait(glide);
 
     this.tip.down = true;
     el.classList.add('demo-press');

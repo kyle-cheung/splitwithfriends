@@ -96,45 +96,48 @@ for (const { name, use } of VIEWPORTS) {
 
       // A clean group: the receipt is the whole story
       await expect(phoneScreen(page).locator('.phone-gh-name')).toHaveText('Friday dinner');
-      await expect(phoneScreen(page).locator('.phone-gh')).toContainText('You, Carol, Bajha, Kat');
+      await expect(phoneScreen(page).locator('.phone-gh')).toContainText('You, Carol, Bahja, Kat');
       await expect(rows(page)).toHaveCount(0);
 
       await expect(camera(page)).toBeVisible({ timeout: 20_000 });
       await expect(camera(page).getByText('Sample receipt', { exact: true })).toBeVisible();
       await expect(camera(page)).toContainText('Kölsch pitcher');
-      await expect(camera(page)).toContainText(/Total\s*130\.00/);
+      await expect(camera(page)).toContainText(/Subtotal\s*90\.00/);
+      await expect(camera(page)).toContainText(/Total\s*117\.00/);
+      await expect(camera(page)).not.toContainText('Truffle gnocchi');
       await expectInsidePhone(page, camera(page));
 
       await expect(receipt(page)).toBeVisible({ timeout: 10_000 });
       await expect(camera(page)).toBeHidden();
-      await expect(share(page, 'You')).toHaveText('$130.00');
+      await expect(share(page, 'You')).toHaveText('$117.00');
       // Still a draft: nothing in the list until Add expense
       await expect(rows(page)).toHaveCount(0);
-      // Totals follow each tap, from the real split math. Kat skipped the pitcher.
-      await expect(share(page, 'Kat')).toHaveText('$26.00', { timeout: 10_000 });
-      await expect(share(page, 'You')).toHaveText('$37.70', { timeout: 10_000 });
-      await expect(share(page, 'Carol')).toHaveText('$35.10');
-      await expect(share(page, 'Bajha')).toHaveText('$31.20');
-      await expect(share(page, 'Kat')).toHaveText('$26.00');
+      // Totals follow each tap, from the real split math: Rigatoni is yours, Carol and Kat split the pizza,
+      // everyone shares the salad, and Kat skipped the pitcher
+      await expect(share(page, 'Kat')).toHaveText('$22.10', { timeout: 10_000 });
+      await expect(share(page, 'You')).toHaveText('$45.50', { timeout: 10_000 });
+      await expect(share(page, 'Carol')).toHaveText('$32.50');
+      await expect(share(page, 'Bahja')).toHaveText('$16.90');
+      await expect(share(page, 'Kat')).toHaveText('$22.10');
       await expectInsidePhone(page, finalize(page));
 
       // Add expense closes the items onto the list, with the receipt as its only row
       await expect(receipt(page)).toBeHidden({ timeout: 10_000 });
       await expect(rows(page)).toHaveCount(1);
       await expect(rows(page).first()).toContainText('Trattoria Rosa');
-      await expect(rows(page).first()).toContainText('$130.00');
+      await expect(rows(page).first()).toContainText('$117.00');
       await expect(rows(page).first()).toContainText('You lent');
-      await expect(rows(page).first()).toContainText('$92.30');
+      await expect(rows(page).first()).toContainText('$71.50');
 
       // Then Balances: who owes you what. No settle step.
       await expect(balances(page)).toBeVisible({ timeout: 10_000 });
-      await expect(member(page, 'm-you')).toContainText('+$92.30');
-      await expect(member(page, 'm-carol')).toContainText('-$35.10');
-      await expect(member(page, 'm-bajha')).toContainText('-$31.20');
-      await expect(member(page, 'm-kat')).toContainText('-$26.00');
+      await expect(member(page, 'm-you')).toContainText('+$71.50');
+      await expect(member(page, 'm-carol')).toContainText('-$32.50');
+      await expect(member(page, 'm-bahja')).toContainText('-$16.90');
+      await expect(member(page, 'm-kat')).toContainText('-$22.10');
       await expect(member(page, 'm-you')).toHaveAttribute('aria-expanded', 'true', { timeout: 5_000 });
       const breakdown = phoneScreen(page).getByRole('region', { name: 'You balance breakdown' });
-      for (const owed of ['$35.10', '$31.20', '$26.00']) await expect(breakdown).toContainText(owed);
+      for (const owed of ['$32.50', '$22.10', '$16.90']) await expect(breakdown).toContainText(owed);
       await page.waitForTimeout(500);
       await page.screenshot({ path: test.info().outputPath('dinner-rest.png') });
       await expect(phoneScreen(page).getByRole('dialog', { name: 'Record settlement' })).toHaveCount(0);
@@ -159,14 +162,14 @@ test('after taking over, assigning items changes the totals and Add expense puts
   await expect(camera(page).getByText('Sample receipt', { exact: true })).toBeVisible();
   await camera(page).getByRole('button', { name: 'Take photo' }).click();
   await expect(receipt(page)).toBeVisible();
-  await expect(share(page, 'You')).toHaveText('$130.00');
+  await expect(share(page, 'You')).toHaveText('$117.00');
 
   await claim(page, 'Margherita pizza', 'm-carol').click();
-  await expect(share(page, 'Carol')).toHaveText('$24.70');
-  await expect(share(page, 'You')).toHaveText('$105.30');
+  await expect(share(page, 'Carol')).toHaveText('$31.20');
+  await expect(share(page, 'You')).toHaveText('$85.80');
   await claim(page, 'Margherita pizza', 'm-carol').click();
-  await expect(share(page, 'You')).toHaveText('$130.00');
-  await expect(share(page, 'Carol')).not.toHaveText('$24.70');
+  await expect(share(page, 'You')).toHaveText('$117.00');
+  await expect(share(page, 'Carol')).not.toHaveText('$31.20');
 
   await finalize(page).click();
   await expect(receipt(page)).toBeHidden();
@@ -198,7 +201,7 @@ test('closing a scan without Add expense leaves the list as it was', async ({ pa
   await camera(page).getByRole('button', { name: 'Take photo' }).click();
   await expect(receipt(page)).toBeVisible();
   await claim(page, 'Rigatoni', 'm-kat').click();
-  await expect(share(page, 'Kat')).toHaveText('$27.30');
+  await expect(share(page, 'Kat')).toHaveText('$28.60');
 
   await receipt(page).getByRole('button', { name: 'Close' }).first().click();
   await expect(receipt(page)).toBeHidden();
@@ -220,7 +223,7 @@ test('the camera opens the same sample receipt in every scenario', async ({ page
   await phoneScreen(page).locator('[data-demo="bar-scan"]').click();
   await camera(page).getByRole('button', { name: 'Take photo' }).click();
   await expect(receipt(page)).toBeVisible();
-  await expect(share(page, 'You')).toHaveText('$130.00');
+  await expect(share(page, 'You')).toHaveText('$117.00');
   await expectNoLeaks(page, leaks);
 });
 
@@ -233,11 +236,11 @@ test('a tap on the items while the demo plays hands them over', async ({ page })
   await claim(page, 'Rigatoni', 'm-kat').click();
   await expect(playing(page)).toHaveCount(0);
   await expect(page.locator('.phone-tip.is-on')).toHaveCount(0);
-  await expect(share(page, 'Kat')).toHaveText('$27.30');
+  await expect(share(page, 'Kat')).toHaveText('$28.60');
   await page.waitForTimeout(2_500);
   // The script stopped: nothing else got assigned, and the receipt is still a draft
-  await expect(share(page, 'Kat')).toHaveText('$27.30');
-  await expect(share(page, 'You')).toHaveText('$102.70');
+  await expect(share(page, 'Kat')).toHaveText('$28.60');
+  await expect(share(page, 'You')).toHaveText('$88.40');
   await expect(finalize(page)).toBeVisible();
   await expectNoLeaks(page, leaks);
 });

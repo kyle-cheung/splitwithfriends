@@ -724,7 +724,7 @@
   <!-- Guided Fingertip Cursor -->
   <div
     class="phone-tip {choreo.tip.visible ? 'is-on' : ''} {choreo.tip.down ? 'is-down' : ''} {choreo.tip.instant ? 'is-instant' : ''}"
-    style="transform: translate({choreo.tip.x}px, {choreo.tip.y}px);"
+    style="transform: translate({choreo.tip.x}px, {choreo.tip.y}px); --tip-glide: {choreo.tip.glideMs}ms;"
     aria-hidden="true"
   >
     <i></i>
@@ -1070,7 +1070,7 @@
     pointer-events: none;
     opacity: 0;
     transition:
-      transform 620ms cubic-bezier(0.45, 0.05, 0.2, 1),
+      transform var(--tip-glide, 500ms) cubic-bezier(0.45, 0.05, 0.2, 1),
       opacity 280ms ease;
   }
 

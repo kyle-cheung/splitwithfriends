@@ -77,14 +77,14 @@ export const DINNER_RECEIPT = {
   merchant: 'Trattoria Rosa',
   currency: 'USD',
   items: [
-    { description: 'Rigatoni', amount_minor: 2100 },
-    { description: 'Margherita pizza', amount_minor: 1900 },
-    { description: 'Caesar salad', amount_minor: 1600 },
-    { description: 'Truffle gnocchi', amount_minor: 2000 },
+    { description: 'Rigatoni', amount_minor: 2200 },
+    { description: 'Margherita pizza', amount_minor: 2400 },
+    { description: 'Caesar salad', amount_minor: 2000 },
     { description: 'Kölsch pitcher', amount_minor: 2400 },
   ],
-  tax_minor: 1000,
-  tip_minor: 2000,
+  // 10% tax and 20% tip on the $90.00 subtotal: $117.00, so every share is exactly 1.3 times its items
+  tax_minor: 900,
+  tip_minor: 1800,
 } as const;
 
 /** What the store needs from a scenario: its id and a function that builds fresh seed data. */
