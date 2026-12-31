@@ -27,6 +27,9 @@
     dirty?: boolean;
     /** Saving: every close route does nothing. */
     busy?: boolean;
+    /** Sheets only: a ‹ before the title, and browser Back, return to where this was opened from. */
+    onBack?: () => void;
+    backLabel?: string;
     children: Snippet<[SheetControls]>;
     headerExtra?: Snippet;
     footer?: Snippet<[SheetControls]>;
@@ -48,6 +51,8 @@
     closeOnBack = mobile === 'sheet',
     dirty = false,
     busy = false,
+    onBack,
+    backLabel,
     children,
     headerExtra,
     footer,
@@ -134,6 +139,8 @@
   <Sheet
     {open}
     {onClose}
+    {onBack}
+    {backLabel}
     {title}
     {subtitle}
     {contained}

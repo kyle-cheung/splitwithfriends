@@ -119,6 +119,8 @@
   let scanReceiptInitialCurrency = $state<string | undefined>(undefined);
   let scanReceiptInitialPaidByMemberId = $state<string | undefined>(undefined);
   let scanReceiptFromQuickAdd = $state(false);
+  let scanReceiptFromComposer = $state(false);
+  let scanReceiptBackToComposer = $state(false);
   let scanReceiptRef = $state<ScanReceiptModal | null>(null);
   let inviteOpen = $state(false);
   let settingsOpen = $state(false);
@@ -158,6 +160,7 @@
     openScan: () => void;
     clearDraft: () => void;
     startDraft: (draft: { title: string; amount: string }) => Promise<void>;
+    returnFromItems: () => Promise<void>;
   } | null>(null);
   let sidebarRef = $state<{
     focusGroup: (groupId?: string | null) => Promise<boolean>;
@@ -690,9 +693,17 @@
     scanReceiptInitialCurrency = opts.currency?.trim() || undefined;
     scanReceiptInitialPaidByMemberId = opts.paidByMemberId?.trim() || undefined;
     scanReceiptFromQuickAdd = Boolean(opts.fromQuickAdd);
+    scanReceiptFromComposer = Boolean(opts.fromComposer);
+    scanReceiptBackToComposer = Boolean(opts.backToComposer);
     scanReceiptOpen = true;
     // Must stay synchronous: the camera only opens inside the user's tap.
     if (opts.camera) scanReceiptRef?.launchCamera();
+  }
+
+  function backFromScanReceipt(): void {
+    scanReceiptOpen = false;
+    scanReceiptFromQuickAdd = false;
+    void quickAddRef?.returnFromItems();
   }
 
   async function handleReceiptExpenseCreated(
@@ -1912,7 +1923,9 @@
     {activeGroup}
     activeMembers={appState.members}
     currentUserId={appState.user?.id ?? null}
+    groupChosen={scanReceiptFromComposer}
     onClose={() => (scanReceiptOpen = false)}
+    onBack={scanReceiptBackToComposer ? backFromScanReceipt : undefined}
     onCreated={handleReceiptExpenseCreated}
   />
 

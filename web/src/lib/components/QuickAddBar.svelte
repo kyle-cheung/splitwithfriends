@@ -85,7 +85,7 @@
   let mobileSheetOpen = $state(false);
 
   let composerView = $state<ComposerView>('form');
-  let composerRef = $state<{ returnToForm: () => Promise<void> } | null>(null);
+  let composerRef = $state<{ returnToForm: () => Promise<void>; showSplitChoices: () => void } | null>(null);
   // Started in the sheet, so composer split rules apply until it is added or cleared
   let isSheetDraft = $state(false);
 
@@ -316,8 +316,10 @@
     await focusTitle();
   }
 
-  function openItemizedModal(initialTab: 'scan' | 'manual'): void {
+  /** `fromSplit`: Items in the split itemizes this expense, and Back on a phone comes back to the split. */
+  function openItemizedModal(initialTab: 'scan' | 'manual', fromSplit = false): void {
     if (submitting) return;
+    const fromSheet = mobileSheetOpen;
     mobileSheetOpen = false;
     onOpenScanReceipt?.({
       initialTab,
@@ -325,8 +327,19 @@
       currency: paidCurrency,
       paidByMemberId: paidByMemberId || undefined,
       fromQuickAdd: true,
+      fromComposer: fromSplit,
+      backToComposer: fromSplit && fromSheet,
       camera: initialTab === 'scan',
     });
+  }
+
+  const openItemsFromSplit = (): void => openItemizedModal('manual', true);
+
+  /** Back from Items: the sheet again, at the split Items was opened from, draft as it was. */
+  export async function returnFromItems(): Promise<void> {
+    mobileSheetOpen = true;
+    await tick();
+    if (composerView === 'form') composerRef?.showSplitChoices();
   }
 
   export async function openSheet(): Promise<void> {
@@ -791,7 +804,7 @@
           editor={splitEditor}
           compact
           align="right"
-          onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
+          onSelectItemized={onOpenScanReceipt ? openItemsFromSplit : undefined}
         />
       {/if}
 
@@ -979,7 +992,7 @@
       {submitting}
       onTitleKeydown={(e) => handleTitleKeydown(e, mobileAmountEl)}
       onAmountKeydown={(e) => handleAmountKeydown(e, mobileTitleEl)}
-      onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
+      onSelectItemized={onOpenScanReceipt ? openItemsFromSplit : undefined}
     />
   </form>
 </Sheet>
