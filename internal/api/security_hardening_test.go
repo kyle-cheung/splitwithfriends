@@ -543,7 +543,8 @@ func TestSecurityHardening_ContentSecurityPolicyAllowlist(t *testing.T) {
 
 	wantDirectives := map[string][]string{
 		"default-src":     {"'self'"},
-		"script-src":      {"'self'", "https://static.cloudflareinsights.com"},
+		"script-src":      {"'self'", "https://static.cloudflareinsights.com", "https://challenges.cloudflare.com"},
+		"frame-src":       {"https://challenges.cloudflare.com"},
 		"style-src":       {"'self'", "'unsafe-inline'", "https://fonts.googleapis.com"},
 		"font-src":        {"'self'", "https://fonts.gstatic.com"},
 		"img-src":         {"'self'", "data:", "blob:"},
@@ -568,7 +569,7 @@ func TestSecurityHardening_ContentSecurityPolicyAllowlist(t *testing.T) {
 	}
 
 	// Guard against accidental wildcards or overly broad scheme/inline sources on script-src & connect-src.
-	for _, name := range []string{"default-src", "script-src", "connect-src"} {
+	for _, name := range []string{"default-src", "script-src", "frame-src", "connect-src"} {
 		for _, tok := range directives[name] {
 			lower := strings.ToLower(tok)
 			if strings.Contains(lower, "*") {

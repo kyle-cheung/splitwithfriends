@@ -32,7 +32,24 @@ export interface AuthSessionResponse {
 export interface AuthProvidersResponse {
   google: boolean;
   password: boolean;
+  /** Email signup sends a 6-digit code before the account exists. */
+  email_verification: boolean;
+  /** Set when email signup also needs a Turnstile token. */
+  turnstile_site_key?: string;
 }
+
+/** An email signup waiting for its code. There is no user or session yet. */
+export interface PendingSignup {
+  verification_id: string;
+  email: string;
+  /** RFC 3339 */
+  expires_at: string;
+  /** RFC 3339 */
+  resend_at: string;
+}
+
+/** `201` with a session when codes are off, `202` with a pending signup when they are on. */
+export type SignupResponse = AuthSessionResponse | PendingSignup;
 
 export interface GroupMember {
   id: string;
@@ -434,6 +451,7 @@ export interface RegisterPayload {
   payment_method?: PaymentMethod;
   payment_handle?: string;
   default_currency?: string;
+  turnstile_token?: string;
 }
 
 export interface UpdateProfilePayload {

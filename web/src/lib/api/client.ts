@@ -34,6 +34,7 @@ import type {
   JoinSharedExpenseInput,
   ListExpensesParams,
   LoginPayload,
+  PendingSignup,
   PublicScanHandoffStatus,
   ReceiptHandoffSnapshot,
   ReceiptScanResponse,
@@ -41,6 +42,7 @@ import type {
   SetItemClaimsInput,
   Settlement,
   SharedExpenseResponse,
+  SignupResponse,
   UpdateExpenseItemInput,
   UpdateExpensePayload,
   UpdateGroupPayload,
@@ -48,6 +50,7 @@ import type {
   UpdateMemberPayload,
   UpdateProfilePayload,
 } from '../types';
+import { clearPendingSignup, writePendingSignup } from '../pendingSignup';
 
 const API_BASE = '/api/v1';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -191,7 +194,19 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   return parsedBody as T;
 }
 
-function captureSessionCSRF(session: AuthSessionResponse): AuthSessionResponse {
+export function isPendingSignup(res: SignupResponse): res is PendingSignup {
+  return 'verification_id' in res;
+}
+
+/** Stored on arrival, not when the code step shows: the code is already in someone's inbox. */
+function capturePending(pending: PendingSignup): PendingSignup {
+  writePendingSignup(pending);
+  return pending;
+}
+
+/** Every signed-in response passes through here, so this also drops a signup left waiting for its code. */
+function captureSession(session: AuthSessionResponse): AuthSessionResponse {
+  clearPendingSignup();
   if (session?.csrf_token) {
     setCSRFToken(session.csrf_token);
   }
@@ -205,28 +220,42 @@ export const api = {
     },
     async me(): Promise<AuthSessionResponse> {
       const res = await request<AuthSessionResponse>('/auth/me');
-      return captureSessionCSRF(res);
+      return captureSession(res);
     },
     async login(payload: LoginPayload): Promise<AuthSessionResponse> {
       const res = await request<AuthSessionResponse>('/auth/login', {
         method: 'POST',
         body: payload,
       });
-      return captureSessionCSRF(res);
+      return captureSession(res);
     },
-    async register(payload: RegisterPayload): Promise<AuthSessionResponse> {
-      const res = await request<AuthSessionResponse>('/auth/register', {
+    async register(payload: RegisterPayload): Promise<SignupResponse> {
+      const res = await request<SignupResponse>('/auth/signup', {
         method: 'POST',
         body: payload,
       });
-      return captureSessionCSRF(res);
+      return isPendingSignup(res) ? capturePending(res) : captureSession(res);
+    },
+    async verifySignup(verificationId: string, code: string): Promise<AuthSessionResponse> {
+      const res = await request<AuthSessionResponse>('/auth/signup/verify', {
+        method: 'POST',
+        body: { verification_id: verificationId, code },
+      });
+      return captureSession(res);
+    },
+    async resendSignupCode(verificationId: string): Promise<PendingSignup> {
+      const res = await request<PendingSignup>('/auth/signup/resend', {
+        method: 'POST',
+        body: { verification_id: verificationId },
+      });
+      return capturePending(res);
     },
     async updateProfile(payload: UpdateProfilePayload): Promise<AuthSessionResponse> {
       const res = await request<AuthSessionResponse>('/auth/me', {
         method: 'PATCH',
         body: payload,
       });
-      return captureSessionCSRF(res);
+      return captureSession(res);
     },
     async logout(): Promise<void> {
       await request<void>('/auth/logout', { method: 'POST' });

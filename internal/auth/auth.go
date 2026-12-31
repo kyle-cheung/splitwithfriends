@@ -185,68 +185,23 @@ func NewService(st *store.Store) *Service {
 // CreateUser registers a new user account with validated fields and a bcrypt-hashed password.
 // An empty defaultCurrency falls back to domain.FallbackCurrency.
 func (s *Service) CreateUser(ctx context.Context, name, email, password, paymentMethod, paymentHandle, defaultCurrency string) (*domain.User, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, ErrInvalidName
-	}
-
-	email = normalizeEmail(email)
-	if !isValidEmail(email) {
-		return nil, ErrInvalidEmail
-	}
-
-	if len(password) < 6 {
-		return nil, ErrPasswordTooShort
-	}
-
-	paymentMethod = strings.ToLower(strings.TrimSpace(paymentMethod))
-	if !domain.IsValidPaymentMethod(paymentMethod, true) {
-		return nil, ErrInvalidPaymentMethod
-	}
-	paymentHandle = strings.TrimSpace(paymentHandle)
-
-	defaultCurrency, err := normalizeCurrencyOrFallback(defaultCurrency)
-	if err != nil {
-		return nil, err
-	}
-
-	passwordHash, err := HashPassword(password)
-	if err != nil {
-		return nil, err
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	user := &domain.User{
-		ID:              store.NewID("usr"),
+	user, err := newPasswordUser(SignupInput{
 		Name:            name,
 		Email:           email,
-		PasswordHash:    passwordHash,
+		Password:        password,
 		PaymentMethod:   paymentMethod,
 		PaymentHandle:   paymentHandle,
 		DefaultCurrency: defaultCurrency,
-		CreatedAt:       now,
-	}
-
-	_, err = s.store.DB().ExecContext(
-		ctx,
-		`INSERT INTO users (id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		user.ID,
-		user.Name,
-		user.Email,
-		user.PasswordHash,
-		user.PaymentMethod,
-		user.PaymentHandle,
-		user.DefaultCurrency,
-		formatTime(user.CreatedAt),
-	)
+	})
 	if err != nil {
-		if isUniqueConstraintErr(err) {
-			return nil, ErrEmailTaken
-		}
-		return nil, fmt.Errorf("insert user: %w", err)
+		return nil, err
 	}
-
+	if user.PasswordHash, err = HashPassword(password); err != nil {
+		return nil, err
+	}
+	if err := insertUser(ctx, s.store.DB(), user, nil); err != nil {
+		return nil, err
+	}
 	return user, nil
 }
 
@@ -445,6 +400,14 @@ func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerS
 			existingUser.PaymentMethod = ""
 			existingUser.PaymentHandle = ""
 		}
+		if _, verErr := tx.ExecContext(
+			ctx,
+			`UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`,
+			formatTime(now),
+			existingUser.ID,
+		); verErr != nil {
+			return nil, fmt.Errorf("record verified email on first oauth link: %w", verErr)
+		}
 
 		identityID := store.NewID("oid")
 		if _, insErr := tx.ExecContext(
@@ -483,19 +446,7 @@ func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerS
 		DefaultCurrency: defaultCurrency,
 		CreatedAt:       now,
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO users (id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		user.ID,
-		user.Name,
-		user.Email,
-		user.PasswordHash,
-		user.PaymentMethod,
-		user.PaymentHandle,
-		user.DefaultCurrency,
-		formatTime(user.CreatedAt),
-	); err != nil {
+	if err := insertUser(ctx, tx, user, &now); err != nil {
 		return nil, fmt.Errorf("insert oauth user: %w", err)
 	}
 

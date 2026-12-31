@@ -70,6 +70,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"expense_share_grants",
 		"expense_audit_events",
 		"user_identities",
+		"pending_signups",
+		"signup_email_sends",
 	}
 	for _, tbl := range expectedTables {
 		var count int

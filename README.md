@@ -50,6 +50,10 @@ make build
 | `APP_ENV` | `development` | `development` or `production` |
 | `BASE_URL` | `http://localhost:8080` | Public origin used to build shareable `/join/{token}` URLs |
 | `SECURE_COOKIES` | `true` in `production`, else `false` | Sets the `Secure` flag on session cookies |
+| `RESEND_API_KEY`, `EMAIL_FROM` | unset | Set both to require an emailed code (via Resend) at email signup |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | unset | Set both, with the two above, to add a Cloudflare Turnstile bot check |
+
+Setting only some of these turns email signup off. See [all variables](docs/architecture.md#railway-deployment--scaling-to-postgres).
 
 ## Deploying on Railway
 
@@ -61,6 +65,7 @@ The repository includes a multi-stage [`Dockerfile`](Dockerfile) and [`railway.t
    - `DB_PATH=/data/split.db`
    - `APP_ENV=production`
    - `BASE_URL=https://<your-app>.up.railway.app`
+   - For a public site, the Resend and Turnstile variables above
 
    `RAILWAY_RUN_UID` is not needed: the container fixes volume ownership at startup, then runs the server as a non-root user.
 4. Back up the SQLite file before deploying a version that adds `008_payment_per_expense.sql`: that migration is one-way.

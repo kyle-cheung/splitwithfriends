@@ -1,10 +1,18 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte';
+  import GlassButton from './glass/GlassButton.svelte';
+  import GlassSurface from './glass/GlassSurface.svelte';
   import GoogleContinueButton from './GoogleContinueButton.svelte';
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
+  import SignupCodeStep from './SignupCodeStep.svelte';
+  import TurnstileCheck from './TurnstileCheck.svelte';
   import { CURRENCY_OPTIONS } from '../currency';
   import { detectHomeCurrency } from '../detectCurrency';
+  import { attachPaperGrain } from '../landing/grain';
+  import { readPendingSignup } from '../pendingSignup';
+  import { signupErrorMessage } from '../signupErrors';
   import {
     appState,
     AUTH_PAYMENT_METHOD_OPTIONS,
@@ -12,7 +20,8 @@
     getPaymentHandleLabel,
     getPaymentHandlePlaceholder,
   } from '../stores/app.svelte';
-  import type { PaymentMethod } from '../types';
+  import { TurnstileError } from '../turnstile';
+  import type { PaymentMethod, PendingSignup } from '../types';
 
   interface Props {
     initialMode?: 'login' | 'register';
@@ -40,7 +49,13 @@
   let googleEnabled = $derived(appState.authProviders.google);
   let passwordEnabled = $derived(appState.authProviders.password);
 
-  let mode = $state<'login' | 'register'>('login');
+  /** A signup waiting for its emailed code, including one from before a reload. */
+  let pendingSignup = $state<PendingSignup | null>(readPendingSignup());
+  let codeStepBusy = $state(false);
+
+  // An unfinished signup opens on its code step, even at /login: the form may have been switched from there.
+  let routeMode = untrack(() => initialMode);
+  let mode = $state<'login' | 'register'>(untrack(() => (pendingSignup ? 'register' : initialMode)));
   let showEmailForm = $state(false);
   let showAdvanced = $state(false);
   let name = $state('');
@@ -51,12 +66,26 @@
   let defaultCurrency = $state(detectHomeCurrency());
   let submitting = $state(false);
   let errorMessage = $state('');
+  let turnstile = $state<TurnstileCheck | null>(null);
+  let formUsed = $state(false);
 
   $effect(() => {
+    if (initialMode === routeMode) return;
+    routeMode = initialMode;
     mode = initialMode;
   });
 
+  let turnstileSiteKey = $derived(appState.authProviders.turnstile_site_key);
+  let codeStepVisible = $derived(passwordEnabled && mode === 'register' && pendingSignup !== null);
   let emailFormVisible = $derived(passwordEnabled && (showEmailForm || !googleEnabled));
+
+  /**
+   * On an invite the form can be showing before anyone chooses it, and Cloudflare must not see that page until
+   * they do. There the check waits for the first touch of the form.
+   */
+  let botCheckVisible = $derived(
+    mode === 'register' && Boolean(turnstileSiteKey) && (!embedded || showEmailForm || formUsed),
+  );
 
   let headingText = $derived(
     mode === 'register' ? 'Sign up for Receipt Club' : 'Log in to Receipt Club',
@@ -65,6 +94,19 @@
   function switchMode(next: 'login' | 'register'): void {
     mode = next;
     errorMessage = '';
+  }
+
+  async function verifySignup(verificationId: string, code: string): Promise<void> {
+    await appState.verifySignup(verificationId, code);
+    onAuthenticated?.();
+  }
+
+  /** Back to the form with what was typed. After a reload, only the email is still known. */
+  function restartSignup(reason = ''): void {
+    email = email || (pendingSignup?.email ?? '');
+    pendingSignup = null;
+    showEmailForm = true;
+    errorMessage = reason;
   }
 
   function handlePaymentMethodSelect(val: string): void {
@@ -106,15 +148,19 @@
       paymentMethod = '';
     }
 
+    const submittedMode = mode;
     submitting = true;
     try {
-      if (mode === 'login') {
+      if (submittedMode === 'login') {
         await appState.login({
           email: trimmedEmail,
           password,
         });
       } else {
-        await appState.register({
+        formUsed = true;
+        await tick();
+        const turnstileToken = await turnstile?.getToken();
+        const pending = await appState.register({
           name: trimmedName,
           email: trimmedEmail,
           password,
@@ -125,15 +171,24 @@
                 payment_handle: trimmedHandle,
               }
             : {}),
+          ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
         });
+        if (pending) {
+          pendingSignup = pending;
+          return;
+        }
       }
       onAuthenticated?.();
     } catch (err) {
-      errorMessage = extractErrorMessage(
-        err,
-        mode === 'login' ? 'Sign in failed. Please check your credentials.' : 'Could not create account.',
-      );
-      if (mode === 'login' && googleEnabled && !errorMessage.toLowerCase().includes('google')) {
+      if (submittedMode === 'register') {
+        turnstile?.reset();
+        // Cancelled means they left the form while the check was running.
+        if (err instanceof TurnstileError && err.reason === 'cancelled') return;
+        errorMessage = signupErrorMessage(err, { googleEnabled, botCheck: Boolean(turnstileSiteKey) });
+        return;
+      }
+      errorMessage = extractErrorMessage(err, 'Sign in failed. Please check your credentials.');
+      if (googleEnabled && !errorMessage.toLowerCase().includes('google')) {
         errorMessage = `${errorMessage} Signed up or linked with Google? Use Continue with Google.`;
       }
     } finally {
@@ -143,10 +198,17 @@
 </script>
 
 <div class="auth-shell {embedded ? 'embedded' : ''} {frameless ? 'frameless' : ''}">
+  {#if !embedded && !frameless}
+    <!-- The landing page's paper, so the glass has something to catch -->
+    <div class="auth-paper" aria-hidden="true">
+      <canvas {@attach (canvas) => attachPaperGrain(canvas)}></canvas>
+    </div>
+  {/if}
   {#if !embedded && !frameless && onBackToLanding}
     <button
       type="button"
       class="auth-back-top"
+      disabled={codeStepBusy}
       onclick={onBackToLanding}
     >
       <Icon name="chevron-left" size={14} />
@@ -156,12 +218,16 @@
 
   <div class="auth-stack">
     {#if !embedded && !frameless}
-      <div class="auth-head">
+      <div class={['auth-head', codeStepVisible && 'mark-only']}>
         <span class="auth-mark" aria-hidden="true">
           <Icon name="receipt" size={18} strokeWidth={2.05} />
         </span>
-        <h1 class="auth-title">{headingText}</h1>
-        {#if subtitle}
+        {#if !codeStepVisible}
+          <h1 class="auth-title">{headingText}</h1>
+        {/if}
+        {#if codeStepVisible}
+          <!-- The code step has its own heading -->
+        {:else if subtitle}
           <p class="auth-sub">{subtitle}</p>
         {:else if pendingExpense}
           <p class="auth-sub">
@@ -171,7 +237,7 @@
           </p>
         {/if}
       </div>
-    {:else if subtitle}
+    {:else if subtitle && !codeStepVisible}
       <p class="auth-sub embedded-sub">{subtitle}</p>
     {/if}
 
@@ -180,13 +246,32 @@
         <Icon name="alert-circle" size={14} />
         <span>No authentication provider is currently enabled on this server.</span>
       </div>
+    {:else if codeStepVisible && pendingSignup}
+      <SignupCodeStep
+        bind:pending={pendingSignup}
+        bind:busy={codeStepBusy}
+        verify={verifySignup}
+        onRestart={restartSignup}
+        pageHeading={!embedded && !frameless}
+      />
+
+      <p class="auth-switch">
+        Already have an account?
+        <button
+          type="button"
+          class="auth-switch-btn"
+          disabled={codeStepBusy}
+          onclick={() => switchMode('login')}
+        >
+          Log in
+        </button>
+      </p>
     {:else if !emailFormVisible}
       <!-- Sleek Linear-style primary choice view -->
       <div class="choice-stack">
         {#if googleEnabled}
           <GoogleContinueButton
-            variant="primary"
-            pill
+            variant="glass"
             {nextPath}
             currency={defaultCurrency}
             disabled={submitting}
@@ -194,16 +279,19 @@
         {/if}
 
         {#if passwordEnabled}
-          <button
-            type="button"
-            class="email-choice-btn"
-            onclick={() => {
-              showEmailForm = true;
-              errorMessage = '';
-            }}
-          >
-            Continue with email
-          </button>
+          <div class="email-choice">
+            <GlassSurface>
+              <button
+                type="button"
+                onclick={() => {
+                  showEmailForm = true;
+                  errorMessage = '';
+                }}
+              >
+                Continue with email
+              </button>
+            </GlassSurface>
+          </div>
         {/if}
       </div>
 
@@ -231,7 +319,7 @@
         </div>
       {/if}
 
-      <form class="auth-form" onsubmit={handleSubmit} novalidate>
+      <form class="auth-form" onsubmit={handleSubmit} onfocusin={() => (formUsed = true)} novalidate>
         {#if mode === 'register'}
           <input
             id="auth-name"
@@ -324,13 +412,18 @@
           {/if}
         {/if}
 
-        <button type="submit" class="auth-submit-pill" disabled={submitting}>
-          {#if submitting}
-            {mode === 'login' ? 'Logging in…' : 'Creating account…'}
-          {:else}
-            {mode === 'login' ? 'Log in' : 'Create account'}
+        <div class="auth-submit">
+          {#if botCheckVisible && turnstileSiteKey}
+            <TurnstileCheck bind:this={turnstile} siteKey={turnstileSiteKey} />
           {/if}
-        </button>
+          <GlassButton type="submit" disabled={submitting}>
+            {#if submitting}
+              {mode === 'login' ? 'Logging in…' : 'Creating account…'}
+            {:else}
+              {mode === 'login' ? 'Log in' : 'Create account'}
+            {/if}
+          </GlassButton>
+        </div>
       </form>
 
       <div class="email-step-links">
@@ -381,7 +474,32 @@
     align-items: center;
     justify-content: center;
     padding: 40px 20px;
-    background: var(--bg-canvas);
+    background: #eef0f3;
+  }
+
+  /* Landing page paper: its dinner tint and grain, both softened, with the glow behind the form */
+  .auth-paper,
+  .auth-paper canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .auth-paper::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    opacity: 0.6;
+    background:
+      radial-gradient(var(--glow-width, 54%) 68% at 50% 56%, #f4d3b0 0%, rgba(244, 211, 176, 0) 72%),
+      radial-gradient(95% 110% at 50% 36%, #fdf9f3 0%, #f6eee4 54%, #ecdcc9 100%);
+  }
+
+  .auth-paper canvas {
+    opacity: 0.6;
+    image-rendering: pixelated;
   }
 
   .auth-shell.embedded {
@@ -424,7 +542,19 @@
     color: var(--ink-primary);
   }
 
+  /* Every glass button here, including the ones inside the Google button and the code step */
+  .auth-stack :global(.glass-button) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    height: 48px;
+    font-size: 15px;
+  }
+
   .auth-stack {
+    position: relative;
     width: 100%;
     max-width: 332px;
     display: flex;
@@ -445,6 +575,11 @@
     margin-bottom: 26px;
   }
 
+  /* The code step's heading follows straight on, in place of the usual one */
+  .auth-head.mark-only {
+    margin-bottom: 0;
+  }
+
   .auth-mark {
     width: 42px;
     height: 42px;
@@ -462,10 +597,12 @@
 
   .auth-title {
     margin: 0;
-    font-size: 22px;
-    font-weight: 600;
-    letter-spacing: -0.025em;
-    line-height: 1.25;
+    font-family: var(--font-serif);
+    font-size: 40px;
+    font-weight: 400;
+    line-height: 1;
+    letter-spacing: -0.024em;
+    text-wrap: balance;
     color: var(--ink-primary);
   }
 
@@ -488,39 +625,29 @@
     gap: 10px;
   }
 
-  .email-choice-btn {
-    width: 100%;
-    height: 44px;
-    padding: 0 16px;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-canvas);
+  /* Light glass: plainly the second choice next to the dark button */
+  .email-choice {
+    --glass-fill: 0.5;
+    height: 48px;
+    transition: transform 150ms var(--ease-out);
+  }
+
+  .email-choice:hover {
+    --glass-fill: 0.75;
+  }
+
+  .email-choice:active {
+    transform: scale(0.975);
+  }
+
+  .email-choice button {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     color: var(--ink-primary);
-    font-size: 13.5px;
+    font-size: 15px;
     font-weight: 500;
-    letter-spacing: -0.01em;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: var(--shadow-xs);
-    transition:
-      background var(--dur-fast) ease,
-      border-color var(--dur-fast) ease,
-      transform var(--dur-fast) ease;
-  }
-
-  .email-choice-btn:hover {
-    background: var(--bg-sidebar);
-    border-color: #9ca3af;
-  }
-
-  .email-choice-btn:active {
-    transform: scale(0.99);
-  }
-
-  .email-choice-btn:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
+    letter-spacing: -0.012em;
   }
 
   .auth-error {
@@ -570,7 +697,7 @@
 
   .adv-summary {
     margin-left: 6px;
-    color: var(--ink-muted);
+    color: var(--ink-secondary);
     font-variant-numeric: tabular-nums;
   }
 
@@ -597,36 +724,8 @@
     gap: 8px;
   }
 
-  .auth-submit-pill {
-    width: 100%;
-    height: 44px;
+  .auth-submit {
     margin-top: 4px;
-    border-radius: var(--radius-full);
-    border: 1px solid #0b111d;
-    background: var(--action-primary);
-    color: var(--ink-inverse);
-    font-size: 13.5px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.14),
-      0 2px 6px -2px rgba(17, 24, 39, 0.3);
-    transition:
-      background var(--dur-fast) ease,
-      transform var(--dur-fast) ease;
-  }
-
-  .auth-submit-pill:hover:not(:disabled) {
-    background: var(--action-primary-hover);
-  }
-
-  .auth-submit-pill:active:not(:disabled) {
-    transform: scale(0.99);
-  }
-
-  .auth-submit-pill:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
   }
 
   .email-step-links {
@@ -689,7 +788,23 @@
     margin-top: 18px;
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .email-choice {
+      transition-duration: 0.01ms;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .auth-paper {
+      display: none;
+    }
+  }
+
   @media (max-width: 767px) {
+    .auth-paper {
+      --glow-width: 105%;
+    }
+
     .auth-back-top {
       top: 14px;
       left: 12px;
@@ -698,12 +813,6 @@
     .payout-toggle {
       min-height: 44px;
       margin: -10px 0;
-    }
-
-    .email-choice-btn,
-    .auth-submit-pill {
-      height: 46px;
-      font-size: 14px;
     }
 
     .auth-input {

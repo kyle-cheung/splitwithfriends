@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	contentSecurityPolicy = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+	contentSecurityPolicy = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
 
 	defaultAuthRatePerSec       = 20.0 / 60.0  // 20 req/min sustained
 	defaultAuthRateBurst        = 30
@@ -288,6 +288,8 @@ func routeRateLimitMiddlewareFull(authLimiter, joinLimiter, scanLimiter, general
 		case r.URL.Path == "/api/v1/auth/login" ||
 			r.URL.Path == "/api/v1/auth/signup" ||
 			r.URL.Path == "/api/v1/auth/register" ||
+			r.URL.Path == "/api/v1/auth/signup/verify" ||
+			r.URL.Path == "/api/v1/auth/signup/resend" ||
 			r.URL.Path == "/api/v1/auth/google/start" ||
 			r.URL.Path == "/api/v1/auth/google/callback":
 			limiter = authLimiter

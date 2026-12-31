@@ -15,6 +15,8 @@ function freePort(): Promise<string> {
 // Worker processes load this file again and inherit these, so every process agrees on the ports.
 process.env.E2E_PORT ??= await freePort();
 process.env.E2E_HARNESS_PORT ??= await freePort();
+process.env.E2E_CODES_PORT ??= await freePort();
+process.env.E2E_PROVIDERS_PORT ??= await freePort();
 
 const appURL = `http://localhost:${process.env.E2E_PORT}`;
 const harnessURL = `http://localhost:${process.env.E2E_HARNESS_PORT}`;
@@ -41,6 +43,19 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 120_000,
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5_000 },
+    },
+    {
+      // The same server with signup codes on. Only signup-code.spec.ts uses it.
+      command: 'node e2e/server.mjs --signup-codes',
+      url: `http://localhost:${process.env.E2E_CODES_PORT}/healthz`,
+      reuseExistingServer: false,
+      timeout: 120_000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5_000 },
+    },
+    {
+      command: 'node e2e/providers.mjs',
+      url: `http://localhost:${process.env.E2E_PROVIDERS_PORT}/healthz`,
+      reuseExistingServer: false,
     },
     {
       command: `npx vite --config e2e/harness/vite.config.ts --port ${process.env.E2E_HARNESS_PORT} --strictPort`,

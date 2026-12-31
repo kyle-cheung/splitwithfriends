@@ -37,17 +37,29 @@ process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 const binary = join(dir, 'server');
 execFileSync('go', ['build', '-o', binary, './cmd/server'], { cwd: repo, stdio: 'inherit' });
 
+// `--signup-codes` turns on emailed codes and the bot check, against providers.mjs. The keys are made up.
+const signupCodes = process.argv.includes('--signup-codes');
+const providersURL = `http://localhost:${process.env.E2E_PROVIDERS_PORT}`;
+
 const server = spawn(binary, {
   cwd: dir,
   stdio: ['ignore', 'ignore', 'inherit'],
   env: {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
-    PORT: process.env.E2E_PORT,
+    PORT: signupCodes ? process.env.E2E_CODES_PORT : process.env.E2E_PORT,
     DB_PATH: join(dir, 'e2e.db'),
     FX_DISABLED: 'true',
     RECEIPT_AI_PROVIDER: 'mock',
     TRUST_PROXY_HEADERS: 'xff', // Each test sends its own address, so rate limits don't add up across the suite.
+    ...(signupCodes && {
+      RESEND_API_KEY: 'e2e-resend-key',
+      EMAIL_FROM: 'Receipt Club <codes@example.com>',
+      RESEND_BASE_URL: providersURL,
+      TURNSTILE_SITE_KEY: 'e2e-site-key',
+      TURNSTILE_SECRET_KEY: 'e2e-secret-key',
+      TURNSTILE_BASE_URL: providersURL,
+    }),
   },
 });
 server.on('exit', (code) => process.exit(code ?? 0));

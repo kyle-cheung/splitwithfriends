@@ -1,4 +1,4 @@
-import { api, APIError } from '../api/client';
+import { api, APIError, isPendingSignup } from '../api/client';
 import type {
   AddMemberPayload,
   AddMemberResponse,
@@ -14,6 +14,7 @@ import type {
   GroupMember,
   LoginPayload,
   PaymentMethod,
+  PendingSignup,
   RegisterPayload,
   Settlement,
   UpdateExpensePayload,
@@ -191,7 +192,11 @@ function expenseToCreatePayload(expense: Expense): CreateExpensePayload {
 export class AppStore {
   user = $state<User | null>(null);
   authChecked = $state(false);
-  authProviders = $state<AuthProvidersResponse>({ google: false, password: true });
+  authProviders = $state<AuthProvidersResponse>({
+    google: false,
+    password: true,
+    email_verification: false,
+  });
   groups = $state<Group[]>([]);
   /** False until this session's groups have been fetched, so an empty list can be trusted */
   groupsLoaded = $state(false);
@@ -329,10 +334,12 @@ export class AppStore {
         this.authProviders = {
           google: Boolean(res?.google),
           password: res?.password !== false,
+          email_verification: Boolean(res?.email_verification),
+          turnstile_site_key: res?.turnstile_site_key || undefined,
         };
       })
       .catch(() => {
-        this.authProviders = { google: false, password: true };
+        this.authProviders = { google: false, password: true, email_verification: false };
       });
 
     try {
@@ -352,23 +359,30 @@ export class AppStore {
   }
 
   async login(payload: LoginPayload): Promise<User> {
-    const res = await api.auth.login(payload);
-    this.sessionEpoch++;
-    this.user = res.user;
-    this.authChecked = true;
-    await this.loadGroups();
-    toast.success(`Signed in as ${res.user.name}`);
-    return res.user;
+    const { user } = await api.auth.login(payload);
+    await this.startSession(user, `Signed in as ${user.name}`);
+    return user;
   }
 
-  async register(payload: RegisterPayload): Promise<User> {
+  /** Returns the pending signup when the server wants a code first. Nobody is signed in until it's verified. */
+  async register(payload: RegisterPayload): Promise<PendingSignup | null> {
     const res = await api.auth.register(payload);
+    if (isPendingSignup(res)) return res;
+    await this.startSession(res.user, `Welcome, ${res.user.name}`);
+    return null;
+  }
+
+  async verifySignup(verificationId: string, code: string): Promise<void> {
+    const { user } = await api.auth.verifySignup(verificationId, code);
+    await this.startSession(user, `Welcome, ${user.name}`);
+  }
+
+  private async startSession(user: User, greeting: string): Promise<void> {
     this.sessionEpoch++;
-    this.user = res.user;
+    this.user = user;
     this.authChecked = true;
     await this.loadGroups();
-    toast.success(`Welcome, ${res.user.name}`);
-    return res.user;
+    toast.success(greeting);
   }
 
   async logout(): Promise<void> {

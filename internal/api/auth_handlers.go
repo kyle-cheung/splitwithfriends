@@ -9,6 +9,8 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
+	"github.com/kyle-cheung/splitwithfriends/internal/email"
+	"github.com/kyle-cheung/splitwithfriends/internal/turnstile"
 )
 
 // AuthHandlers serves authentication, user profile, and API token management routes.
@@ -17,6 +19,8 @@ type AuthHandlers struct {
 	cfg          config.Config
 	sessionTTL   time.Duration
 	googleClient *auth.GoogleOIDCClient
+	mailer       *email.Resend
+	botCheck     *turnstile.Verifier
 }
 
 // NewAuthHandlers constructs an AuthHandlers instance.
@@ -39,12 +43,19 @@ func NewAuthHandlers(authSvc *auth.Service, cfg config.Config) *AuthHandlers {
 // NewAuthHandlersWithGoogle constructs an AuthHandlers instance with an explicit Google OIDC client
 // (allowing tests to point at local mock token/JWKS servers).
 func NewAuthHandlersWithGoogle(authSvc *auth.Service, cfg config.Config, googleClient *auth.GoogleOIDCClient) *AuthHandlers {
-	return &AuthHandlers{
+	h := &AuthHandlers{
 		authSvc:      authSvc,
 		cfg:          cfg,
 		sessionTTL:   auth.DefaultSessionTTL,
 		googleClient: googleClient,
 	}
+	if cfg.SignupMode() == config.SignupWithCode {
+		h.mailer = email.NewResend(cfg.ResendAPIKey, cfg.EmailFrom, cfg.ResendBaseURL)
+		if cfg.TurnstileEnabled() {
+			h.botCheck = turnstile.NewVerifier(cfg.TurnstileSecretKey, cfg.TurnstileBaseURL)
+		}
+	}
+	return h
 }
 
 // RegisterRoutes registers all auth and API token endpoints on mux.
@@ -59,6 +70,8 @@ func (h *AuthHandlers) RegisterRoutes(mux *http.ServeMux, wrapAuth func(scope st
 
 	mux.HandleFunc("POST /api/v1/auth/signup", h.Signup)
 	mux.HandleFunc("POST /api/v1/auth/register", h.Signup)
+	mux.HandleFunc("POST /api/v1/auth/signup/verify", h.VerifySignup)
+	mux.HandleFunc("POST /api/v1/auth/signup/resend", h.ResendSignupCode)
 	mux.HandleFunc("POST /api/v1/auth/login", h.Login)
 	mux.HandleFunc("POST /api/v1/auth/logout", wrapAuth("", h.Logout))
 	mux.HandleFunc("GET /api/v1/auth/me", wrapAuth("", h.Me))
@@ -77,6 +90,7 @@ type signupRequest struct {
 	PaymentHandle string `json:"payment_handle"`
 	// DefaultCurrency is optional; when omitted it is inferred from Accept-Language.
 	DefaultCurrency string `json:"default_currency"`
+	TurnstileToken  string `json:"turnstile_token"`
 }
 
 type loginRequest struct {
@@ -99,51 +113,6 @@ type createTokenRequest struct {
 type authSessionResponse struct {
 	User      *domain.User `json:"user"`
 	CSRFToken string       `json:"csrf_token,omitempty"`
-}
-
-// Signup handles POST /api/v1/auth/signup (and /api/v1/auth/register).
-func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
-	if !h.cfg.PasswordAuthEnabled() {
-		WriteError(w, http.StatusForbidden, "PASSWORD_AUTH_DISABLED", "Email and password sign-up is disabled on this server", nil)
-		return
-	}
-
-	var req signupRequest
-	if err := DecodeJSON(r, &req); err != nil {
-		writeDecodeError(w, err)
-		return
-	}
-
-	user, err := h.authSvc.CreateUser(
-		r.Context(),
-		req.Name,
-		req.Email,
-		req.Password,
-		req.PaymentMethod,
-		req.PaymentHandle,
-		signupCurrency(req.DefaultCurrency, r),
-	)
-	if err != nil {
-		writeAuthServiceError(w, err)
-		return
-	}
-
-	sessionToken, csrfToken, expiresAt, err := h.authSvc.CreateSessionForPasswordHash(r.Context(), user.ID, user.PasswordHash, h.sessionTTL)
-	if err != nil {
-		if errors.Is(err, auth.ErrInvalidCredentials) {
-			WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid email or password", nil)
-			return
-		}
-		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create session", nil)
-		return
-	}
-
-	h.setSessionCookie(w, r, sessionToken, expiresAt)
-	w.Header().Set(CSRFHeaderName, csrfToken)
-	WriteJSON(w, http.StatusCreated, authSessionResponse{
-		User:      user,
-		CSRFToken: csrfToken,
-	})
 }
 
 // Login handles POST /api/v1/auth/login.
