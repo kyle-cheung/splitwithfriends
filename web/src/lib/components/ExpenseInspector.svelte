@@ -1898,5 +1898,11 @@
     .ei-desktop-only {
       display: none;
     }
+
+    .ei-pay-btn {
+      height: 34px;
+      padding: 0 14px;
+      font-size: 12px;
+    }
   }
 </style>

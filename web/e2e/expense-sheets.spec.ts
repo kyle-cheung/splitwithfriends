@@ -98,6 +98,40 @@ test.describe('from the list', () => {
     await synced;
   });
 
+  test('changing a paid expense warns first, and Back cancels only the warning', async ({ page, api, group }) => {
+    const { expenses } = await api.call<{ expenses: { id: string; title: string }[] }>(
+      'GET',
+      `/groups/${group.id}/expenses`,
+    );
+    await api.call('POST', `/groups/${group.id}/settlements`, {
+      from_member_id: group.members[1].id,
+      to_member_id: group.members[0].id,
+      currency: 'CAD',
+      amount_minor: 500,
+      payment_method: 'cash',
+      expense_id: expenses.find((e) => e.title === 'Groceries')!.id,
+    });
+    await openExpense(page);
+    await startEdit(page);
+    const amount = expense(page).getByLabel('Amount');
+    await amount.fill('60');
+    const save = expense(page).getByRole('button', { name: 'Save changes' });
+    await save.click();
+    const warning = sheet(page, 'Change a paid expense?');
+    await expect(warning).toContainText(`${group.members[1].display_name} paid`);
+    await historyDepth(page, 2);
+    await page.goBack();
+    await expect(warning).toBeHidden();
+    await expect(amount).toHaveValue('60');
+    await save.click();
+    await warning.getByRole('button', { name: 'Save anyway' }).click();
+    await expect(warning).toBeHidden();
+    await expect(expense(page).getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
+    await historyDepth(page, 1);
+    await page.goBack();
+    await expectBackLeaves(page, '/privacy');
+  });
+
   test('deleting returns to the list and Undo brings the expense back', async ({ page }) => {
     await openExpense(page);
     await expense(page).getByRole('button', { name: 'Delete expense' }).click();
@@ -134,7 +168,7 @@ test.describe('from the list', () => {
     await api.addExpense(group, 'Villa', 90000, 1);
     await page.reload();
     await openExpense(page);
-    await expense(page).getByRole('button', { name: 'Settle' }).first().click();
+    await expense(page).getByRole('button', { name: /^Record payment/ }).first().click();
     await page.getByRole('button', { name: /view balances/i }).click();
     await expect(balances(page)).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(1);
@@ -149,7 +183,7 @@ test.describe('from the list', () => {
     await api.addExpense(group, 'Car', 90000, 0);
     await page.reload();
     await openExpense(page);
-    await expense(page).getByRole('button', { name: 'Settle' }).first().click();
+    await expense(page).getByRole('button', { name: /^Record payment/ }).first().click();
     const note = page.getByLabel('Note (optional)');
     await note.fill('Cash');
     await page.getByRole('button', { name: /view balances/i }).click();
