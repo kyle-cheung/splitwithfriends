@@ -70,7 +70,6 @@
   let receiptExpenseId = $state<string | null>(null);
   /** The receipt was just scanned and isn't in the list until Add expense. */
   let receiptIsDraft = $state(false);
-  // post-merge wire: <QuickAddBar onSheetOpenChange={(open) => (composerOpen = open)} />
   let composerOpen = $state(false);
   let swapping = $state(false);
 
@@ -547,6 +546,7 @@
         hideBackfill={true}
         defaultDate={store.defaultExpenseDate}
         initialCurrency={store.quickAddInitialCurrency}
+        onSheetOpenChange={(open) => (composerOpen = open)}
         onCreateExpense={handleCreateExpense}
       />
 
@@ -637,7 +637,7 @@
     <Sheet
       open={receiptDetail !== null}
       onClose={closeReceipt}
-      label={receiptDetail?.expense.title ?? 'Items'}
+      title={receiptDetail?.expense.title ?? 'Items'}
       contained
       autoFocus={false}
       blocking={false}
