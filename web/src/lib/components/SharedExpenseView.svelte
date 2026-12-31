@@ -1759,6 +1759,30 @@
     margin-top: 10px;
   }
 
+  @media (max-width: 767px) {
+    .se-seg {
+      width: 100%;
+    }
+
+    .se-seg button {
+      flex: 1;
+      height: 44px;
+    }
+
+    .se-auth-submit,
+    .se-seat {
+      min-height: 44px;
+    }
+
+    .se-meta {
+      row-gap: 8px;
+    }
+
+    .se-pay-handle-row {
+      min-height: 46px;
+    }
+  }
+
   /* ---------- Full-Bleed Native Mobile Sheet (< 640px) ---------- */
   @media (max-width: 639px) {
     .se-page {

@@ -1,43 +1,28 @@
+<script lang="ts" module>
+  export type { SplitDraft } from '../splitEditor.svelte';
+</script>
+
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import {
     formatMinor,
     getCurrencyInfo,
-    minorToInputString,
-    parseToMinor,
     amountPlaceholder,
   } from '../currency';
-  import type {
-    DefaultSplitType,
-    ExpenseSplitInput,
-    GroupMember,
-    SplitScope,
-  } from '../types';
+  import { SplitEditor, type SplitDraft, type SplitEditorConfig } from '../splitEditor.svelte';
+  import { formatBpsToPercentString } from '../splitMath';
+  import type { DefaultSplitType } from '../types';
 
-  export interface SplitDraft {
-    split_type: DefaultSplitType;
-    split_scope: SplitScope;
-    splits: ExpenseSplitInput[];
-    isValid: boolean;
-    selectedMemberIds: string[];
-  }
-
-  interface Props {
-    members: GroupMember[];
-    totalMinor: number;
-    currency: string;
-    splitType: DefaultSplitType;
-    splitScope?: SplitScope;
-    initialSplits?: ExpenseSplitInput[];
-    resetKey?: string | number;
+  interface Props extends SplitEditorConfig {
+    /** Edit a split the caller owns (built from this same config) instead of a private one. */
+    editor?: SplitEditor;
     mode?: 'popover' | 'inline' | 'anchored';
     anchorEl?: HTMLElement | null;
     align?: 'left' | 'right';
     compact?: boolean;
     disabled?: boolean;
     saving?: boolean;
-    hideBackfill?: boolean;
     paidByMember?: Record<string, number>;
     headerHint?: string;
     ariaLabel?: string;
@@ -47,8 +32,6 @@
     onSelectItemized?: () => void;
   }
 
-  const TOTAL_BPS = 10000;
-  const MAX_PCT_BPS = 1_000_000;
   const SPLIT_MODES: DefaultSplitType[] = ['equal', 'exact', 'percentage'];
   const MODE_BY_HOTKEY: Partial<Record<string, DefaultSplitType>> = {
     e: 'equal',
@@ -81,7 +64,25 @@
     onConfirm,
     onCancel,
     onSelectItemized,
+    composer = false,
+    editor: sharedEditor,
   }: Props = $props();
+
+  const editor = untrack(
+    () =>
+      sharedEditor ??
+      new SplitEditor(() => ({
+        members,
+        totalMinor,
+        currency,
+        splitType,
+        splitScope,
+        initialSplits,
+        resetKey,
+        hideBackfill,
+        composer,
+      })),
+  );
 
   let open = $state(false);
   let placedAbove = $state(false);
@@ -90,334 +91,10 @@
   let panelEl = $state<HTMLDivElement | null>(null);
   let tabsEl = $state<HTMLDivElement | null>(null);
 
-  let activeType = $state<DefaultSplitType>('equal');
-  let selectedIds = $state<string[]>([]);
-  let includeFutureMembers = $state(true);
-  let exactInputs = $state<Record<string, string>>({});
-  let pctInputs = $state<Record<string, string>>({});
-
-  let lastHydrationSignature = '';
-
-  function formatBpsToPercentString(bps: number): string {
-    const val = bps / 100;
-    if (Number.isInteger(val)) return String(val);
-    return val.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
-  }
-
-  function parsePercentToBps(raw: string): number | null {
-    const cleaned = raw.trim().replace(/%/g, '').replace(/,/g, '');
-    if (!cleaned) return 0;
-    if (!/^\d*(\.\d*)?$/.test(cleaned)) return null;
-    const num = Number(cleaned);
-    if (!Number.isFinite(num) || num < 0) return null;
-    const bps = Math.round(num * 100);
-    if (!Number.isSafeInteger(bps) || bps > MAX_PCT_BPS) return null;
-    return bps;
-  }
-
-  function computeEqualShares(total: number, ids: string[]): Map<string, number> {
-    const result = new Map<string, number>();
-    if (ids.length === 0) return result;
-    const sorted = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    if (total <= 0) {
-      for (const id of sorted) result.set(id, 0);
-      return result;
-    }
-    const n = sorted.length;
-    const base = Math.floor(total / n);
-    const rem = total % n;
-    for (let i = 0; i < n; i++) {
-      result.set(sorted[i], base + (i < rem ? 1 : 0));
-    }
-    return result;
-  }
-
-  function computeBpsShares(total: number, bpsByMember: Map<string, number>): Map<string, number> {
-    const result = new Map<string, number>();
-    const ids = [...bpsByMember.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    if (ids.length === 0) return result;
-    if (!Number.isSafeInteger(total) || total <= 0) {
-      for (const id of ids) result.set(id, 0);
-      return result;
-    }
-
-    const totalBig = BigInt(total);
-    const denom = BigInt(TOTAL_BPS);
-    const items = ids.map((id) => {
-      const rawBps = Math.trunc(bpsByMember.get(id) ?? 0);
-      const safeBps = Number.isSafeInteger(rawBps) && rawBps > 0 ? rawBps : 0;
-      const prod = totalBig * BigInt(safeBps);
-      const floor = Number(prod / denom);
-      const rem = prod % denom;
-      return { id, floor, rem };
-    });
-
-    const distributed = items.reduce((acc, it) => acc + it.floor, 0);
-    const leftover = Math.max(0, total - distributed);
-
-    const order = [...items].sort((a, b) => {
-      if (a.rem !== b.rem) return a.rem > b.rem ? -1 : 1;
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    });
-
-    const bonus = new Set<string>();
-    for (let i = 0; i < Math.min(leftover, order.length); i++) {
-      bonus.add(order[i].id);
-    }
-
-    for (const item of items) {
-      result.set(item.id, item.floor + (bonus.has(item.id) ? 1 : 0));
-    }
-    return result;
-  }
-
-  function computeProportionalBpsPreview(
-    total: number,
-    bpsByMember: Map<string, number>,
-  ): Map<string, number> {
-    const result = new Map<string, number>();
-    const validTotal = Number.isSafeInteger(total) && total > 0;
-    for (const [id, bps] of bpsByMember.entries()) {
-      if (!validTotal) {
-        result.set(id, 0);
-      } else {
-        const rawBps = Math.trunc(bps);
-        const safeBps = Number.isSafeInteger(rawBps) && rawBps > 0 ? rawBps : 0;
-        // Exact integer half-up rounding via BigInt: Math.round((total * bps) / 10000)
-        const roundedBig = (BigInt(total) * BigInt(safeBps) + 5000n) / BigInt(TOTAL_BPS);
-        const rounded =
-          roundedBig > BigInt(Number.MAX_SAFE_INTEGER)
-            ? Number.MAX_SAFE_INTEGER
-            : Number(roundedBig);
-        result.set(id, rounded);
-      }
-    }
-    return result;
-  }
-
-  function distributeEvenBps(ids: string[]): Record<string, string> {
-    const next: Record<string, string> = {};
-    if (ids.length === 0) return next;
-    const sorted = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const base = Math.floor(TOTAL_BPS / sorted.length);
-    const rem = TOTAL_BPS % sorted.length;
-    for (let i = 0; i < sorted.length; i++) {
-      next[sorted[i]] = formatBpsToPercentString(base + (i < rem ? 1 : 0));
-    }
-    return next;
-  }
-
-  function distributeEvenExact(total: number, ids: string[]): Record<string, string> {
-    const next: Record<string, string> = {};
-    const shares = computeEqualShares(total, ids);
-    for (const id of ids) {
-      const val = shares.get(id) ?? 0;
-      next[id] = total > 0 ? minorToInputString(val, currency) : '';
-    }
-    return next;
-  }
-
-  let initialSplitMemberIds = $derived(
-    new Set((initialSplits ?? []).map((s) => s.member_id)),
-  );
-  let fullGroupMembers = $derived(
-    members.filter((m) => m.access_scope !== 'expense_only'),
-  );
-  let visibleMembers = $derived(
-    members.filter(
-      (m) => m.access_scope !== 'expense_only' || initialSplitMemberIds.has(m.id),
-    ),
-  );
-
-  function hydrateFromProps(): void {
-    const visibleIdList = visibleMembers.map((m) => m.id);
-    const defaultMemberIdList = fullGroupMembers.map((m) => m.id);
-    activeType = splitType;
-    includeFutureMembers = splitScope === 'all_group';
-
-    if (initialSplits && initialSplits.length > 0) {
-      const validSet = new Set(visibleIdList);
-      const initIds = initialSplits
-        .map((s) => s.member_id)
-        .filter((id) => validSet.has(id));
-      selectedIds = initIds.length > 0 ? initIds : [...defaultMemberIdList];
-
-      const nextExact: Record<string, string> = {};
-      const nextPct: Record<string, string> = {};
-      for (const sp of initialSplits) {
-        if (!validSet.has(sp.member_id)) continue;
-        if (splitType === 'exact') {
-          const v = sp.input_value_minor ?? sp.share_minor ?? 0;
-          nextExact[sp.member_id] = minorToInputString(v, currency);
-        } else if (splitType === 'percentage') {
-          const bps = sp.input_value_minor ?? 0;
-          nextPct[sp.member_id] = formatBpsToPercentString(bps);
-        }
-      }
-      exactInputs = nextExact;
-      pctInputs = nextPct;
-    } else {
-      selectedIds = [...defaultMemberIdList];
-      exactInputs =
-        splitType === 'exact' ? distributeEvenExact(totalMinor, defaultMemberIdList) : {};
-      pctInputs =
-        splitType === 'percentage' ? distributeEvenBps(defaultMemberIdList) : {};
-    }
-  }
-
-  // Re-hydrate when resetKey, members list, or initialSplits identity changes
-  $effect(() => {
-    const memberSig = visibleMembers
-      .map((m) => `${m.id}:${m.access_scope ?? 'group'}`)
-      .join(',');
-    const initSig = initialSplits
-      ? initialSplits
-          .map((s) => `${s.member_id}:${s.share_minor ?? ''}:${s.input_value_minor ?? ''}`)
-          .join('|')
-      : '';
-    const sig = `${resetKey ?? ''}::${splitType}::${splitScope}::${memberSig}::${initSig}`;
-    if (sig !== lastHydrationSignature) {
-      lastHydrationSignature = sig;
-      hydrateFromProps();
-    }
-  });
-
-  let selectedSet = $derived(new Set(selectedIds));
-  let allSelected = $derived(
-    fullGroupMembers.length > 0 &&
-      selectedIds.length === fullGroupMembers.length &&
-      fullGroupMembers.every((m) => selectedSet.has(m.id)),
-  );
-  let showFutureToggle = $derived(!hideBackfill && activeType === 'equal' && allSelected);
-  let effectiveScope = $derived<SplitScope>(
-    activeType === 'equal' && allSelected && includeFutureMembers
-      ? 'all_group'
-      : 'selected_members',
-  );
-
-  // Equal shares preview
-  let equalShares = $derived(computeEqualShares(totalMinor, selectedIds));
-
-  // Exact parsing and math
-  let exactParsed = $derived.by(() => {
-    const map = new Map<string, number>();
-    let hasInvalidInput = false;
-    let sum = 0;
-    for (const id of selectedIds) {
-      const raw = exactInputs[id] ?? '';
-      if (raw.trim() === '') {
-        map.set(id, 0);
-        continue;
-      }
-      const minor = parseToMinor(raw, currency);
-      if (minor === null || minor < 0) {
-        hasInvalidInput = true;
-        map.set(id, 0);
-      } else {
-        map.set(id, minor);
-        sum += minor;
-      }
-    }
-    const remaining = totalMinor - sum;
-    return { map, sum, remaining, hasInvalidInput };
-  });
-
-  // Percentage parsing and math
-  let pctParsed = $derived.by(() => {
-    const bpsMap = new Map<string, number>();
-    let hasInvalidInput = false;
-    let sumBps = 0;
-    for (const id of selectedIds) {
-      const raw = pctInputs[id] ?? '';
-      const bps = parsePercentToBps(raw);
-      if (bps === null) {
-        hasInvalidInput = true;
-        bpsMap.set(id, 0);
-      } else {
-        bpsMap.set(id, bps);
-        sumBps += bps;
-      }
-    }
-    const remainingBps = TOTAL_BPS - sumBps;
-    const sharePreview =
-      sumBps === TOTAL_BPS && totalMinor > 0
-        ? computeBpsShares(totalMinor, bpsMap)
-        : computeProportionalBpsPreview(totalMinor, bpsMap);
-    return { bpsMap, sumBps, remainingBps, hasInvalidInput, sharePreview };
-  });
-
-  // Build current draft
-  let currentDraft = $derived.by<SplitDraft>(() => {
-    const sortedIds = [...selectedIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
-    if (sortedIds.length === 0) {
-      return {
-        split_type: activeType,
-        split_scope: 'selected_members',
-        splits: [],
-        isValid: false,
-        selectedMemberIds: [],
-      };
-    }
-
-    if (activeType === 'equal') {
-      const splits: ExpenseSplitInput[] = sortedIds.map((id) => ({
-        member_id: id,
-        share_minor: equalShares.get(id) ?? 0,
-      }));
-      return {
-        split_type: 'equal',
-        split_scope: effectiveScope,
-        splits,
-        isValid: true,
-        selectedMemberIds: sortedIds,
-      };
-    }
-
-    if (activeType === 'exact') {
-      const splits: ExpenseSplitInput[] = sortedIds.map((id) => {
-        const minor = exactParsed.map.get(id) ?? 0;
-        return {
-          member_id: id,
-          share_minor: minor,
-          input_value_minor: minor,
-        };
-      });
-      const isValid =
-        !exactParsed.hasInvalidInput &&
-        (totalMinor <= 0 ? exactParsed.sum === 0 : exactParsed.remaining === 0);
-      return {
-        split_type: 'exact',
-        split_scope: 'selected_members',
-        splits,
-        isValid,
-        selectedMemberIds: sortedIds,
-      };
-    }
-
-    // percentage
-    const splits: ExpenseSplitInput[] = sortedIds.map((id) => {
-      const bps = pctParsed.bpsMap.get(id) ?? 0;
-      return {
-        member_id: id,
-        share_minor: pctParsed.sharePreview.get(id) ?? 0,
-        input_value_minor: bps,
-      };
-    });
-    const isValid = !pctParsed.hasInvalidInput && pctParsed.sumBps === TOTAL_BPS;
-    return {
-      split_type: 'percentage',
-      split_scope: 'selected_members',
-      splits,
-      isValid,
-      selectedMemberIds: sortedIds,
-    };
-  });
-
   // Emit draft whenever it actually changes
   let lastEmittedSig = '';
   $effect(() => {
-    const d = currentDraft;
+    const d = editor.draft;
     const sig = `${d.split_type}:${d.split_scope}:${d.isValid}:${d.splits
       .map((s) => `${s.member_id}=${s.share_minor ?? ''}/${s.input_value_minor ?? ''}`)
       .join(',')}`;
@@ -427,105 +104,16 @@
     }
   });
 
-  function switchType(nextType: DefaultSplitType): void {
-    if (activeType === nextType) return;
-    activeType = nextType;
-
-    if (nextType === 'exact') {
-      const hasAnyExact = selectedIds.some((id) => (exactInputs[id] ?? '').trim() !== '');
-      if (!hasAnyExact && selectedIds.length > 0 && totalMinor > 0) {
-        exactInputs = distributeEvenExact(totalMinor, selectedIds);
-      }
-    } else if (nextType === 'percentage') {
-      const hasAnyPct = selectedIds.some((id) => (pctInputs[id] ?? '').trim() !== '');
-      if (!hasAnyPct && selectedIds.length > 0) {
-        pctInputs = distributeEvenBps(selectedIds);
-      }
-    }
-  }
-
-  function toggleMember(memberId: string): void {
-    if (selectedSet.has(memberId)) {
-      selectedIds = selectedIds.filter((id) => id !== memberId);
-    } else {
-      selectedIds = [...selectedIds, memberId];
-    }
-  }
-
-  function selectAll(): void {
-    selectedIds = fullGroupMembers.map((m) => m.id);
-    if (activeType === 'percentage' && pctParsed.sumBps === 0) {
-      pctInputs = distributeEvenBps(selectedIds);
-    }
-  }
-
-  function clearAll(): void {
-    selectedIds = [];
-  }
-
-  function splitRemainderExact(): void {
-    if (selectedIds.length === 0 || totalMinor <= 0) return;
-    const remaining = exactParsed.remaining;
-    if (remaining === 0) return;
-
-    // If remaining > 0 and some selected members currently have 0 / blank, split among those first
-    const zeroMembers =
-      remaining > 0
-        ? selectedIds.filter((id) => (exactParsed.map.get(id) ?? 0) === 0)
-        : [];
-    const targets = zeroMembers.length > 0 ? zeroMembers : [...selectedIds];
-    const sortedTargets = [...targets].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
-    const next = { ...exactInputs };
-    if (remaining > 0) {
-      const addShares = computeEqualShares(remaining, sortedTargets);
-      for (const id of sortedTargets) {
-        const cur = exactParsed.map.get(id) ?? 0;
-        const added = addShares.get(id) ?? 0;
-        next[id] = minorToInputString(cur + added, currency);
-      }
-    } else {
-      // Over-allocated: redistribute total evenly across all selected
-      Object.assign(next, distributeEvenExact(totalMinor, selectedIds));
-    }
-    exactInputs = next;
-  }
-
-  function splitRemainderPct(): void {
-    if (selectedIds.length === 0) return;
-    const remBps = pctParsed.remainingBps;
-    if (remBps === 0) return;
-
-    const zeroMembers =
-      remBps > 0
-        ? selectedIds.filter((id) => (pctParsed.bpsMap.get(id) ?? 0) === 0)
-        : [];
-
-    if (remBps > 0 && zeroMembers.length > 0) {
-      const sorted = [...zeroMembers].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      const base = Math.floor(remBps / sorted.length);
-      const rem = remBps % sorted.length;
-      const next = { ...pctInputs };
-      for (let i = 0; i < sorted.length; i++) {
-        next[sorted[i]] = formatBpsToPercentString(base + (i < rem ? 1 : 0));
-      }
-      pctInputs = next;
-      return;
-    }
-
-    pctInputs = distributeEvenBps(selectedIds);
-  }
-
   // Trigger summary label
   let triggerSummary = $derived.by(() => {
-    const count = selectedIds.length;
-    if (activeType === 'equal') {
-      if (allSelected && fullGroupMembers.length > 0 && includeFutureMembers) {
+    const count = editor.selectedIds.length;
+    if (editor.activeType === 'equal') {
+      if (editor.allSelected && editor.fullGroupMembers.length > 0 && editor.includeFutureMembers) {
         return `Equal · All (${count})`;
       }
       return `Equal · ${count}`;
     }
-    if (activeType === 'exact') return `Exact · ${count}`;
+    if (editor.activeType === 'exact') return `Exact · ${count}`;
     return `% · ${count}`;
   });
 
@@ -628,7 +216,7 @@
         ?.focus({ preventScroll: true });
       return;
     }
-    switchType(next);
+    editor.switchType(next);
     void tick().then(focusActiveTab);
   }
 
@@ -643,24 +231,24 @@
     const nextMode = MODE_BY_HOTKEY[k];
     if (nextMode) {
       return () => {
-        switchType(nextMode);
+        editor.switchType(nextMode);
         void tick().then(focusActiveTab);
       };
     }
     if (k === 'i' && onSelectItemized) return handleSelectItemized;
-    if (k === 'a') return selectAll;
-    if (k === 'c') return clearAll;
-    if (k === 'f' && showFutureToggle) {
+    if (k === 'a') return () => editor.selectAll();
+    if (k === 'c') return () => editor.clearAll();
+    if (k === 'f' && editor.showFutureToggle) {
       return () => {
-        includeFutureMembers = !includeFutureMembers;
+        editor.toggleFutureMembers();
       };
     }
     if (/^[1-9]$/.test(k)) {
       const index = Number(k) - 1;
-      const member = visibleMembers[index];
+      const member = editor.visibleMembers[index];
       if (!member) return null;
       return () => {
-        toggleMember(member.id);
+        editor.toggleMember(member.id);
         // Long groups scroll: never toggle someone the user cannot see
         panelEl?.querySelectorAll('.sp-member-row')[index]?.scrollIntoView({ block: 'nearest' });
       };
@@ -749,11 +337,11 @@
         }
         e.preventDefault();
         e.stopPropagation();
-        if (!currentDraft.isValid || saving) return;
+        if (!editor.draft.isValid || saving) return;
         if (mode === 'anchored') {
-          void onConfirm?.(currentDraft);
+          void onConfirm?.(editor.draft);
         } else {
-          void onConfirm?.(currentDraft);
+          void onConfirm?.(editor.draft);
           closePopover(true);
         }
       }
@@ -779,44 +367,44 @@
   let exactPlaceholder = $derived(amountPlaceholder(currencyInfo.code));
 
   let exactStatusClass = $derived(
-    exactParsed.hasInvalidInput
+    editor.exactParsed.hasInvalidInput
       ? 'status-err'
-      : exactParsed.remaining === 0
+      : editor.exactParsed.remaining === 0
         ? 'status-ok'
-        : exactParsed.remaining > 0
+        : editor.exactParsed.remaining > 0
           ? 'status-warn'
           : 'status-err',
   );
 
   let pctStatusClass = $derived(
-    pctParsed.hasInvalidInput
+    editor.pctParsed.hasInvalidInput
       ? 'status-err'
-      : pctParsed.remainingBps === 0
+      : editor.pctParsed.remainingBps === 0
         ? 'status-ok'
-        : pctParsed.remainingBps > 0
+        : editor.pctParsed.remainingBps > 0
           ? 'status-warn'
           : 'status-err',
   );
 
   let memberRows = $derived(
-    visibleMembers.map((member) => ({
+    editor.visibleMembers.map((member) => ({
       member,
-      checked: selectedSet.has(member.id),
+      checked: editor.selectedSet.has(member.id),
       paidMinor: paidByMember?.[member.id] ?? 0,
     })),
   );
 
   function handleInputEnter(e: KeyboardEvent): void {
     if (e.isComposing) return;
-    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && currentDraft.isValid && !saving) {
+    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && editor.draft.isValid && !saving) {
       if (mode === 'anchored') {
         e.preventDefault();
         e.stopPropagation();
-        void onConfirm?.(currentDraft);
+        void onConfirm?.(editor.draft);
       } else if (mode === 'popover') {
         e.preventDefault();
         e.stopPropagation();
-        void onConfirm?.(currentDraft);
+        void onConfirm?.(editor.draft);
         closePopover(true);
       }
     }
@@ -858,10 +446,10 @@
         type="button"
         role="tab"
         data-split-tab="equal"
-        aria-selected={activeType === 'equal'}
-        tabindex={activeType === 'equal' ? 0 : -1}
-        class="sp-tab {activeType === 'equal' ? 'active' : ''}"
-        onclick={() => switchType('equal')}
+        aria-selected={editor.activeType === 'equal'}
+        tabindex={editor.activeType === 'equal' ? 0 : -1}
+        class="sp-tab {editor.activeType === 'equal' ? 'active' : ''}"
+        onclick={() => editor.switchType('equal')}
         onkeydown={(e) => handleTabKeydown(e, 'equal')}
         aria-keyshortcuts="E"
       >
@@ -871,10 +459,10 @@
         type="button"
         role="tab"
         data-split-tab="exact"
-        aria-selected={activeType === 'exact'}
-        tabindex={activeType === 'exact' ? 0 : -1}
-        class="sp-tab {activeType === 'exact' ? 'active' : ''}"
-        onclick={() => switchType('exact')}
+        aria-selected={editor.activeType === 'exact'}
+        tabindex={editor.activeType === 'exact' ? 0 : -1}
+        class="sp-tab {editor.activeType === 'exact' ? 'active' : ''}"
+        onclick={() => editor.switchType('exact')}
         onkeydown={(e) => handleTabKeydown(e, 'exact')}
         aria-keyshortcuts="X"
       >
@@ -884,10 +472,10 @@
         type="button"
         role="tab"
         data-split-tab="percentage"
-        aria-selected={activeType === 'percentage'}
-        tabindex={activeType === 'percentage' ? 0 : -1}
-        class="sp-tab {activeType === 'percentage' ? 'active' : ''}"
-        onclick={() => switchType('percentage')}
+        aria-selected={editor.activeType === 'percentage'}
+        tabindex={editor.activeType === 'percentage' ? 0 : -1}
+        class="sp-tab {editor.activeType === 'percentage' ? 'active' : ''}"
+        onclick={() => editor.switchType('percentage')}
         onkeydown={(e) => handleTabKeydown(e, 'percentage')}
         aria-keyshortcuts="P"
       >
@@ -913,29 +501,29 @@
     <!-- Selection Header + All-Group Badge -->
     <div class="sp-subbar">
       <div class="sp-select-actions">
-        <button type="button" class="sp-link-btn" onclick={selectAll} aria-keyshortcuts="A">
+        <button type="button" class="sp-link-btn" onclick={() => editor.selectAll()} aria-keyshortcuts="A">
           Select all{@render hint('A')}
         </button>
         <span class="sp-sep" aria-hidden="true">·</span>
-        <button type="button" class="sp-link-btn" onclick={clearAll} aria-keyshortcuts="C">
+        <button type="button" class="sp-link-btn" onclick={() => editor.clearAll()} aria-keyshortcuts="C">
           Clear{@render hint('C')}
         </button>
       </div>
-      {#if showFutureToggle && includeFutureMembers}
+      {#if editor.showFutureToggle && editor.includeFutureMembers}
         <span class="sp-backfill-badge" title="New members who join later can optionally be added to this expense">
           <span class="sp-dot"></span>
           All group
         </span>
       {:else}
         <span class="sp-count-hint">
-          {selectedIds.length} of {visibleMembers.length}
+          {editor.selectedIds.length} of {editor.visibleMembers.length}
         </span>
       {/if}
     </div>
 
     <!-- Member Checklist -->
     <div class="sp-members">
-      {#if visibleMembers.length === 0}
+      {#if editor.visibleMembers.length === 0}
         <div class="sp-empty">No members in this group yet.</div>
       {:else}
         {#each memberRows as row, i (row.member.id)}
@@ -944,8 +532,8 @@
               <input
                 type="checkbox"
                 checked={row.checked}
-                onchange={() => toggleMember(row.member.id)}
-                onkeydown={(e) => handleCheckboxKeydown(e, () => toggleMember(row.member.id))}
+                onchange={() => editor.toggleMember(row.member.id)}
+                onkeydown={(e) => handleCheckboxKeydown(e, () => editor.toggleMember(row.member.id))}
                 aria-keyshortcuts={i < MAX_MEMBER_HOTKEYS ? String(i + 1) : undefined}
               />
               <span class="sp-member-name" title={row.member.display_name}>
@@ -962,17 +550,17 @@
             </label>
 
             <div class="sp-member-value">
-              {#if activeType === 'equal'}
+              {#if editor.activeType === 'equal'}
                 <span class="sp-share-preview mono-num">
                   {#if row.checked && totalMinor > 0}
-                    {formatMinor(equalShares.get(row.member.id) ?? 0, currency)}
+                    {formatMinor(editor.equalShares.get(row.member.id) ?? 0, currency)}
                   {:else if row.checked}
                     —
                   {:else}
                     {formatMinor(0, currency)}
                   {/if}
                 </span>
-              {:else if activeType === 'exact'}
+              {:else if editor.activeType === 'exact'}
                 <div class="sp-num-box {row.checked ? '' : 'muted'}">
                   <span class="sp-unit">{currencySymbol}</span>
                   <input
@@ -982,12 +570,9 @@
                     placeholder={exactPlaceholder}
                     disabled={!row.checked}
                     aria-label="Exact share for {row.member.display_name}"
-                    value={row.checked ? (exactInputs[row.member.id] ?? '') : ''}
+                    value={row.checked ? (editor.exactInputs[row.member.id] ?? '') : ''}
                     oninput={(e) => {
-                      exactInputs = {
-                        ...exactInputs,
-                        [row.member.id]: e.currentTarget.value,
-                      };
+                      editor.setExactInput(row.member.id, e.currentTarget.value);
                     }}
                     onkeydown={handleInputEnter}
                   />
@@ -996,7 +581,7 @@
                 <div class="sp-pct-wrap">
                   {#if row.checked && totalMinor > 0}
                     <span class="sp-pct-preview mono-num">
-                      {formatMinor(pctParsed.sharePreview.get(row.member.id) ?? 0, currency)}
+                      {formatMinor(editor.pctParsed.sharePreview.get(row.member.id) ?? 0, currency)}
                     </span>
                   {/if}
                   <div class="sp-num-box sp-pct-box {row.checked ? '' : 'muted'}">
@@ -1007,12 +592,9 @@
                       placeholder="0"
                       disabled={!row.checked}
                       aria-label="Percentage share for {row.member.display_name}"
-                      value={row.checked ? (pctInputs[row.member.id] ?? '') : ''}
+                      value={row.checked ? (editor.pctInputs[row.member.id] ?? '') : ''}
                       oninput={(e) => {
-                        pctInputs = {
-                          ...pctInputs,
-                          [row.member.id]: e.currentTarget.value,
-                        };
+                        editor.setPctInput(row.member.id, e.currentTarget.value);
                       }}
                       onkeydown={handleInputEnter}
                     />
@@ -1026,15 +608,13 @@
       {/if}
     </div>
 
-    {#if showFutureToggle}
-      <label class="sp-backfill-toggle {includeFutureMembers ? 'active' : ''}">
+    {#if editor.showFutureToggle}
+      <label class="sp-backfill-toggle {editor.includeFutureMembers ? 'active' : ''}">
         <input
           type="checkbox"
-          bind:checked={includeFutureMembers}
-          onkeydown={(e) =>
-            handleCheckboxKeydown(e, () => {
-              includeFutureMembers = !includeFutureMembers;
-            })}
+          checked={editor.includeFutureMembers}
+          onchange={() => editor.toggleFutureMembers()}
+          onkeydown={(e) => handleCheckboxKeydown(e, () => editor.toggleFutureMembers())}
           aria-keyshortcuts="F"
         />
         <span>Include future members who join with backfill</span>
@@ -1043,46 +623,46 @@
     {/if}
 
     <!-- Live Validation / Remaining Footer Bar -->
-    {#if selectedIds.length === 0}
+    {#if editor.selectedIds.length === 0}
       <div class="sp-status status-err">
         <Icon name="alert-circle" size={13} />
         <span>Select at least one person</span>
       </div>
-    {:else if activeType === 'exact'}
+    {:else if editor.activeType === 'exact'}
       <div class="sp-status {exactStatusClass}">
         <span class="sp-status-text mono-num">
-          {#if exactParsed.hasInvalidInput}
+          {#if editor.exactParsed.hasInvalidInput}
             Invalid amount
-          {:else if exactParsed.remaining === 0}
+          {:else if editor.exactParsed.remaining === 0}
             {formatMinor(0, currency)} remaining
-          {:else if exactParsed.remaining > 0}
-            {formatMinor(exactParsed.remaining, currency)} remaining
+          {:else if editor.exactParsed.remaining > 0}
+            {formatMinor(editor.exactParsed.remaining, currency)} remaining
           {:else}
-            {formatMinor(Math.abs(exactParsed.remaining), currency)} over
+            {formatMinor(Math.abs(editor.exactParsed.remaining), currency)} over
           {/if}
         </span>
-        {#if exactParsed.remaining !== 0 && totalMinor > 0}
-          <button type="button" class="sp-helper-btn" onclick={splitRemainderExact}>
+        {#if editor.exactParsed.remaining !== 0 && totalMinor > 0}
+          <button type="button" class="sp-helper-btn" onclick={() => editor.splitRemainderExact()}>
             Split remainder
           </button>
         {/if}
       </div>
-    {:else if activeType === 'percentage'}
+    {:else if editor.activeType === 'percentage'}
       <div class="sp-status {pctStatusClass}">
         <span class="sp-status-text mono-num">
-          {#if pctParsed.hasInvalidInput}
+          {#if editor.pctParsed.hasInvalidInput}
             Invalid percentage
-          {:else if pctParsed.remainingBps === 0}
+          {:else if editor.pctParsed.remainingBps === 0}
             100% allocated
-          {:else if pctParsed.remainingBps > 0}
-            {formatBpsToPercentString(pctParsed.sumBps)}% allocated ({formatBpsToPercentString(pctParsed.remainingBps)}% left)
+          {:else if editor.pctParsed.remainingBps > 0}
+            {formatBpsToPercentString(editor.pctParsed.sumBps)}% allocated ({formatBpsToPercentString(editor.pctParsed.remainingBps)}% left)
           {:else}
-            {formatBpsToPercentString(pctParsed.sumBps)}% allocated ({formatBpsToPercentString(Math.abs(pctParsed.remainingBps))}% over)
+            {formatBpsToPercentString(editor.pctParsed.sumBps)}% allocated ({formatBpsToPercentString(Math.abs(editor.pctParsed.remainingBps))}% over)
           {/if}
         </span>
-        {#if pctParsed.remainingBps !== 0}
-          <button type="button" class="sp-helper-btn" onclick={splitRemainderPct}>
-            {pctParsed.remainingBps > 0 ? 'Split remainder' : 'Distribute evenly'}
+        {#if editor.pctParsed.remainingBps !== 0}
+          <button type="button" class="sp-helper-btn" onclick={() => editor.splitRemainderPct()}>
+            {editor.pctParsed.remainingBps > 0 ? 'Split remainder' : 'Distribute evenly'}
           </button>
         {/if}
       </div>
@@ -1117,8 +697,8 @@
       <button
         type="button"
         class="btn btn-sm btn-primary"
-        disabled={!currentDraft.isValid || saving}
-        onclick={() => void onConfirm?.(currentDraft)}
+        disabled={!editor.draft.isValid || saving}
+        onclick={() => void onConfirm?.(editor.draft)}
       >
         {saving ? 'Saving...' : 'Save split'}
       </button>
@@ -1128,7 +708,7 @@
   <button
     bind:this={triggerEl}
     type="button"
-    class="sp-trigger {compact ? 'compact' : ''} {open ? 'open' : ''} {!currentDraft.isValid ? 'invalid' : ''}"
+    class="sp-trigger {compact ? 'compact' : ''} {open ? 'open' : ''} {!editor.draft.isValid ? 'invalid' : ''}"
     {disabled}
     aria-haspopup="dialog"
     aria-expanded={open}
@@ -1137,7 +717,7 @@
   >
     <Icon name="split" size={12} strokeWidth={1.85} />
     <span class="sp-trigger-label">{triggerSummary}</span>
-    {#if !currentDraft.isValid}
+    {#if !editor.draft.isValid}
       <span class="sp-invalid-dot" aria-label="Split incomplete"></span>
     {/if}
     <Icon name="chevron-down" size={12} strokeWidth={1.85} />
@@ -1639,5 +1219,49 @@
 
   :global(.sp-helper-btn:hover) {
     background: #ffffff;
+  }
+
+  @media (max-width: 767px) {
+    :global(.sp-tab),
+    :global(.sp-link-btn) {
+      min-width: 44px;
+      height: 44px;
+    }
+
+    :global(.sp-subbar) {
+      margin: -8px 0;
+    }
+
+    /* "Clear" is centred in its 44px, which already spaces it from the dot */
+    :global(.sp-select-actions) {
+      gap: 0;
+    }
+
+    :global(.sp-sep) {
+      margin-left: 7px;
+    }
+
+    :global(.sp-member-row) {
+      padding: 0 6px;
+    }
+
+    :global(.sp-member-check),
+    :global(.sp-backfill-toggle),
+    :global(.sp-status) {
+      min-height: 44px;
+    }
+
+    :global(.sp-num-box) {
+      height: 46px;
+    }
+
+    :global(.sp-num-input) {
+      height: 44px;
+    }
+
+    /* The sheet scrolls, so the list inside it doesn't have to */
+    :global(.sp-inline-card .sp-members) {
+      max-height: none;
+    }
   }
 </style>

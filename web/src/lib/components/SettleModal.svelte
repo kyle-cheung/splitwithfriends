@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { APIError } from '../api/client';
+  import { confirmDiscard } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
   import {
     formatMinor,
     getCurrencyInfo,
@@ -44,6 +46,8 @@
     currentMemberId?: string | null;
     balances?: GroupBalancesResponse | null;
     submitting?: boolean;
+    /** Whether the panel this opened over has edits that "View balances" would drop. */
+    unsavedBehind?: boolean;
     portalTarget?: HTMLElement | null;
     variant?: 'dialog' | 'sheet';
     autoFocus?: boolean;
@@ -62,6 +66,7 @@
     currentMemberId = null,
     balances = null,
     submitting = false,
+    unsavedBehind = false,
     portalTarget = null,
     variant = 'dialog',
     autoFocus = true,
@@ -167,15 +172,16 @@
   });
 
   let lastContextSig = '';
-  let prefilledAmount = '';
+  let prefilledAmount = $state('');
 
-  $effect(() => {
+  // `pre`, so the amount is filled in by the time the dialog mounts and selects it.
+  $effect.pre(() => {
     if (!open || !context) return;
     const sig = `${context.fromMemberId}:${context.toMemberId}:${context.currency}:${context.expense?.id ?? ''}`;
     const fullAmount = minorToInputString(context.amountMinor, context.currency);
     const isNewContext = sig !== lastContextSig;
     // A refresh can change the cap while the modal is open: follow it unless the amount was edited.
-    if (isNewContext || untrack(() => amountInput) === prefilledAmount) {
+    if (isNewContext || untrack(() => amountInput === prefilledAmount)) {
       amountInput = fullAmount;
     }
     prefilledAmount = fullAmount;
@@ -197,6 +203,10 @@
       justFocusedAmount = false;
     }
   });
+
+  let dirty = $derived(
+    note.trim() !== '' || amountInput.trim() !== prefilledAmount,
+  );
 
   let parsedMinorRaw = $derived(parseToMinor(amountInput, currency));
   let parsedMinor = $derived(parsedMinorRaw ?? 0);
@@ -457,8 +467,13 @@
     }
   }
 
+  let withdrawQuestion = () => {};
+  onDestroy(() => withdrawQuestion());
+
   function handleViewBalances(): void {
-    onViewBalances?.();
+    if (submitting || !onViewBalances) return;
+    if ((dirty || unsavedBehind) && mobileViewport.current) withdrawQuestion = confirmDiscard(onViewBalances);
+    else onViewBalances();
   }
 
   async function copyText(text: string, key: string): Promise<void> {
@@ -526,6 +541,9 @@
   {portalTarget}
   {variant}
   {autoFocus}
+  mobile="sheet"
+  {dirty}
+  busy={submitting}
   size="md"
   title={context?.expense ? 'Pay for this expense' : 'Record settlement'}
   subtitle={context?.expense ? context.expense.title : group.name}
@@ -842,8 +860,8 @@
     </form>
   {/if}
 
-  {#snippet footer()}
-    <button type="button" class="btn" disabled={submitting} onclick={onClose}>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" disabled={submitting} onclick={close}>
       Cancel
     </button>
     <button
@@ -1231,5 +1249,26 @@
     background: var(--action-primary);
     border-color: var(--action-primary);
     color: var(--ink-inverse);
+  }
+
+  @media (max-width: 767px) {
+    .sm-amount-box,
+    .sm-cur-badge {
+      height: 46px;
+    }
+
+    .sm-amount-input {
+      height: 44px;
+    }
+
+    .sm-method-pills {
+      gap: 8px;
+    }
+
+    .sm-method-pills .sm-pill,
+    .sm-method-pills :global(.ps-trigger.compact) {
+      height: 36px;
+      padding: 0 12px;
+    }
   }
 </style>

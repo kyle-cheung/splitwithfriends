@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { formatMinor } from '../currency';
   import { resolveGroupEmoji } from '../groupEmoji';
   import {
@@ -197,16 +198,7 @@
     }
   }
 
-  $effect(() => {
-    if (!mobileOpen) return;
-    const onKeydown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCloseMobile?.();
-      }
-    };
-    window.addEventListener('keydown', onKeydown);
-    return () => window.removeEventListener('keydown', onKeydown);
-  });
+  useOverlay(() => ({ open: mobileOpen, onClose: () => onCloseMobile?.() }));
 </script>
 
 {#if mobileOpen}
@@ -760,12 +752,17 @@
       width: min(290px, 84vw);
       z-index: var(--z-modal);
       transform: translateX(-100%);
-      transition: transform 180ms var(--ease-out);
+      transition: transform 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+    }
+
+    /* Only while open: closed, the shadow would reach back onto the page's left edge */
+    .sidebar.mobile-open {
+      transform: translateX(0);
       box-shadow: var(--shadow-modal);
     }
 
-    .sidebar.mobile-open {
-      transform: translateX(0);
+    .sidebar kbd {
+      display: none;
     }
 
     .mobile-close-btn {
@@ -785,9 +782,15 @@
       height: 44px;
     }
 
+    .sb-top-actions {
+      gap: 8px;
+    }
+
     .cmd-trigger {
+      justify-content: center;
+      width: 36px;
       height: 36px;
-      padding: 0 10px;
+      padding: 0;
     }
   }
 </style>

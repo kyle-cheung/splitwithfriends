@@ -13,6 +13,11 @@ make dev-web
 # Typecheck Svelte + TypeScript
 cd web && npm run check
 
+# Run the mobile e2e suite (Playwright WebKit, iPhone 14 Pro). It tests the web/dist you built and never builds
+# it for you. Starts its own server and temp database on free ports, so several can run at once.
+cd web && npx playwright install webkit   # once per machine
+cd web && npm run build && npm run test:e2e
+
 # Run full Go test suite with race detector
 go test -race ./...
 
@@ -29,7 +34,7 @@ Read only the doc(s) relevant to your task instead of loading the entire reposit
 | Server bootstrap, middleware, DB schema, migrations, Railway deploy | [`docs/architecture.md`](docs/architecture.md) | `cmd/server/main.go`, `internal/config/config.go`, `internal/api/router.go`, `internal/store/db.go`, `internal/store/migrations/`, `internal/store/audit.go`, `Dockerfile`, `railway.toml` |
 | Currencies, split math, balances, settlements, seat claiming & backfill | [`docs/financial-model.md`](docs/financial-model.md) | `internal/domain/currency.go`, `internal/split/split.go`, `internal/split/ledger.go`, `internal/store/expenses.go`, `internal/store/settlements.go`, `internal/store/invites.go`, `web/src/lib/currency.ts` |
 | Auth (sessions/CSRF vs Bearer tokens), scopes, rate limits, security hardening, `/api/v1` routes & error codes | [`docs/api-and-security.md`](docs/api-and-security.md) | `internal/auth/auth.go`, `internal/api/middleware.go`, `internal/api/idempotency.go`, `internal/api/errors.go`, `internal/api/*_handlers.go`, `internal/api/openapi.go` |
-| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile drawers, Landing Page reuse | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/payments.ts`, `web/src/lib/components/SettleModal.svelte`, `web/src/lib/components/ExpenseChangeHistory.svelte`, `web/src/lib/time.ts` |
+| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile sheets & Back button, Landing Page reuse | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/components/Sheet.svelte`, `web/src/lib/overlays/`, `web/src/lib/payments.ts`, `web/e2e/`, `web/src/lib/components/SettleModal.svelte`, `web/src/lib/components/ExpenseChangeHistory.svelte`, `web/src/lib/time.ts` |
 
 ## Non-Negotiable Invariants
 
@@ -68,5 +73,6 @@ kata close <id> --done         # Mark completed work
 Active epics:
 - `0c9e` — MVP: Receipt Club Go Web App & Agent API (closed)
 - `0ja3` — Epic: Itemized Expenses, Receipt Scanning & Collaborative Allocation
+- `bca4` — Epic: Mobile Web Rework (compact composer, bottom bar, real bottom sheets)
 - `yhgb` — Epic: Use-Case-Driven Interactive Marketing Landing Pages (Vacation Expenses, Night Out Downtown, Splitting Dinner)
 - `9ypj` — Phase 2: Textable Receipt Agent, MCP/CLI & Future Quality-of-Life

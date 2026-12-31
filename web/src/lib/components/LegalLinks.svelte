@@ -151,6 +151,12 @@
     text-decoration-color: var(--ink-primary);
   }
 
+  @media (max-width: 767px) {
+    .legal-footer .legal-link {
+      min-height: 44px;
+    }
+  }
+
   .legal-link:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;

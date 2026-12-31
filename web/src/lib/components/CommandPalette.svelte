@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
+  import { useOverlay } from '../overlays/stack.svelte';
   import { formatMinor, minorToInputString } from '../currency';
   import { resolveGroupEmoji } from '../groupEmoji';
   import type { Expense, Group, GroupMember } from '../types';
@@ -60,6 +61,8 @@
     onOpenProfile,
     onOpenShortcuts,
   }: Props = $props();
+
+  useOverlay(() => ({ open, onClose }));
 
   let query = $state('');
   let highlightedIndex = $state(0);
@@ -210,7 +213,7 @@
         keywords: 'balances sidebar panel right hide show',
         shortcut: 'B',
         meta: balancesOpen ? 'Visible' : 'Hidden',
-        icon: 'panel-right',
+        icon: 'scale',
         onSelect: onToggleBalances,
       },
       {
@@ -711,5 +714,16 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+  }
+
+  @media (max-width: 767px) {
+    :global(.cp-input-row) {
+      padding: 4px 14px;
+    }
+
+    :global(.cp-input),
+    :global(.cp-row) {
+      min-height: 44px;
+    }
   }
 </style>

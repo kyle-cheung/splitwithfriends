@@ -23,6 +23,9 @@
     FALLBACK_MEMBER_BADGE,
     type MemberBadge,
   } from '../memberBadges';
+  import { useOverlay } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
+  import type { EditState } from '../editState';
   import { remainingShareMinor } from '../payments';
   import type {
     ExpenseItem,
@@ -33,6 +36,9 @@
     ItemizedMemberBreakdown,
     UpdateExpenseItemInput,
   } from '../types';
+  import { focusInView } from '../focusInView';
+  import { canShare, shareLink } from '../share';
+  import { shareWidth } from '../shareWidth';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const ARC_RADIUS = 14;
@@ -182,6 +188,8 @@
     }) => Promise<void>;
     onCopyLink?: () => Promise<boolean>;
     onResetLink?: () => Promise<boolean | void>;
+    /** Returns the share link; enables the native Share button. */
+    onGetShareLink?: () => Promise<string>;
     onAddPerson?: (displayName: string) => Promise<void>;
     onDeleteExpense?: () => Promise<void>;
     onSettleMember?: (memberId: string, amountMinor: number) => void;
@@ -203,6 +211,7 @@
     onUpdateCharges,
     onCopyLink,
     onResetLink,
+    onGetShareLink,
     onAddPerson,
     onDeleteExpense,
     onSettleMember,
@@ -307,6 +316,17 @@
   let taxInputEl = $state<HTMLInputElement | null>(null);
 
   let receiptLightboxOpen = $state(false);
+  useOverlay(() => ({
+    open: receiptLightboxOpen && Boolean(detail.receipt_id),
+    onClose: () => (receiptLightboxOpen = false),
+  }));
+  const menuOverlay = useOverlay(() => ({
+    open: menuOpen && showOverflowMenu,
+    onClose: closeMenu,
+    dirty: mobileViewport.current && addingPerson && newPersonName.trim() !== '',
+    busy: submittingPerson || resettingLink || deletingExpense,
+  }));
+  useOverlay(() => ({ open: picker !== null && pickerTarget !== null, onClose: () => (picker = null) }));
   let peopleOpen = $state(false);
   let isNarrowViewport = $state(
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
@@ -318,6 +338,15 @@
     }
   }
 
+  /** Whether an item or the charges are half-edited here, or on their way to the server. */
+  export function editState(): EditState {
+    if (submittingAddItem || submittingEditItem || savingCharges) return 'saving';
+    const adding = addingItem && (addDesc.trim() !== '' || addAmount.trim() !== '' || addQty.trim() !== '1');
+    const chargesChanged = extrasOpen && canAssignOthers && Boolean(onUpdateCharges) && chargesDirty;
+    return adding || chargesChanged || itemEditDirty ? 'dirty' : 'clean';
+  }
+
+  let rootEl = $state<HTMLDivElement | null>(null);
   let pendingCount = $state(0);
   let errorNotice = $state<{ message: string; code?: string } | null>(null);
   let lastExpenseId = $state('');
@@ -489,9 +518,9 @@
     };
   });
 
-  // Overflow menu outside click
+  // Overflow menu outside click. As a sheet it has a backdrop, which asks before dropping a typed name.
   $effect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen || isNarrowViewport) return;
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -519,6 +548,8 @@
     if (!hasEscapeLayer) return;
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // Leave it to whatever is on top, or to the expense's edit form while that hides these items.
+      if (document.querySelector('.modal-backdrop, [data-sheet-blocking]') || !rootEl?.offsetParent) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -565,9 +596,42 @@
     }
   }
 
+  const sharingAvailable = canShare();
+  let preparingShare = $state(false);
+  // Set when the fetch outlived the tap: the next tap shares without waiting.
+  let readyShare = $state<{ expenseId: string; url: string } | null>(null);
+  let shareReady = $derived(readyShare?.expenseId === detail.expense.id);
+  /** Goes up when the link is reset, so a share begun before that can't bring the dead link back. */
+  let shareLinkVersion = 0;
+
+  async function handleShareClick(): Promise<void> {
+    if (!onGetShareLink || preparingShare || resettingLink) return;
+    const expenseId = detail.expense.id;
+    const version = shareLinkVersion;
+    const outdated = () => version !== shareLinkVersion || expenseId !== detail.expense.id;
+    const held = readyShare?.expenseId === expenseId ? readyShare.url : null;
+    let url = held;
+    if (!url) {
+      preparingShare = true;
+      url = (await runMutation(onGetShareLink, 'Could not create share link.')) ?? null;
+      preparingShare = false;
+      if (!url || outdated()) return;
+    }
+
+    const result = await shareLink(url, detail.expense.title);
+    if (outdated()) return;
+    const retry = result === 'gesture-expired' && !held;
+    readyShare = retry ? { expenseId, url } : null;
+    if (result === 'failed' || (result === 'gesture-expired' && held)) {
+      showError(null, 'Could not open sharing. Use Copy link instead.');
+    }
+  }
+
   async function handleResetLinkClick(): Promise<void> {
-    if (!onResetLink || resettingLink) return;
+    if (!onResetLink || resettingLink || preparingShare) return;
     resettingLink = true;
+    shareLinkVersion += 1;
+    readyShare = null;
     try {
       const ok = await runMutation(async () => {
         await onResetLink();
@@ -585,7 +649,7 @@
     addingPerson = true;
     newPersonName = '';
     await tick();
-    newPersonInputEl?.focus();
+    focusInView(newPersonInputEl);
   }
 
   async function handleAddPersonSubmit(e?: Event): Promise<void> {
@@ -593,7 +657,7 @@
     if (!onAddPerson || submittingPerson) return;
     const trimmed = newPersonName.trim();
     if (!trimmed) {
-      newPersonInputEl?.focus();
+      focusInView(newPersonInputEl);
       return;
     }
     submittingPerson = true;
@@ -617,14 +681,10 @@
       return;
     }
     deletingExpense = true;
+    // The menu would cover the question asked about a paid expense.
+    closeMenu();
     try {
-      const ok = await runMutation(async () => {
-        await onDeleteExpense();
-        return true;
-      }, 'Could not delete expense.');
-      if (ok) {
-        closeMenu();
-      }
+      await runMutation(() => onDeleteExpense(), 'Could not delete expense.');
     } finally {
       deletingExpense = false;
     }
@@ -1067,7 +1127,7 @@
     addQty = '1';
     addAmount = '';
     await tick();
-    addDescEl?.focus();
+    focusInView(addDescEl);
   }
 
   function cancelAddItem(): void {
@@ -1097,7 +1157,7 @@
 
     if (!description) {
       errorNotice = { message: 'Enter an item name.' };
-      addDescEl?.focus();
+      focusInView(addDescEl);
       return;
     }
     if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
@@ -1130,7 +1190,7 @@
         addQty = '1';
         addAmount = '';
         await tick();
-        addDescEl?.focus();
+        focusInView(addDescEl);
       }
     } finally {
       submittingAddItem = false;
@@ -1147,8 +1207,18 @@
     editQty = String(normalizeQty(item));
     editAmount = minorToInputString(item.amount_minor, paidCurrency);
     await tick();
-    editDescEl?.focus();
+    focusInView(editDescEl);
   }
+
+  let itemEditDirty = $derived.by(() => {
+    const item = detail.items.find((i) => i.id === editingItemId);
+    if (!item) return false;
+    return (
+      editDesc.trim() !== item.description ||
+      editQty.trim() !== String(normalizeQty(item)) ||
+      parseToMinor(editAmount, paidCurrency) !== item.amount_minor
+    );
+  });
 
   function cancelEditItem(): void {
     editingItemId = null;
@@ -1164,7 +1234,7 @@
 
     if (!description) {
       errorNotice = { message: 'Item name cannot be empty.' };
-      editDescEl?.focus();
+      focusInView(editDescEl);
       return;
     }
     if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
@@ -1251,7 +1321,7 @@
       syncChargesDraft();
       if (canAssignOthers && onUpdateCharges) {
         await tick();
-        taxInputEl?.focus();
+        focusInView(taxInputEl);
       }
     }
   }
@@ -1324,6 +1394,7 @@
 </script>
 
 <div
+  bind:this={rootEl}
   class={[
     'ei-sheet',
     variant === 'sheet' && 'ei-sheet-variant',
@@ -1335,8 +1406,19 @@
   <!-- Header -->
   {#if !hideHeader}
     <div class="ei-head">
-      <div class="ei-title-row">
+      <div class={['ei-title-row', canAssignOthers && onGetShareLink && sharingAvailable && 'ei-has-share']}>
         <h2 class="ei-title" title={detail.expense.title}>{detail.expense.title}</h2>
+        {#if canAssignOthers && onGetShareLink && sharingAvailable}
+          <button
+            type="button"
+            class="ei-btn"
+            disabled={preparingShare || resettingLink}
+            onclick={handleShareClick}
+          >
+            <Icon name="share" size={13} />
+            <span>{shareReady ? 'Tap to share' : 'Share'}</span>
+          </button>
+        {/if}
         {#if canAssignOthers && onCopyLink}
           <button
             type="button"
@@ -1488,7 +1570,7 @@
               aria-label="Quantity"
             />
             <div class="ei-money">
-              <span class="ei-money-pre">{currencySymbol}</span>
+              <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
               <input
                 type="text"
                 class="ei-inp mono-num"
@@ -1782,7 +1864,7 @@
               aria-label="Quantity"
             />
             <div class="ei-money">
-              <span class="ei-money-pre">{currencySymbol}</span>
+              <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
               <input
                 type="text"
                 class="ei-inp mono-num"
@@ -1849,7 +1931,7 @@
             <div class="ei-field">
               <label for="ei-tax-{detail.expense.id}">Tax</label>
               <div class="ei-money">
-                <span class="ei-money-pre">{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
                 <input
                   bind:this={taxInputEl}
                   id="ei-tax-{detail.expense.id}"
@@ -1871,7 +1953,7 @@
             <div class="ei-field">
               <label for="ei-tip-{detail.expense.id}">Tip</label>
               <div class="ei-money">
-                <span class="ei-money-pre">{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
                 <input
                   id="ei-tip-{detail.expense.id}"
                   type="text"
@@ -1892,7 +1974,7 @@
             <div class="ei-field">
               <label for="ei-fee-{detail.expense.id}">Fees</label>
               <div class="ei-money">
-                <span class="ei-money-pre">{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
                 <input
                   id="ei-fee-{detail.expense.id}"
                   type="text"
@@ -1913,7 +1995,7 @@
             <div class="ei-field">
               <label for="ei-disc-{detail.expense.id}">Discount</label>
               <div class="ei-money">
-                <span class="ei-money-pre">−{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>−{currencySymbol}</span>
                 <input
                   id="ei-disc-{detail.expense.id}"
                   type="text"
@@ -2132,7 +2214,7 @@
       type="button"
       class="ei-menu-item"
       role="menuitem"
-      disabled={resettingLink}
+      disabled={resettingLink || preparingShare}
       onclick={handleResetLinkClick}
     >
       <Icon name="refresh" size={14} />
@@ -2431,7 +2513,7 @@
 {#if menuOpen && showOverflowMenu && isNarrowViewport}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div {@attach portal} class="ei-sheet-backdrop" onclick={closeMenu}></div>
+  <div {@attach portal} class="ei-sheet-backdrop" onclick={menuOverlay.requestClose}></div>
   <div
     {@attach portal}
     bind:this={menuEl}
@@ -2600,6 +2682,17 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* Phone: Share and Copy link would squeeze the title, so it takes its own line */
+  @media (max-width: 639px) {
+    .ei-title-row.ei-has-share {
+      flex-wrap: wrap;
+    }
+
+    .ei-has-share .ei-title {
+      flex-basis: 100%;
+    }
   }
 
   .ei-total {
@@ -3611,7 +3704,7 @@
 
   .ei-add-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 54px 96px;
+    grid-template-columns: minmax(0, 1fr) 54px minmax(96px, min-content);
     gap: 6px;
   }
 
@@ -3671,12 +3764,15 @@
     pointer-events: none;
   }
 
+  /* Clear of the symbol, whatever its length, with room for 12345.67 after it. */
   .ei-money .ei-inp {
-    padding-left: 24px;
+    --pad-left: max(var(--ei-money-pad, 24px), calc(var(--ei-symbol-width, 0px) + 13px));
+    padding-left: var(--pad-left);
+    min-width: calc(var(--pad-left) + 8ch + 10px);
   }
 
   .ei-money .ei-inp-disc {
-    padding-left: 30px;
+    --ei-money-pad: 30px;
   }
 
   /* ---------- Tax & Tip Row ---------- */
@@ -4148,7 +4244,9 @@
 
   :global(.ei-picker.ei-picker-sheet) .ei-pk-link {
     font-size: 13.5px;
-    min-height: 36px;
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
     padding: 0 6px;
     display: inline-flex;
     align-items: center;
@@ -4296,7 +4394,7 @@
     object-fit: contain;
   }
 
-  @media (max-width: 639px) {
+  @media (max-width: 767px) {
     .ei-head {
       padding: 14px 16px 12px;
     }
@@ -4345,6 +4443,57 @@
       opacity: 0.78;
     }
 
+    /* 32px circles and buttons, 12px apart, so each has 44px to itself */
+    .ei-strip,
+    .ei-unit-avs,
+    .ei-item-avs,
+    .ei-item-avs-right,
+    .ei-item-actions {
+      gap: 12px;
+    }
+
+    /* Room above the faces for the quantity button */
+    .ei-item-top:has(.ei-qty) {
+      min-height: 40px;
+      margin-top: -4px;
+    }
+
+    .ei-item-top .ei-qty {
+      height: 28px;
+      padding: 0 6px 0 8px;
+    }
+
+    .ei-units {
+      gap: 0;
+      margin-left: 2px;
+      padding-left: 6px;
+    }
+
+    .ei-units-self {
+      margin-left: 0;
+      padding-left: 0;
+    }
+
+    .ei-unit {
+      min-height: 44px;
+      padding-block: 6px;
+    }
+
+    .ei-people-head {
+      min-height: 44px;
+      padding-bottom: 0;
+    }
+
+    .ei-menu-item,
+    .ei-pk-row {
+      min-height: 44px;
+    }
+
+    .ei-pk-link {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
     .ei-add-btn {
       min-height: 44px;
       font-size: 13.5px;
@@ -4371,6 +4520,10 @@
       font-size: 9.5px;
     }
 
+    .ei-unit .ei-av-sm {
+      --size: 32px;
+    }
+
     .ei-av-xs {
       --size: 20px;
       font-size: 7.5px;
@@ -4389,11 +4542,10 @@
     }
 
     .ei-add-grid {
-      grid-template-columns: minmax(0, 1fr) 50px 88px;
+      grid-template-columns: minmax(0, 1fr) 50px minmax(88px, min-content);
     }
 
     .ei-inp {
-      height: 38px;
       font-size: 14px;
     }
   }

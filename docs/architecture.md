@@ -65,6 +65,7 @@ Incoming HTTP Request
 `NewSPAHandler` / `NewSPAHandlerWithAnalytics` ([`internal/api/spa.go`](../internal/api/spa.go)):
 - Returns JSON `404` for any unmatched `/api` or `/api/*` path (never serves `index.html` for missing API routes).
 - Serves `/assets/*` with `Cache-Control: public, max-age=31536000, immutable`.
+- Serves `manifest.webmanifest` as `application/manifest+json` (set explicitly: the runtime image has no MIME table, and `nosniff` is on). The CSP's `default-src 'self'` covers the manifest and `img-src 'self'` the icons.
 - Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, etc.), setting `X-Robots-Tag: noindex, nofollow` on secret-token routes (`/join/*`, `/e/*`, `/claim/*`).
 - When `CLOUDFLARE_WEB_ANALYTICS_TOKEN` is configured, injects the external Cloudflare Web Analytics `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" ...>` before `</body>` on non-secret routes only (always omitted on `/join/*`, `/e/*`, `/claim/*`).
 

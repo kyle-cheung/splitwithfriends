@@ -46,6 +46,7 @@
   {open}
   onClose={onCancel}
   size="sm"
+  mobile="sheet"
   title={COPY[action].title}
 >
   <div class="pw-body">

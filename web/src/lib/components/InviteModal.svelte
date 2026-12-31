@@ -12,6 +12,11 @@
   } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type { Expense } from '../types';
+  import { focusInView } from '../focusInView';
+  import { canShare, shareLink } from '../share';
+  import { keepSheetOpen, onPlacementChange, placePopover } from '../overlays/popover';
+  import { useOverlay } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
 
   interface Props {
     open: boolean;
@@ -68,6 +73,9 @@
   let backfillTriggerEl = $state<HTMLButtonElement | null>(null);
   let backfillTooltipEl = $state<HTMLDivElement | null>(null);
   let tooltipCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Back closes the tooltip before the sheet it was opened from.
+  useOverlay(() => ({ open: open && backfillTooltipOpen, onClose: closeBackfillTooltip }));
 
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let rotateConfirmTimer: ReturnType<typeof setTimeout> | null = null;
@@ -173,30 +181,18 @@
       backfillTooltipEl?.offsetHeight ??
       Math.min(290, 34 + estimatedRows * 26 + (remainingEligibleCount > 0 ? 24 : 0) + 12);
 
-    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
-    const addPeopleTop = chipBoxEl ? chipBoxEl.getBoundingClientRect().top : rect.top;
-    const spaceAboveAddPeople = addPeopleTop - margin - gap;
-
     // Anchor below the trigger so the Add people input above is never covered.
     // Only flip above the Add people input itself if below has critically little space.
-    const placeAbove =
-      spaceBelow < Math.min(estimatedHeight, 120) && spaceAboveAddPeople > spaceBelow;
-    backfillTooltipAbove = placeAbove;
-
-    const maxHeight = Math.max(
-      110,
-      Math.min(300, placeAbove ? spaceAboveAddPeople : spaceBelow),
+    const placement = placePopover(
+      { top: chipBoxEl ? chipBoxEl.getBoundingClientRect().top : rect.top, bottom: rect.bottom },
+      { height: Math.min(estimatedHeight, 120), minHeight: 110, maxHeight: 300, margin, gap },
     );
+    backfillTooltipAbove = placement.above;
+
     let left = rect.left - 12;
     left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
 
-    if (placeAbove) {
-      const bottom = window.innerHeight - addPeopleTop + gap;
-      backfillTooltipStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;width:${Math.round(width)}px;max-height:${Math.round(maxHeight)}px;`;
-    } else {
-      const top = rect.bottom + gap;
-      backfillTooltipStyle = `left:${Math.round(left)}px;top:${Math.round(top)}px;width:${Math.round(width)}px;max-height:${Math.round(maxHeight)}px;`;
-    }
+    backfillTooltipStyle = `left:${Math.round(left)}px;width:${Math.round(width)}px;${placement.css}`;
   }
 
   function openBackfillTooltip(): void {
@@ -368,6 +364,7 @@
         return;
       }
       closeBackfillTooltip();
+      keepSheetOpen(e);
     };
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
@@ -379,23 +376,28 @@
       }
     };
 
-    const handleReposition = () => {
-      updateBackfillTooltipPosition();
-    };
-
     window.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleEscapeCapture, true);
-    window.addEventListener('resize', handleReposition, { passive: true });
-    window.addEventListener('scroll', handleReposition, { capture: true, passive: true });
+    const stopFollowing = onPlacementChange(updateBackfillTooltipPosition);
 
     return () => {
       clearTooltipTimer();
+      stopFollowing();
       window.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleEscapeCapture, true);
-      window.removeEventListener('resize', handleReposition);
-      window.removeEventListener('scroll', handleReposition, true);
     };
   });
+
+  const sharingAvailable = canShare();
+
+  async function handleShare(): Promise<void> {
+    if (!shareUrl || loadingInvite || rotating) return;
+    // The link is already loaded, so the tap's gesture is still live here.
+    const result = await shareLink(shareUrl, `Join ${activeGroup?.name ?? 'my group'} on Receipt Club`);
+    if (result === 'failed' || result === 'gesture-expired') {
+      toast.error('Could not open sharing. Use Copy instead.');
+    }
+  }
 
   async function handleCopy(): Promise<void> {
     if (!shareUrl || loadingInvite || rotating) return;
@@ -505,7 +507,7 @@
       placeholderName.slice(0, start) + pasted + placeholderName.slice(end);
     pendingNames = mergeUniqueNames(pendingNames, combined.split(/[,\r\n]+/));
     placeholderName = '';
-    placeholderInputEl?.focus();
+    focusInView(placeholderInputEl);
   }
 
   function handlePlaceholderKeydown(e: KeyboardEvent): void {
@@ -544,14 +546,14 @@
   function removePendingName(index: number): void {
     if (addingMember) return;
     pendingNames = pendingNames.filter((_, i) => i !== index);
-    placeholderInputEl?.focus();
+    focusInView(placeholderInputEl);
   }
 
   async function submitPlaceholders(): Promise<void> {
     if (!activeGroup || addingMember) return;
     const names = allNamesToSubmit;
     if (names.length === 0) {
-      placeholderInputEl?.focus();
+      focusInView(placeholderInputEl);
       return;
     }
 
@@ -567,7 +569,7 @@
     } finally {
       addingMember = false;
       await tick();
-      placeholderInputEl?.focus();
+      focusInView(placeholderInputEl);
     }
   }
 
@@ -583,6 +585,9 @@
   title={activeGroup ? `Invite to ${activeGroup.name}` : 'Invite friends'}
   subtitle="Share this link so friends can join or claim a placeholder seat."
   size="md"
+  mobile="sheet"
+  dirty={allNamesToSubmit.length > 0}
+  busy={addingMember || rotating}
 >
   <div class="inv-content">
     {#if errorMessage}
@@ -634,6 +639,17 @@
           onclick={(e) => (e.currentTarget as HTMLInputElement).select()}
         />
         <kbd class="link-kbd" aria-hidden="true">⌘I</kbd>
+        {#if sharingAvailable}
+          <button
+            type="button"
+            class="btn share-btn"
+            disabled={!shareUrl || loadingInvite || rotating}
+            onclick={handleShare}
+          >
+            <Icon name="share" size={13} />
+            <span>Share</span>
+          </button>
+        {/if}
         <button
           type="button"
           class="btn btn-primary copy-btn {copied ? 'copied' : ''}"
@@ -661,7 +677,7 @@
         class="soft chip-box {addingMember ? 'busy' : ''}"
         onclick={(e) => {
           if (!(e.target as HTMLElement | null)?.closest('button')) {
-            placeholderInputEl?.focus();
+            focusInView(placeholderInputEl);
           }
         }}
       >
@@ -687,7 +703,7 @@
           <input
             bind:this={placeholderInputEl}
             id="inv-placeholder-input"
-            data-autofocus
+            data-autofocus={mobileViewport.current ? undefined : ''}
             class="chip-inline-input"
             type="text"
             bind:value={placeholderName}
@@ -829,8 +845,8 @@
     </div>
   </div>
 
-  {#snippet footer()}
-    <button type="button" class="btn" onclick={onClose}>Done</button>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" disabled={addingMember || rotating} onclick={close}>Done</button>
   {/snippet}
 </Modal>
 
@@ -1032,6 +1048,11 @@
     height: 30px;
     min-width: 78px;
     padding: 0 12px;
+    flex-shrink: 0;
+  }
+
+  .share-btn {
+    height: 30px;
     flex-shrink: 0;
   }
 
@@ -1498,18 +1519,48 @@
       min-width: 76px;
     }
 
+    .share-btn {
+      height: 44px;
+    }
+
+    .link-url {
+      height: 44px;
+    }
+
     .chip-box {
       min-height: 48px;
-      padding: 4px 4px 4px 10px;
+      padding: 1px 4px 1px 10px;
     }
 
     .chip-inline-input {
-      height: 36px;
+      height: 44px;
       font-size: 16px;
+    }
+
+    .chip-flow {
+      row-gap: 0;
+    }
+
+    .name-chip {
+      height: 34px;
+      margin: 5px 0;
+      padding-right: 0;
+      gap: 0;
+    }
+
+    .name-chip-remove {
+      width: 44px;
+      height: 44px;
+    }
+
+    .inv-backfill-check-label,
+    .im-backfill-trigger {
+      min-height: 44px;
     }
 
     .box-action {
       height: 40px;
+      margin-bottom: 2px;
       padding: 0 12px;
     }
 

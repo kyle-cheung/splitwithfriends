@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import EmojiPickerPopover from './EmojiPickerPopover.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -8,6 +8,7 @@
   import { inferGroupEmoji } from '../groupEmoji';
   import { appState, extractErrorMessage } from '../stores/app.svelte';
   import type { DefaultSplitType, Group } from '../types';
+  import { focusInView } from '../focusInView';
 
   interface Props {
     open: boolean;
@@ -88,6 +89,20 @@
     return parts.join(' · ');
   });
 
+  // Everything the form would send, to tell a part-filled form from an untouched one.
+  let formContents = $derived(
+    JSON.stringify([
+      name.trim(),
+      customEmoji,
+      defaultCurrency,
+      [...availableCurrencies].sort(),
+      defaultSplitType,
+      friendInput.trim(),
+      friends,
+    ]),
+  );
+  let openedWith = $state('');
+
   function resetForm(): void {
     name = '';
     customEmoji = '';
@@ -106,6 +121,7 @@
   $effect(() => {
     if (open && !wasOpen) {
       resetForm();
+      openedWith = untrack(() => formContents);
     } else if (!open && wasOpen) {
       emojiPickerOpen = false;
     }
@@ -189,7 +205,7 @@
     friends = mergeUniqueFriends(friends, parts);
     friendInput = '';
     if (refocus) {
-      void tick().then(() => friendInputEl?.focus());
+      void tick().then(() => focusInView(friendInputEl));
     }
   }
 
@@ -219,7 +235,7 @@
     const combined = friendInput.slice(0, start) + pasted + friendInput.slice(end);
     friends = mergeUniqueFriends(friends, combined.split(/[,\r\n]+/));
     friendInput = '';
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   function handleFriendKeydown(e: KeyboardEvent): void {
@@ -245,7 +261,7 @@
   function removeFriend(index: number): void {
     if (submitting) return;
     friends = friends.filter((_, i) => i !== index);
-    friendInputEl?.focus();
+    focusInView(friendInputEl);
   }
 
   async function handleSubmit(e: SubmitEvent): Promise<void> {
@@ -256,7 +272,7 @@
     const trimmedName = name.trim();
     if (!trimmedName) {
       errorMessage = 'Please enter a group name.';
-      nameInputEl?.focus();
+      focusInView(nameInputEl);
       return;
     }
 
@@ -294,6 +310,9 @@
     ? `Who’s splitting “${pendingExpense}”? Name the group and add your friends.`
     : 'Name your group, pick a currency, and add friends.'}
   size="md"
+  mobile="sheet"
+  dirty={formContents !== openedWith}
+  busy={submitting}
 >
   <form id="create-group-form" class="cg-form" onsubmit={handleSubmit} novalidate>
     {#if errorMessage}
@@ -368,7 +387,7 @@
         class="friend-chip-box {submitting ? 'busy' : ''}"
         onclick={(e) => {
           if (!(e.target as HTMLElement | null)?.closest('button')) {
-            friendInputEl?.focus();
+            focusInView(friendInputEl);
           }
         }}
       >
@@ -533,8 +552,8 @@
     </div>
   </form>
 
-  {#snippet footer()}
-    <button type="button" class="btn" onclick={onClose} disabled={submitting}>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" onclick={close} disabled={submitting}>
       Cancel
     </button>
     <button type="submit" form="create-group-form" class="btn btn-primary" disabled={submitting}>
@@ -1083,15 +1102,33 @@
     }
 
     .friend-chip-box {
-      padding: 4px 4px 4px 10px;
+      min-height: 48px;
+      padding: 1px 4px 1px 10px;
+    }
+
+    .friend-chips {
+      row-gap: 0;
+    }
+
+    .friend-chip {
+      height: 34px;
+      margin: 5px 0;
+      padding-right: 0;
+      gap: 0;
+    }
+
+    .friend-chip-remove {
+      width: 44px;
+      height: 44px;
     }
 
     .friend-inline-input {
-      height: 34px;
+      height: 44px;
     }
 
     .friend-box-action {
       height: 36px;
+      margin-bottom: 4px;
       padding: 0 12px;
     }
 
@@ -1128,8 +1165,7 @@
     }
 
     .cg-form :global(.cg-add-currency-select) {
-      min-height: 36px;
-      height: auto;
+      height: 36px;
       padding: 0 10px;
       border-color: var(--border-hairline);
     }

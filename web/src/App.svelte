@@ -7,6 +7,7 @@
   import BulkActionBar from './lib/components/BulkActionBar.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import CreateGroupModal from './lib/components/CreateGroupModal.svelte';
+  import DiscardPrompt from './lib/components/DiscardPrompt.svelte';
   import ExpenseInspector from './lib/components/ExpenseInspector.svelte';
   import ExpenseTable from './lib/components/ExpenseTable.svelte';
   import GroupHeader from './lib/components/GroupHeader.svelte';
@@ -21,6 +22,7 @@
     LANDING_TITLE,
   } from './lib/landing/content';
   import LegalPage from './lib/components/LegalPage.svelte';
+  import MobileActionBar from './lib/components/MobileActionBar.svelte';
   import OnboardingPayoutModal from './lib/components/OnboardingPayoutModal.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
   import ScanReceiptModal, {
@@ -31,10 +33,13 @@
   } from './lib/components/PaymentWarningModal.svelte';
   import SettleModal, { type SettleContext } from './lib/components/SettleModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
+  import Sheet from './lib/components/Sheet.svelte';
   import SharedExpenseView from './lib/components/SharedExpenseView.svelte';
   import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import ToastHost from './lib/components/ToastHost.svelte';
+  import type { EditState } from './lib/editState';
+  import { hasOpenOverlay } from './lib/overlays/stack.svelte';
   import {
     activePaymentsFor,
     changesShares,
@@ -113,6 +118,7 @@
   let scanReceiptInitialCurrency = $state<string | undefined>(undefined);
   let scanReceiptInitialPaidByMemberId = $state<string | undefined>(undefined);
   let scanReceiptFromQuickAdd = $state(false);
+  let scanReceiptRef = $state<ScanReceiptModal | null>(null);
   let inviteOpen = $state(false);
   let settingsOpen = $state(false);
   let settingsInitialTab = $state<'profile' | 'tokens'>('profile');
@@ -133,7 +139,8 @@
   let handledOAuthQuery = false;
 
   let mobileSidebarOpen = $state(false);
-  let mobileRightPanelOpen = $state(false);
+  /** What the mobile sheet was opened for. It never turns from an expense into Balances by itself. */
+  let mobilePanel = $state<'balances' | 'expense' | null>(null);
 
   // Mutation busy flags
   let creatingExpense = $state(false);
@@ -147,6 +154,7 @@
   let groupHeaderRef = $state<{ openGroupDefaults: () => Promise<void> } | null>(null);
   let quickAddRef = $state<{
     focusTitle: () => Promise<void>;
+    openScan: () => void;
     clearDraft: () => void;
     startDraft: (draft: { title: string; amount: string }) => Promise<void>;
   } | null>(null);
@@ -157,6 +165,7 @@
     isEditingInline: () => boolean;
   } | null>(null);
   let rightPanelEl = $state<HTMLElement | null>(null);
+  let inspectorRef = $state<{ editState: () => EditState; isEditing: () => boolean } | null>(null);
   let focusPane = $state<'expenses' | 'sidebar'>('expenses');
   let sidebarPreviewGroupId = $state<string | null>(null);
   let sidebarSwitchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -184,9 +193,13 @@
     isInspecting && appState.inspectedExpense?.split_type === 'itemized',
   );
   let rightPanelCollapsed = $derived(appState.rightPanelMode === 'hidden');
-  let rightPanelHidden = $derived(
-    mobileViewport ? !mobileRightPanelOpen : rightPanelCollapsed,
+  let mobilePanelOpen = $derived(
+    mobileViewport && (mobilePanel === 'balances' || (mobilePanel === 'expense' && isInspecting)),
   );
+  let expenseEditState = $derived(inspectorRef?.editState() ?? 'clean');
+
+  // `popoverOpen` covers the few popovers that aren't in the overlay stack.
+  let mobileBarHidden = $derived(hasOpenOverlay() || popoverOpen);
 
   let initStarted = false;
 
@@ -222,7 +235,7 @@
 
       if (!mobile) {
         if (mobileSidebarOpen) mobileSidebarOpen = false;
-        if (mobileRightPanelOpen) mobileRightPanelOpen = false;
+        mobilePanel = null;
       } else if (focusPane === 'sidebar') {
         exitSidebarFocus({ blurActive: true });
       }
@@ -353,10 +366,15 @@
     if (gid !== lastGroupId) {
       lastGroupId = gid;
       selectionAnchorIndex = -1;
-      mobileRightPanelOpen = false;
+      mobilePanel = null;
       settleRequest = null;
       untrack(() => answerPaymentWarning(false));
     }
+  });
+
+  // The inspected expense was deleted, here or by someone else: its sheet is gone, so don't reopen it on restore
+  $effect(() => {
+    if (mobilePanel === 'expense' && !isInspecting) mobilePanel = null;
   });
 
   // Keep focusedExpenseId / focusedExpenseIndex & selection anchor in sync when expenses list changes
@@ -636,7 +654,7 @@
     appState.inspectExpense(expenseId);
     appState.setFocusedExpenseById(expenseId);
     if (isMobileViewport()) {
-      mobileRightPanelOpen = true;
+      mobilePanel = 'expense';
     }
   }
 
@@ -664,6 +682,8 @@
     scanReceiptInitialPaidByMemberId = opts.paidByMemberId?.trim() || undefined;
     scanReceiptFromQuickAdd = Boolean(opts.fromQuickAdd);
     scanReceiptOpen = true;
+    // Must stay synchronous: the camera only opens inside the user's tap.
+    if (opts.camera) scanReceiptRef?.launchCamera();
   }
 
   async function handleReceiptExpenseCreated(
@@ -675,24 +695,26 @@
     }
     await appState.handleReceiptExpenseCreated(result);
     if (isMobileViewport()) {
-      mobileRightPanelOpen = true;
+      mobilePanel = 'expense';
     }
   }
 
   function openMobileBalances(): void {
     appState.setRightPanelMode('balances');
-    mobileRightPanelOpen = true;
+    mobilePanel = 'balances';
+  }
+
+  /** Every way out of the mobile sheet ends at the expense list, whatever opened it. */
+  function closeMobilePanel(): void {
+    mobilePanel = null;
+    appState.inspectExpense(null);
   }
 
   function handleToggleBalances(): void {
     if (!activeGroup) return;
     autoCollapsedForCompact = false;
     if (isMobileViewport()) {
-      if (mobileRightPanelOpen && appState.rightPanelMode === 'balances') {
-        mobileRightPanelOpen = false;
-      } else {
-        openMobileBalances();
-      }
+      openMobileBalances();
       return;
     }
     if (appState.rightPanelMode !== 'hidden') {
@@ -703,12 +725,8 @@
 
   function handleCloseBalancesPanel(): void {
     autoCollapsedForCompact = false;
-    if (isMobileViewport()) {
-      mobileRightPanelOpen = false;
-    } else {
-      blurIfInsideRightPanel();
-      appState.setRightPanelMode('hidden');
-    }
+    blurIfInsideRightPanel();
+    appState.setRightPanelMode('hidden');
   }
 
   function handleCloseCompactOverlay(): void {
@@ -730,9 +748,13 @@
     if (!activeGroup || !quickAddRef) return;
     exitSidebarFocus();
     pendingFocusFirstExpense = false;
+    clearFocusedExpense();
+    await quickAddRef.focusTitle();
+  }
+
+  function clearFocusedExpense(): void {
     appState.setFocusedExpenseById(null);
     selectionAnchorIndex = -1;
-    await quickAddRef.focusTitle();
   }
 
   function canRunBackgroundSync(): boolean {
@@ -750,7 +772,8 @@
     if (
       hasOpenModal() ||
       hasOpenPopover() ||
-      expenseTableRef?.isEditingInline()
+      expenseTableRef?.isEditingInline() ||
+      inspectorRef?.isEditing()
     ) {
       return false;
     }
@@ -846,11 +869,7 @@
     savingExpense = true;
     try {
       if (!(await confirmPaymentImpact('delete', [expense.id]))) return;
-      const wasMobileInspector = isMobileViewport() && mobileRightPanelOpen;
       await appState.deleteExpense(expense.id);
-      if (wasMobileInspector) {
-        mobileRightPanelOpen = false;
-      }
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not delete expense'));
     } finally {
@@ -869,7 +888,7 @@
     }
     appState.inspectExpense(expense.id);
     if (isMobileViewport()) {
-      mobileRightPanelOpen = true;
+      mobilePanel = 'expense';
     }
   }
 
@@ -1173,13 +1192,13 @@
   }
 
   function hasOpenMobileDrawer(): boolean {
-    return mobileSidebarOpen || mobileRightPanelOpen;
+    return mobileSidebarOpen || mobilePanelOpen;
   }
 
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .ep-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], .qa-sheet-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
+        '.ps-menu, .sp-popover, .ep-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], [data-sheet-blocking], .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
@@ -1243,73 +1262,11 @@
         ) {
           return;
         }
-        if (commandPaletteOpen) {
-          e.preventDefault();
-          commandPaletteOpen = false;
-          return;
-        }
-        if (shortcutsOpen) {
-          e.preventDefault();
-          shortcutsOpen = false;
-          return;
-        }
-        if (onboardingPayoutOpen) {
-          e.preventDefault();
-          onboardingPayoutOpen = false;
-          return;
-        }
-        if (paymentWarning !== null) {
-          e.preventDefault();
-          answerPaymentWarning(false);
-          return;
-        }
-        if (settleContext !== null) {
-          e.preventDefault();
-          settleRequest = null;
-          return;
-        }
-        if (inviteOpen) {
-          e.preventDefault();
-          inviteOpen = false;
-          return;
-        }
-        if (createGroupOpen) {
-          e.preventDefault();
-          closeCreateGroup();
-          return;
-        }
-        if (scanReceiptOpen) {
-          if (
-            document.querySelector(
-              '.sr-lightbox-backdrop, .ei-lightbox-backdrop, [data-lightbox-open="true"], [data-modal-busy="true"]',
-            )
-          ) {
-            return;
-          }
-          e.preventDefault();
-          scanReceiptOpen = false;
-          return;
-        }
-        if (settingsOpen) {
-          e.preventDefault();
-          settingsOpen = false;
-          return;
-        }
-        if (mobileSidebarOpen) {
-          e.preventDefault();
-          mobileSidebarOpen = false;
-          return;
-        }
+        // Dialogs, sheets, the palette and the groups drawer: the overlay stack closes the topmost one,
+        // asking first if it has unsaved work.
+        if (hasOpenOverlay()) return;
         if (isTypingTarget(e.target)) {
           (document.activeElement as HTMLElement | null)?.blur?.();
-          return;
-        }
-        if (mobileRightPanelOpen) {
-          e.preventDefault();
-          mobileRightPanelOpen = false;
-          if (appState.rightPanelMode === 'inspector') {
-            appState.inspectExpense(null);
-          }
           return;
         }
         if (appState.selectedExpenseIds.length > 0) {
@@ -1704,10 +1661,7 @@
       onfocusin={(e) => {
         pendingFocusFirstExpense = false;
         if (focusPane === 'sidebar') exitSidebarFocus();
-        if ((e.target as Element | null)?.closest?.('.qa-bar, .qa-sheet')) {
-          appState.setFocusedExpenseById(null);
-          selectionAnchorIndex = -1;
-        }
+        if ((e.target as Element | null)?.closest?.('.qa-bar')) clearFocusedExpense();
       }}
     >
       {#if appState.groups.length === 0}
@@ -1778,7 +1732,6 @@
           bind:this={groupHeaderRef}
           onOpenInvite={() => (inviteOpen = true)}
           onOpenMobileMenu={() => (mobileSidebarOpen = true)}
-          onOpenMobileBalances={openMobileBalances}
           onToggleBalances={handleToggleBalances}
         />
 
@@ -1791,6 +1744,7 @@
           submitting={creatingExpense}
           onCreateExpense={handleCreateExpense}
           onOpenScanReceipt={openScanReceipt}
+          onSheetFocus={clearFocusedExpense}
         />
 
         <div class="sheet-stage">
@@ -1807,6 +1761,7 @@
             selectedIds={appState.selectedExpenseIds}
             inspectedExpenseId={appState.inspectedExpenseId}
             loading={appState.loadingGroup}
+            emptyHint={mobileViewport ? 'Tap Add an expense below to start tracking.' : undefined}
             onRowClick={handleExpenseRowClick}
             onToggleSelect={handleToggleSelectExpense}
             onToggleSelectAll={handleToggleSelectAll}
@@ -1831,80 +1786,99 @@
               onDelete={handleBulkDelete}
             />
           </div>
+
+          <MobileActionBar
+            hidden={mobileBarHidden}
+            onScan={() => quickAddRef?.openScan()}
+            onAdd={() => void focusQuickAdd()}
+            onBalances={openMobileBalances}
+          />
         </div>
       {/if}
     </main>
 
     <!-- Right Panel (Balances or Expense Inspector) -->
     {#if activeGroup}
-      {#if mobileRightPanelOpen}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="rp-mobile-backdrop"
-          onclick={() => (mobileRightPanelOpen = false)}
-        ></div>
+      {#snippet rightPanelContent(closeSheet?: () => void)}
+        {#if isInspecting && appState.inspectedExpense}
+          <ExpenseInspector
+            bind:this={inspectorRef}
+            expense={appState.inspectedExpense}
+            group={activeGroup}
+            members={appState.members}
+            {currentMemberId}
+            settlements={appState.settlements}
+            saving={savingExpense}
+            syncVersion={appState.lastGroupSyncAt}
+            backLabel={closeSheet ? 'Expenses' : 'Balances'}
+            onClose={closeSheet ?? handleCloseInspector}
+            onUpdateExpense={handleUpdateExpense}
+            onDeleteExpense={handleDeleteExpense}
+            onSettleSplit={handleQuickSettleSplit}
+            onVoidSettlement={handleVoidSettlement}
+            onRefreshGroup={() => appState.refreshActiveGroup({ silent: true })}
+          />
+        {:else}
+          <BalancesPanel
+            group={activeGroup}
+            members={appState.members}
+            {currentMemberId}
+            balances={appState.balances}
+            settlements={appState.settlements}
+            loading={appState.loadingGroup}
+            hidden={!closeSheet && rightPanelCollapsed}
+            onClose={closeSheet ?? handleCloseBalancesPanel}
+            onOpenSettleTransfer={handleOpenSettleTransfer}
+            onVoidSettlement={handleVoidSettlement}
+          />
+        {/if}
+      {/snippet}
+
+      {#if mobileViewport}
+        <Sheet
+          open={mobilePanelOpen}
+          onClose={closeMobilePanel}
+          label={isInspecting ? 'Expense details' : 'Group balances'}
+          dirty={expenseEditState === 'dirty'}
+          busy={savingExpense || expenseEditState === 'saving'}
+          blocking={false}
+          height="full"
+          flush
+          hideCloseButton
+          class="rp-sheet"
+        >
+          {#snippet children({ close })}
+            {@render rightPanelContent(close)}
+          {/snippet}
+        </Sheet>
+      {:else}
+        {#if compactDesktop && !rightPanelCollapsed}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="rp-compact-backdrop"
+            onclick={handleCloseCompactOverlay}
+          ></div>
+        {/if}
+
+        <aside
+          bind:this={rightPanelEl}
+          class="right-panel {compactDesktop ? 'compact-overlay' : ''} {rightPanelCollapsed ? 'collapsed' : ''} {isInspecting ? 'inspecting' : ''} {isInspectingItemized ? 'itemized' : ''}"
+          aria-label={isInspecting ? 'Expense details' : 'Group balances'}
+          aria-hidden={rightPanelCollapsed ? 'true' : undefined}
+          inert={rightPanelCollapsed}
+          onpointerdown={() => {
+            if (focusPane === 'sidebar') exitSidebarFocus();
+          }}
+          onfocusin={() => {
+            if (focusPane === 'sidebar') exitSidebarFocus();
+          }}
+        >
+          <div class="rp-inner">
+            {@render rightPanelContent()}
+          </div>
+        </aside>
       {/if}
-
-      {#if compactDesktop && !rightPanelCollapsed}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="rp-compact-backdrop"
-          onclick={handleCloseCompactOverlay}
-        ></div>
-      {/if}
-
-      <aside
-        bind:this={rightPanelEl}
-        class="right-panel {compactDesktop ? 'compact-overlay' : ''} {rightPanelCollapsed ? 'collapsed' : ''} {isInspecting ? 'inspecting' : ''} {isInspectingItemized ? 'itemized' : ''} {mobileRightPanelOpen ? 'mobile-open' : ''}"
-        aria-label={isInspecting ? 'Expense details' : 'Group balances'}
-        aria-hidden={rightPanelHidden ? 'true' : undefined}
-        inert={rightPanelHidden}
-        onpointerdown={() => {
-          if (focusPane === 'sidebar') exitSidebarFocus();
-        }}
-        onfocusin={() => {
-          if (focusPane === 'sidebar') exitSidebarFocus();
-        }}
-      >
-        <div class="rp-sheet-handle" aria-hidden="true">
-          <span></span>
-        </div>
-
-        <div class="rp-inner">
-          {#if isInspecting && appState.inspectedExpense}
-            <ExpenseInspector
-              expense={appState.inspectedExpense}
-              group={activeGroup}
-              members={appState.members}
-              {currentMemberId}
-              settlements={appState.settlements}
-              saving={savingExpense}
-              syncVersion={appState.lastGroupSyncAt}
-              onClose={handleCloseInspector}
-              onUpdateExpense={handleUpdateExpense}
-              onDeleteExpense={handleDeleteExpense}
-              onSettleSplit={handleQuickSettleSplit}
-              onVoidSettlement={handleVoidSettlement}
-              onRefreshGroup={() => appState.refreshActiveGroup({ silent: true })}
-            />
-          {:else}
-            <BalancesPanel
-              group={activeGroup}
-              members={appState.members}
-              {currentMemberId}
-              balances={appState.balances}
-              settlements={appState.settlements}
-              loading={appState.loadingGroup}
-              hidden={rightPanelHidden}
-              onClose={handleCloseBalancesPanel}
-              onOpenSettleTransfer={handleOpenSettleTransfer}
-              onVoidSettlement={handleVoidSettlement}
-            />
-          {/if}
-        </div>
-      </aside>
     {/if}
   </div>
 
@@ -1916,6 +1890,7 @@
   />
 
   <ScanReceiptModal
+    bind:this={scanReceiptRef}
     open={scanReceiptOpen}
     initialTab={scanReceiptInitialTab}
     initialTitle={scanReceiptInitialTitle}
@@ -1950,6 +1925,7 @@
       {currentMemberId}
       balances={appState.balances}
       submitting={submittingSettlement}
+      unsavedBehind={expenseEditState !== 'clean'}
       onClose={() => (settleRequest = null)}
       onViewBalances={() => {
         settleRequest = null;
@@ -2005,6 +1981,8 @@
     onClose={() => (onboardingPayoutOpen = false)}
   />
 {/if}
+
+<DiscardPrompt />
 
 <ToastHost bottomOffset={appState.selectedExpenseIds.length > 0} />
 
@@ -2185,10 +2163,6 @@
   }
 
   /* Right Panel (Desktop Docked Column) */
-  .rp-mobile-backdrop {
-    display: none;
-  }
-
   .rp-compact-backdrop {
     position: fixed;
     top: var(--header-height);
@@ -2260,10 +2234,6 @@
     }
   }
 
-  .rp-sheet-handle {
-    display: none;
-  }
-
   .rp-inner {
     width: var(--rp-balances-width);
     flex: 1;
@@ -2311,68 +2281,7 @@
     }
 
     .bulk-float {
-      bottom: 10px;
-    }
-
-    .rp-mobile-backdrop {
-      display: block;
-      position: fixed;
-      inset: 0;
-      z-index: calc(var(--z-modal) - 6);
-      background: rgba(17, 24, 39, 0.34);
-      backdrop-filter: blur(2px);
-      animation: rpFadeIn 140ms ease-out;
-    }
-
-    .right-panel,
-    .right-panel.inspecting,
-    .right-panel.inspecting.itemized,
-    .right-panel.collapsed {
-      position: fixed;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      width: 100%;
-      height: 92dvh;
-      max-height: calc(100dvh - 24px);
-      border-left: none;
-      border-top: 1px solid var(--border-hairline);
-      border-radius: 14px 14px 0 0;
-      box-shadow: var(--shadow-modal);
-      z-index: calc(var(--z-modal) - 4);
-      transform: translateY(105%);
-      pointer-events: none;
-      transition: transform 200ms var(--ease-out);
-    }
-
-    .right-panel.mobile-open,
-    .right-panel.inspecting.mobile-open,
-    .right-panel.inspecting.itemized.mobile-open,
-    .right-panel.collapsed.mobile-open {
-      transform: translateY(0);
-      pointer-events: auto;
-      visibility: visible;
-    }
-
-    .rp-sheet-handle {
-      display: flex;
-      justify-content: center;
-      padding: 8px 0 2px;
-      background: var(--bg-canvas);
-      flex-shrink: 0;
-    }
-
-    .rp-sheet-handle span {
-      width: 36px;
-      height: 4px;
-      border-radius: var(--radius-full);
-      background: var(--border-strong);
-    }
-
-    .rp-inner,
-    .right-panel.inspecting .rp-inner,
-    .right-panel.inspecting.itemized .rp-inner {
-      width: 100%;
+      bottom: var(--mobile-bar-clearance);
     }
   }
 </style>

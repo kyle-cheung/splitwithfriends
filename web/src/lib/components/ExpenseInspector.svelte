@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { untrack } from 'svelte';
   import ExpenseItems from './ExpenseItems.svelte';
   import Icon from './Icon.svelte';
@@ -14,6 +14,8 @@
     parseToMinor,
     amountPlaceholder,
   } from '../currency';
+  import type { EditState } from '../editState';
+  import { confirmDiscard } from '../overlays/stack.svelte';
   import { activePaymentsFor, includesFutureMembers, remainingShareMinor } from '../payments';
   import { extractErrorMessage, getPaymentMethodLabel } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
@@ -146,11 +148,16 @@
     isValid: true,
     selectedMemberIds: [],
   });
+  /** What the form held when it opened. The live expense can change under it while background sync runs. */
+  let editBaseline = $state.raw({ title: '', date: '', currency: '', amountMinor: 0, payer: '' });
+  /** The split editor's first draft for this form. Null until it reports one. */
+  let splitBaseline = $state<string | null>(null);
 
   // Itemized state (v2)
   let itemizedDetail = $state<ItemizedExpenseDetail | null>(null);
   let loadingItemized = $state(false);
   let itemizedError = $state<string | null>(null);
+  let itemsRef = $state<{ editState: () => EditState } | null>(null);
 
   let itemizedFetchSeq = 0;
   let mutationQueue: Promise<void> = Promise.resolve();
@@ -362,15 +369,19 @@
     );
   }
 
+  async function fetchShareUrl(reset = false): Promise<string> {
+    const res = await api.itemized.getOrCreateShareLink(
+      expense.id,
+      reset ? { reset: true } : undefined,
+    );
+    return res.share_path
+      ? `${window.location.origin}${res.share_path}`
+      : (res.share_url || `${window.location.origin}/e/${res.share_token}`);
+  }
+
   async function handleCopyShareLink(reset = false): Promise<boolean> {
     try {
-      const res = await api.itemized.getOrCreateShareLink(
-        expense.id,
-        reset ? { reset: true } : undefined,
-      );
-      const url = res.share_path
-        ? `${window.location.origin}${res.share_path}`
-        : (res.share_url || `${window.location.origin}/e/${res.share_token}`);
+      const url = await fetchShareUrl(reset);
       const copied = await copyTextToClipboard(url);
       if (copied) {
         toast.success(reset ? 'New share link copied' : 'Share link copied');
@@ -410,16 +421,48 @@
     editCurrency = exp.settle_currency;
     editAmountInput = minorToInputString(exp.settle_amount_minor, exp.settle_currency);
     editPaidByMemberId = exp.paid_by_member_id;
+    editBaseline = {
+      title: editTitle.trim(),
+      date: editDate,
+      currency: editCurrency,
+      amountMinor: exp.settle_amount_minor,
+      payer: editPaidByMemberId,
+    };
+    splitBaseline = null;
     splitResetNonce += 1;
   }
 
-  function toggleMobileEdit(): void {
-    if (mobileEditing) {
-      mobileEditing = false;
-    } else {
-      hydrateMobileForm(expense);
-      mobileEditing = true;
-    }
+  function splitSignature(draft: SplitDraft): string {
+    const shares = draft.splits.map((s) => [s.member_id, s.share_minor, s.input_value_minor]);
+    return JSON.stringify([draft.split_type, draft.split_scope, draft.isValid, shares]);
+  }
+
+  function startMobileEdit(): void {
+    hydrateMobileForm(expense);
+    mobileEditing = true;
+  }
+
+  let withdrawQuestion = () => {};
+  onDestroy(() => withdrawQuestion());
+
+  function cancelMobileEdit(): void {
+    if (saving) return;
+    const leave = () => (mobileEditing = false);
+    // The question covers the whole page, which the landing demo must not do.
+    if (mobileFormDirty && !forceMobile) withdrawQuestion = confirmDiscard(leave);
+    else leave();
+  }
+
+  /** While true, `expense` should hold still: the split editor would pick up a refreshed split. */
+  export function isEditing(): boolean {
+    return mobileEditing;
+  }
+
+  /** For the sheet around this, which asks before closing or refuses to. */
+  export function editState(): EditState {
+    const items = itemsRef?.editState() ?? 'clean';
+    if (saving || items === 'saving') return 'saving';
+    return mobileFormDirty || items === 'dirty' ? 'dirty' : 'clean';
   }
 
   let memberMap = $derived.by(() => {
@@ -598,6 +641,21 @@
   let parsedEditMinor = $derived(parseToMinor(editAmountInput, editCurrency) ?? 0);
   let editAmountError = $derived(getAmountValidationError(editAmountInput, editCurrency));
 
+  let detailsPatch = $derived.by<UpdateExpensePayload>(() => ({
+    ...(editTitle.trim() !== editBaseline.title && { title: editTitle.trim() }),
+    ...(editDate !== editBaseline.date && { expense_date: editDate.trim() }),
+    ...(editPaidByMemberId !== editBaseline.payer && { paid_by_member_id: editPaidByMemberId }),
+  }));
+  let moneyChanged = $derived(
+    !isItemized &&
+      (editCurrency !== editBaseline.currency ||
+        parseToMinor(editAmountInput, editCurrency) !== editBaseline.amountMinor ||
+        (splitBaseline !== null && splitSignature(editSplitDraft) !== splitBaseline)),
+  );
+  let mobileFormDirty = $derived(
+    mobileEditing && (Object.keys(detailsPatch).length > 0 || moneyChanged),
+  );
+
   let canSaveMobileEdit = $derived(
     !saving &&
       editTitle.trim().length > 0 &&
@@ -629,47 +687,43 @@
     return micros > 0 ? micros : null;
   }
 
-  async function handleSaveMobileEdit(): Promise<void> {
-    if (!canSaveMobileEdit) return;
-    if (isItemized) {
-      const res = await onUpdateExpense(expense.id, {
-        title: editTitle.trim(),
-        expense_date: editDate.trim(),
-        paid_by_member_id: editPaidByMemberId,
-      });
-      if (res !== false) {
-        mobileEditing = false;
-      }
-      return;
-    }
-    const patch: UpdateExpensePayload = {
-      title: editTitle.trim(),
-      expense_date: editDate.trim(),
-      paid_by_member_id: editPaidByMemberId,
+  function moneyPatch(): UpdateExpensePayload {
+    const split = {
       split_type: editSplitDraft.split_type,
       split_scope: editSplitDraft.split_scope,
       splits: editSplitDraft.splits,
     };
-
-    if (hasFxDiff) {
-      patch.settle_amount_minor = parsedEditMinor;
-      patch.fx_source = 'manual';
-      const fxMicros = computeFxRateMicros(
-        expense.paid_amount_minor,
-        expense.paid_currency,
-        parsedEditMinor,
-        expense.settle_currency,
-      );
-      if (fxMicros !== null) {
-        patch.fx_rate_micros = fxMicros;
-      }
-    } else {
-      patch.paid_currency = editCurrency;
-      patch.settle_currency = editCurrency;
-      patch.paid_amount_minor = parsedEditMinor;
-      patch.settle_amount_minor = parsedEditMinor;
+    if (!hasFxDiff) {
+      return {
+        ...split,
+        paid_currency: editCurrency,
+        settle_currency: editCurrency,
+        paid_amount_minor: parsedEditMinor,
+        settle_amount_minor: parsedEditMinor,
+      };
     }
+    const fxMicros = computeFxRateMicros(
+      expense.paid_amount_minor,
+      expense.paid_currency,
+      parsedEditMinor,
+      expense.settle_currency,
+    );
+    return {
+      ...split,
+      settle_amount_minor: parsedEditMinor,
+      fx_source: 'manual',
+      ...(fxMicros !== null && { fx_rate_micros: fxMicros }),
+    };
+  }
 
+  /** Sends only what was changed, so someone else's edit to the rest of the expense isn't undone. */
+  async function handleSaveMobileEdit(): Promise<void> {
+    if (!canSaveMobileEdit) return;
+    if (!mobileFormDirty) {
+      mobileEditing = false;
+      return;
+    }
+    const patch = { ...detailsPatch, ...(moneyChanged && moneyPatch()) };
     const res = await onUpdateExpense(expense.id, patch);
     if (res !== false) {
       mobileEditing = false;
@@ -689,8 +743,8 @@
 
 <div class="ei-root {forceMobile ? 'ei-force-mobile' : ''}">
   <!-- Header -->
-  <header class="ei-header">
-    <button type="button" class="ei-back-btn" onclick={onClose}>
+  <header class="ei-header" data-sheet-drag>
+    <button type="button" class="ei-back-btn" disabled={mobileEditing && saving} onclick={onClose}>
       <Icon name="chevron-left" size={14} strokeWidth={2} />
       <span>{backLabel}</span>
     </button>
@@ -699,7 +753,8 @@
       <button
         type="button"
         class="ei-mobile-edit-btn {mobileEditing ? 'active' : ''}"
-        onclick={toggleMobileEdit}
+        disabled={saving}
+        onclick={mobileEditing ? cancelMobileEdit : startMobileEdit}
       >
         {#if mobileEditing}
           <span>Cancel</span>
@@ -713,10 +768,10 @@
   </header>
 
   <!-- Scrollable Inspector Body -->
-  <div class="ei-scroll">
+  <div class="ei-scroll" data-sheet-scroll>
     {#if mobileEditing}
       <!-- Mobile-Only Edit Form (< 768px) -->
-      <section class="ei-mobile-form" aria-label="Edit expense">
+      <section class="ei-mobile-form" aria-label="Edit expense" inert={saving}>
         <div class="ei-field">
           <label class="ei-label" for="ei-m-title">Title</label>
           <input
@@ -829,29 +884,11 @@
               {paidByMember}
               onChange={(draft) => {
                 editSplitDraft = draft;
+                splitBaseline ??= splitSignature(draft);
               }}
             />
           </div>
         {/if}
-
-        <div class="ei-mobile-save-bar">
-          <button
-            type="button"
-            class="btn btn-sm"
-            disabled={saving}
-            onclick={() => (mobileEditing = false)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary flex-1"
-            disabled={!canSaveMobileEdit}
-            onclick={() => void handleSaveMobileEdit()}
-          >
-            {saving ? 'Saving...' : 'Save changes'}
-          </button>
-        </div>
       </section>
     {/if}
 
@@ -967,6 +1004,7 @@
               <p class="ei-form-hint">{paymentsStayNote}</p>
             {/if}
             <ExpenseItems
+              bind:this={itemsRef}
               detail={itemizedDetail}
               currentMemberId={itemizedDetail.viewer_member_id ?? currentMemberId}
               canAssignOthers={itemizedDetail.can_assign_others}
@@ -980,6 +1018,7 @@
               onUpdateCharges={handleUpdateCharges}
               onCopyLink={() => handleCopyShareLink(false)}
               onResetLink={() => handleCopyShareLink(true)}
+              onGetShareLink={() => fetchShareUrl()}
               onAddPerson={handleAddPerson}
               onDeleteExpense={handleItemizedDeleteExpense}
               onSettleMember={(memberId, amountMinor) =>
@@ -1123,6 +1162,22 @@
       {/if}
     </div>
   </div>
+
+  {#if mobileEditing}
+    <footer class="ei-footer ei-mobile-save-bar">
+      <button type="button" class="btn btn-sm" disabled={saving} onclick={cancelMobileEdit}>
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-primary flex-1"
+        disabled={!canSaveMobileEdit}
+        onclick={() => void handleSaveMobileEdit()}
+      >
+        {saving ? 'Saving...' : 'Save changes'}
+      </button>
+    </footer>
+  {/if}
 
   <!-- Footer Danger Action (regular expenses, or fallback while itemized detail is unavailable) -->
   {#if !mobileEditing && (!isItemized || !itemizedDetail)}
@@ -1331,11 +1386,10 @@
     line-height: 1.4;
   }
 
-  .ei-mobile-save-bar {
-    display: flex;
+  .ei-footer.ei-mobile-save-bar {
+    flex-direction: row;
     align-items: center;
     gap: 8px;
-    padding-top: 6px;
   }
 
   .ei-mobile-save-bar .flex-1 {
@@ -1729,8 +1783,12 @@
   }
 
   /* Footer */
+  .ei-scroll:last-child {
+    padding-bottom: calc(20px + var(--panel-bottom-inset, 0px));
+  }
+
   .ei-footer {
-    padding: 10px 14px;
+    padding: 10px 14px calc(10px + var(--panel-bottom-inset, 0px));
     border-top: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
     display: flex;
@@ -1788,6 +1846,42 @@
     background: var(--neg-bg);
   }
 
+  /* Touch targets in the mobile sheet. The landing phone is a scaled drawing and keeps its own sizes. */
+  :global(.rp-sheet) .ei-scroll {
+    overscroll-behavior: contain;
+  }
+
+  :global(.rp-sheet) .ei-header {
+    padding: 0 8px 0 4px;
+  }
+
+  :global(.rp-sheet) .ei-back-btn,
+  :global(.rp-sheet) .ei-mobile-edit-btn {
+    height: 44px;
+    min-width: 44px;
+    padding-inline: 10px;
+    font-size: 14px;
+  }
+
+  :global(.rp-sheet) .ei-mobile-edit-btn {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  :global(.rp-sheet) .ei-footer .btn,
+  :global(.rp-sheet) .ei-delete-btn {
+    height: 44px;
+    padding-inline: 16px;
+    font-size: 14px;
+  }
+
+  :global(.rp-sheet) .ei-mobile-form .input,
+  :global(.rp-sheet) .ei-money-box,
+  :global(.rp-sheet) .ei-money-input,
+  :global(.rp-sheet) .ei-mobile-form :global(.ps-trigger) {
+    height: 44px;
+  }
+
   .ei-root.ei-force-mobile .ei-mobile-edit-btn {
     display: inline-flex;
   }
@@ -1803,6 +1897,12 @@
 
     .ei-desktop-only {
       display: none;
+    }
+
+    .ei-pay-btn {
+      height: 34px;
+      padding: 0 14px;
+      font-size: 12px;
     }
   }
 </style>

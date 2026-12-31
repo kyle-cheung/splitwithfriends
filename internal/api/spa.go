@@ -56,6 +56,10 @@ func NewSPAHandlerWithAnalytics(distFS fs.FS, baseURL, cloudflareToken string) h
 			if strings.HasPrefix(cleanPath, "/assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			}
+			// Not in Go's built-in MIME table, and the runtime image has no /etc/mime.types.
+			if path.Ext(relPath) == ".webmanifest" {
+				w.Header().Set("Content-Type", "application/manifest+json")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}

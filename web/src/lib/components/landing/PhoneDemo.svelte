@@ -194,7 +194,7 @@
     const { afterMs = 360, onTap, fauxFocus = false, clickEl = false } = options;
 
     // Ensure element is visible inside scrollable sheet/list without scrolling page
-    const scrollParent = el.closest<HTMLElement>('.bp-scroll, .phone-list, .qa-sheet-body');
+    const scrollParent = el.closest<HTMLElement>('.bp-scroll, .phone-list, [data-sheet-body]');
     if (scrollParent) {
       const pr = scrollParent.getBoundingClientRect();
       const er = el.getBoundingClientRect();
@@ -549,7 +549,9 @@
       if (!e.isTrusted || !playing) return;
       // A finger landing on the phone may just be scrolling the page past it. Touch takes over on
       // `click` instead, which browsers fire for taps but never for scroll gestures.
-      if (e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch') return;
+      // The composer sheet's top is the exception: a drag there moves the sheet and ends without a click.
+      const isTouchDown = e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch';
+      if (isTouchDown && !(e.target as Element).closest('.sheet-top')) return;
       if (e.type === 'focusin') {
         // Only treat focusin as user takeover if it followed a real keyboard event (e.g. Tab into phone)
         // so programmatic modal autofocus during autoplay never cancels the demo.
@@ -608,6 +610,7 @@
   bind:this={phoneEl}
   class="phone-frame {stacked ? 'is-stacked' : ''} {playing ? 'is-playing' : ''}"
   aria-label="Interactive Receipt Club demo"
+  data-no-overlay-history
   onkeydown={handlePhoneKeydown}
 >
   <div bind:this={screenEl} class="phone-screen">
@@ -657,7 +660,6 @@
         balances={store.balances}
         forceMobile={true}
         containedSheet={true}
-        hideTrigger={true}
         hideBackfill={true}
         defaultDate={store.defaultExpenseDate}
         initialCurrency={store.quickAddInitialCurrency}
@@ -672,7 +674,6 @@
           availableCurrencies={store.group.available_currencies}
           defaultCurrency={store.group.default_currency}
           forceMobile={true}
-          hideBackfillDot={true}
           hotkeysActive={false}
           inspectedExpenseId={inspectedExpenseId}
           highlightExpenseId={store.lastAddedExpenseId}
@@ -707,7 +708,7 @@
             balancesSheetOpen = true;
           }}
         >
-          <Icon name="arrow-left-right" size={17} strokeWidth={1.85} />
+          <Icon name="scale" size={17} strokeWidth={1.85} />
         </button>
       </div>
     </div>
@@ -912,6 +913,8 @@
   }
 
   .phone-screen {
+    /* Clears the phone's drawn home indicator */
+    --sheet-bottom-inset: 22px;
     position: relative;
     width: 100%;
     height: 100%;
@@ -1132,7 +1135,7 @@
    */
   .phone-frame.is-playing .phone-list,
   .phone-frame.is-playing :global(.bp-scroll),
-  .phone-frame.is-playing :global(.qa-sheet-body) {
+  .phone-frame.is-playing :global([data-sheet-body]) {
     overflow: hidden;
   }
 
@@ -1141,25 +1144,6 @@
   }
 
   /* Tight mobile refinements for real components inside the 320px phone screen */
-  .phone-screen :global(.qa-mobile-trigger-wrap.qa-force-mobile) {
-    padding: 9px 14px;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained) {
-    z-index: 80;
-    border-radius: 0;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained .qa-sheet) {
-    max-height: 86%;
-    border-top-left-radius: 16px;
-    border-top-right-radius: 16px;
-  }
-
-  .phone-screen :global(.qa-sheet-backdrop.qa-sheet-contained .qa-sheet-footer) {
-    padding-bottom: 22px;
-  }
-
   .phone-screen :global(.et-wrap.et-force-mobile) {
     overflow: visible;
   }
@@ -1293,7 +1277,9 @@
     transform: scale(0.975);
   }
 
-  .phone-screen :global(.demo-faux-focus) {
+  /* The composer's amount field draws its focus on the box around it */
+  .phone-screen :global(.demo-faux-focus:not([data-demo='qa-amount'])),
+  .phone-screen :global(.cc-amount:has(.demo-faux-focus)) {
     border-color: var(--focus-ring) !important;
     box-shadow: 0 0 0 3px var(--focus-ring-soft) !important;
   }

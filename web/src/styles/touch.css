@@ -1,0 +1,116 @@
+/*
+ * iOS zooms the page when a focused text field is under 16px. Component styles
+ * set 11.5-15px and would beat any ordinary global rule, so this one is
+ * !important. It keys off the primary pointer, not width: a phone in landscape
+ * gets the desktop layout, and a mouse-driven desktop is untouched.
+ *
+ * A field that wants to be larger than 16px sets --touch-input-size.
+ * Boxes too narrow for 16px text are widened below. A new compact field needs
+ * an entry here if its value no longer fits.
+ */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], [type='hidden'], [type='button'], [type='submit'], [type='reset'], [type='image']),
+  textarea {
+    font-size: var(--touch-input-size, 16px) !important;
+  }
+
+  /* Split shares (exact, percent) */
+  .sp-num-box {
+    width: 116px !important;
+  }
+
+  .sp-num-box.sp-pct-box {
+    width: 80px !important;
+  }
+
+  /* Desktop-layout quick add bar (phones in landscape, tablets) */
+  .qa-title-wrap {
+    min-width: 170px !important;
+  }
+
+  .qa-amount-wrap .qa-amount-input {
+    width: 88px !important;
+  }
+
+  .qa-fx-input-box {
+    width: 118px !important;
+    height: 28px !important;
+  }
+}
+
+/* Receipt line items: room for the line total. Phones stack the row instead (ScanReceiptModal). */
+@media (pointer: coarse) and (min-width: 768px) {
+  .srm-item-row {
+    grid-template-columns: minmax(0, 1fr) 46px 102px 28px !important;
+  }
+}
+
+/*
+ * Phones: at least 44x44px to tap. web/e2e/targets.spec.ts measures it.
+ *
+ * These controls look right smaller, so they keep their size and an invisible ::before takes the taps around them.
+ * Leave 44px between the middles of neighbours, or one takes the other's taps. It can't work on a field, inside
+ * `overflow: hidden`, or on a control that already uses ::before.
+ * `:where` keeps this weaker than any component style, so a control that is already positioned stays put.
+ */
+@media (max-width: 767px) {
+  :where(
+    .btn-sm,
+    .btn-icon,
+    .ps-trigger.compact,
+    .auth-back-top,
+    .auth-switch-btn,
+    .how-wordmark,
+    .legal-brand,
+    .legal-nav-link,
+    .legal-back-link,
+    .se-brand,
+    .se-receipt-btn,
+    .se-pay-close,
+    .cmd-trigger,
+    .openapi-link,
+    .ep-auto-btn,
+    .box-action,
+    .friend-box-action,
+    .bp-settle-btn,
+    .bp-void-btn,
+    .sm-pill,
+    .sm-memo-copy,
+    .sm-guard-link,
+    .sp-helper-btn,
+    .ech-more-btn,
+    .ech-retry-btn,
+    .ei-pay-btn,
+    .ei-void-btn,
+    .ei-btn,
+    .ei-btn-pay,
+    .ei-receipt-link,
+    .ei-error-dismiss,
+    .ei-qty,
+    .ei-item-act,
+    .ei-item-x,
+    .ei-lightbox-close,
+    button.ei-av,
+    button.ei-pill
+  ) {
+    position: relative;
+
+    &::before {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+    }
+  }
+
+  /* Fields have no ::before, and full-size buttons should look full size, so these grow. */
+  .btn:not(.btn-sm, .friend-box-action),
+  .input,
+  .ei-inp,
+  .ps-trigger:not(.compact) {
+    min-height: 44px;
+  }
+}

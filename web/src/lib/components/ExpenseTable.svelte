@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import ExpenseRowMobile from './ExpenseRowMobile.svelte';
+  import { buildRowNames, hasUnclaimedItems } from './expenseRowText';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
@@ -14,7 +16,7 @@
     FALLBACK_MEMBER_BADGE,
     type MemberBadge,
   } from '../memberBadges';
-  import { includesFutureMembers, remainingShareMinor } from '../payments';
+  import { includesFutureMembers, isFullyPaid, remainingShareMinor } from '../payments';
   import { toast } from '../stores/toast.svelte';
   import type {
     DefaultSplitType,
@@ -119,7 +121,6 @@
     emptyHint?: string;
     forceMobile?: boolean;
     highlightExpenseId?: string | null;
-    hideBackfillDot?: boolean;
     onRowClick: (expense: Expense, index: number) => void;
     onToggleSelect: (id: string, shiftKey: boolean) => void;
     onToggleSelectAll: () => void;
@@ -145,7 +146,6 @@
     emptyHint = 'Add your first expense above to start tracking.',
     forceMobile = false,
     highlightExpenseId = null,
-    hideBackfillDot = false,
     onRowClick,
     onToggleSelect,
     onToggleSelectAll,
@@ -396,6 +396,7 @@
   });
 
   let memberBadgeMap = $derived(buildMemberBadgeMap(members));
+  let rowNames = $derived(buildRowNames(members));
 
   function getMemberBadge(memberId: string | undefined | null): MemberBadge {
     if (!memberId) return FALLBACK_MEMBER_BADGE;
@@ -552,10 +553,6 @@
     return hasBackfillDot ? `${base} · All-group backfill enabled` : base;
   }
 
-  function isFullyPaid(split: ExpenseSplit): boolean {
-    return split.paid_minor > 0 && remainingShareMinor(split) === 0;
-  }
-
   /** "Paid ✓", "$10.00 paid", or null when nothing was paid for this expense specifically. */
   function formatPaidLabel(split: ExpenseSplit, currency: string): string | null {
     if (split.paid_minor <= 0) return null;
@@ -579,7 +576,6 @@
   interface YourShareInfo {
     minor: number;
     paidLabel: string | null;
-    isPaid: boolean;
   }
 
   function getYourShare(expense: Expense): YourShareInfo | null {
@@ -588,7 +584,6 @@
     return {
       minor: mySplit.share_minor,
       paidLabel: formatPaidLabel(mySplit, expense.settle_currency),
-      isPaid: isFullyPaid(mySplit),
     };
   }
 
@@ -1050,12 +1045,10 @@
   let expenseRows = $derived.by(() =>
     expenses.map((expense, idx) => {
       const isItemized = expense.split_type === 'itemized';
-      const hasUnclaimed =
-        isItemized && Boolean(expense.unclaimed_minor && expense.unclaimed_minor > 0);
       const hasFxDiff = expense.paid_currency !== expense.settle_currency;
       const isEditingRow = editingCell?.expenseId === expense.id;
       const isEditingAmount = isEditingRow && editingCell?.field === 'amount';
-      const hasBackfillDot = !hideBackfillDot && includesFutureMembers(expense, settlements);
+      const hasBackfillDot = includesFutureMembers(expense, settlements);
       const payerMember = memberMap.get(expense.paid_by_member_id);
       const payerUnclaimed = payerMember ? !payerMember.user_id : true;
       const payerBadge = payerMember
@@ -1071,7 +1064,7 @@
         isFocused: idx === focusedIndex,
         isInspected: expense.id === inspectedExpenseId,
         isItemized,
-        hasUnclaimed,
+        hasUnclaimed: hasUnclaimedItems(expense),
         isEditingTitle: isEditingRow && editingCell?.field === 'title',
         isEditingDate: isEditingRow && editingCell?.field === 'date',
         isEditingSplit: isEditingRow && editingCell?.field === 'split',
@@ -1080,6 +1073,8 @@
         hasBackfillDot,
         payerUnclaimed,
         payerBadge,
+        payerFullName: payerMember?.display_name ?? 'Someone',
+        payerName: rowNames.get(expense.paid_by_member_id) ?? 'Someone',
         payerTooltip,
         splitModeBadge: splitModeBadge(expense.split_type),
         visibleParticipants: splitParticipants.slice(0, 3),
@@ -1180,7 +1175,7 @@
     });
 
     const count = participants.length;
-    const hasBackfill = !hideBackfillDot && includesFutureMembers(expense, settlements);
+    const hasBackfill = includesFutureMembers(expense, settlements);
     const countLabel = count === 1 ? '1 person' : `${count} people`;
 
     return {
@@ -1193,22 +1188,6 @@
     };
   });
 </script>
-
-{#snippet yourShare(share: YourShareInfo | null, currency: string, showLabel: boolean)}
-  {#if share}
-    <span class="et-share-stack">
-      <span class="et-share-val">
-        {#if showLabel}<span class="et-share-label">Your share</span>{/if}
-        <span class="mono-num">{formatMinor(share.minor, currency)}</span>
-      </span>
-      {#if share.paidLabel}
-        <span class="et-share-paid mono-num">{share.paidLabel}</span>
-      {/if}
-    </span>
-  {:else}
-    <span class="et-share-none">—</span>
-  {/if}
-{/snippet}
 
 <div bind:this={containerEl} class="et-wrap {forceMobile ? 'et-force-mobile' : ''}">
   {#if loading && expenses.length === 0}
@@ -1607,7 +1586,18 @@
             <!-- Your Share + Inline Quick Settle (S) + Quiet Details Affordance -->
             <div class="et-col et-col-share" role="cell">
               <div class="et-share-cell">
-                {@render yourShare(row.share, row.expense.settle_currency, false)}
+                {#if row.share}
+                  <span class="et-share-stack">
+                    <span class="et-share-val">
+                      <span class="mono-num">{formatMinor(row.share.minor, row.expense.settle_currency)}</span>
+                    </span>
+                    {#if row.share.paidLabel}
+                      <span class="et-share-paid mono-num">{row.share.paidLabel}</span>
+                    {/if}
+                  </span>
+                {:else}
+                  <span class="et-share-none">—</span>
+                {/if}
                 {#if row.quickSettleMemberId}
                   <button
                     type="button"
@@ -1732,66 +1722,21 @@
       />
     {/if}
 
-    <!-- Mobile Compact 2-Line Cards (< 768px) -->
+    <!-- Phone rows (< 768px, and the landing demo) -->
     <div class="et-mobile" role="list" aria-label="Expenses">
       {#each expenseRows as row (row.expense.id)}
         <div role="listitem">
-          <div
-            role="button"
-            tabindex="0"
-            data-demo="expense-card-{row.expense.id}"
-            class="et-m-card {row.isInspected ? 'inspected' : ''} {highlightExpenseId === row.expense.id ? 'et-m-card-born' : ''}"
-            onclick={() => onRowClick(row.expense, row.idx)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onRowClick(row.expense, row.idx);
-              }
-            }}
-          >
-            <div class="et-m-line1">
-              <div class="et-m-title-wrap">
-                <span class="et-m-title">{row.expense.title}</span>
-              </div>
-              <span class="et-m-amount mono-num">
-                {formatMinor(row.expense.settle_amount_minor, row.expense.settle_currency)}
-              </span>
-            </div>
-
-            <div class="et-m-line2">
-              <div class="et-m-meta">
-                <span>{formatShortDate(row.expense.expense_date)}</span>
-                <span class="et-m-sep">·</span>
-                <span>{memberName(row.expense.paid_by_member_id)}</span>
-                <span class="et-m-sep">·</span>
-                <span class="et-m-split-pill" title={row.splitSummary}>
-                  {#if row.hasBackfillDot}
-                    <span class="et-backfill-dot" aria-hidden="true"></span>
-                  {/if}
-                  <span class="mono-num" aria-hidden="true">{splitLabel(row.expense)}</span>
-                  <span class="sr-only">{row.splitSummary}</span>
-                </span>
-                {#if row.hasFxDiff}
-                  <span class="et-m-sep">·</span>
-                  <span class="mono-num">
-                    {formatMinor(row.expense.paid_amount_minor, row.expense.paid_currency)}
-                  </span>
-                {/if}
-                {#if row.hasUnclaimed}
-                  <span class="et-m-sep">·</span>
-                  <span class="et-m-unclaimed">unclaimed</span>
-                {/if}
-                {#if row.paidSummary && !row.share?.isPaid}
-                  <span class="et-m-sep">·</span>
-                  <span class="et-m-paid" role="img" aria-label={row.paidSummary}>✓</span>
-                {/if}
-              </div>
-
-              <div class="et-m-share">
-                {@render yourShare(row.share, row.expense.settle_currency, true)}
-              </div>
-            </div>
-          </div>
+          <ExpenseRowMobile
+            expense={row.expense}
+            {currentMemberId}
+            payerBadge={row.payerBadge}
+            payerFullName={row.payerFullName}
+            payerName={row.payerName}
+            dateLabel={formatShortDate(row.expense.expense_date)}
+            inspected={row.isInspected}
+            born={highlightExpenseId === row.expense.id}
+            onOpen={() => onRowClick(row.expense, row.idx)}
+          />
         </div>
       {/each}
     </div>
@@ -2398,10 +2343,6 @@
     flex-shrink: 0;
   }
 
-  .et-m-unclaimed {
-    color: var(--ink-muted);
-  }
-
   /* Amount column */
   .et-col-amount {
     display: flex;
@@ -2591,12 +2532,6 @@
     font-weight: 500;
     color: var(--ink-primary);
     white-space: nowrap;
-  }
-
-  .et-share-label {
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--ink-muted);
   }
 
   .et-share-paid {
@@ -2954,124 +2889,9 @@
     }
   }
 
-  /* Mobile Card Layout */
+  /* Phone list */
   .et-mobile {
     display: none;
-  }
-
-  .et-m-card {
-    padding: 11px 14px;
-    border-bottom: 1px solid var(--border-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    background: var(--bg-canvas);
-    cursor: pointer;
-  }
-
-  .et-m-card:active,
-  .et-m-card.inspected {
-    background: var(--bg-sidebar);
-  }
-
-  .et-m-card.et-m-card-born {
-    animation: etCardBorn 1100ms ease-out;
-  }
-
-  @keyframes etCardBorn {
-    0% {
-      background: #eff6ff;
-    }
-    100% {
-      background: var(--bg-canvas);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .et-m-card.et-m-card-born {
-      animation: none;
-    }
-  }
-
-  .et-m-line1 {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-
-  .et-m-title-wrap {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .et-m-title {
-    font-size: 13.5px;
-    font-weight: 500;
-    color: var(--ink-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .et-m-amount {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ink-primary);
-    flex-shrink: 0;
-  }
-
-  .et-m-line2 {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .et-m-meta {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .et-m-split-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 18px;
-    padding: 0 6px;
-    border-radius: var(--radius-full);
-    background: var(--bg-subtle);
-    color: var(--ink-secondary);
-    font-size: 10.5px;
-    font-weight: 500;
-    flex-shrink: 0;
-  }
-
-  .et-m-sep {
-    opacity: 0.6;
-  }
-
-  .et-m-share {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .et-m-paid {
-    color: var(--pos-ink);
   }
 
   .et-wrap.et-force-mobile .et-desktop {
@@ -3092,7 +2912,7 @@
     .et-mobile {
       display: flex;
       flex-direction: column;
-      padding-bottom: 84px;
+      padding-bottom: var(--mobile-bar-clearance);
     }
   }
 </style>
