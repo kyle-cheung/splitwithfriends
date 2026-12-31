@@ -674,7 +674,6 @@
           availableCurrencies={store.group.available_currencies}
           defaultCurrency={store.group.default_currency}
           forceMobile={true}
-          hideBackfillDot={true}
           hotkeysActive={false}
           inspectedExpenseId={inspectedExpenseId}
           highlightExpenseId={store.lastAddedExpenseId}
