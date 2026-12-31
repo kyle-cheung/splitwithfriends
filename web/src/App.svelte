@@ -14,7 +14,13 @@
   import Icon from './lib/components/Icon.svelte';
   import InviteModal from './lib/components/InviteModal.svelte';
   import JoinView from './lib/components/JoinView.svelte';
+  import HowItWorksPage from './lib/components/landing/HowItWorksPage.svelte';
   import LandingView from './lib/components/landing/LandingView.svelte';
+  import {
+    HOW_IT_WORKS_PAGE_TITLE,
+    HOW_IT_WORKS_PATH,
+    LANDING_TITLE,
+  } from './lib/landing/content';
   import LegalPage from './lib/components/LegalPage.svelte';
   import MobileActionBar from './lib/components/MobileActionBar.svelte';
   import OnboardingPayoutModal from './lib/components/OnboardingPayoutModal.svelte';
@@ -32,6 +38,12 @@
   import type { EditState } from './lib/editState';
   import { hasOpenOverlay } from './lib/overlays/stack.svelte';
   import { appState, extractErrorMessage } from './lib/stores/app.svelte';
+  import {
+    clearPendingExpense,
+    parseExpenseText,
+    readPendingExpense,
+    writePendingExpense,
+  } from './lib/pendingExpense';
   import { toast } from './lib/stores/toast.svelte';
   import type {
     CreateExpensePayload,
@@ -44,45 +56,23 @@
     User,
   } from './lib/types';
 
-  const PENDING_GROUP_STORAGE_KEY = 'swf_pending_group_name';
-
-  function readPendingGroupName(): string {
-    if (typeof window === 'undefined') return '';
-    try {
-      return (window.sessionStorage.getItem(PENDING_GROUP_STORAGE_KEY) ?? '').trim();
-    } catch {
-      return '';
-    }
-  }
-
-  function writePendingGroupName(name: string): void {
-    if (typeof window === 'undefined') return;
-    try {
-      const trimmed = name.trim();
-      if (trimmed) {
-        window.sessionStorage.setItem(PENDING_GROUP_STORAGE_KEY, trimmed);
-      } else {
-        window.sessionStorage.removeItem(PENDING_GROUP_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage restrictions
-    }
-  }
-
-  function clearPendingGroupName(): void {
-    writePendingGroupName('');
-  }
-
   // Client-side route state
   let pathname = $state(
     typeof window !== 'undefined' ? window.location.pathname : '/',
   );
-  let pendingGroupName = $state(readPendingGroupName());
+  // Expense typed on the landing page, carried through signup into the composer
+  let pendingExpense = $state(readPendingExpense());
+  let promptedGroupForExpense = false;
+  let wasSignedIn = false;
 
   let legalPage = $derived.by<'terms' | 'privacy' | null>(() => {
     const match = pathname.match(/^\/(terms|privacy)\/?$/);
     return match ? (match[1] as 'terms' | 'privacy') : null;
   });
+
+  let onHowItWorks = $derived(pathname.replace(/\/+$/, '') === HOW_IT_WORKS_PATH);
+  // Static pages that render without waiting for the session
+  let onPublicPage = $derived(legalPage !== null || onHowItWorks);
 
   let joinToken = $derived.by<string | null>(() => {
     const match = pathname.match(/^\/join\/([^/?#]+)\/?$/);
@@ -113,7 +103,6 @@
 
   // Modals, overlays, and responsive drawers
   let createGroupOpen = $state(false);
-  let createGroupInitialName = $state('');
   let scanReceiptOpen = $state(false);
   let scanReceiptInitialTab = $state<'scan' | 'manual'>('scan');
   let scanReceiptInitialTitle = $state('');
@@ -148,6 +137,7 @@
     focusTitle: () => Promise<void>;
     openScan: () => void;
     clearDraft: () => void;
+    startDraft: (draft: { title: string; amount: string }) => Promise<void>;
   } | null>(null);
   let sidebarRef = $state<{ focusGroup: (groupId?: string | null) => Promise<boolean> } | null>(null);
   let expenseTableRef = $state<{
@@ -200,14 +190,14 @@
   let initStarted = false;
 
   onMount(() => {
-    if (legalPage === null) {
+    if (!onPublicPage) {
       initStarted = true;
       void appState.init();
     }
 
     const handlePopstate = () => {
       pathname = window.location.pathname;
-      pendingGroupName = readPendingGroupName();
+      pendingExpense = readPendingExpense();
     };
     const handleResize = () => {
       const mobile = window.innerWidth < 768;
@@ -278,9 +268,16 @@
     };
   });
 
-  // Lazily initialize app session when navigating from a public legal page back into the app
+  // LegalPage manages its own title
   $effect(() => {
-    if (legalPage === null && !initStarted && !appState.authChecked) {
+    if (legalPage === null) {
+      document.title = onHowItWorks ? HOW_IT_WORKS_PAGE_TITLE : LANDING_TITLE;
+    }
+  });
+
+  // Lazily initialize app session when navigating from a public page back into the app
+  $effect(() => {
+    if (!onPublicPage && !initStarted && !appState.authChecked) {
       initStarted = true;
       void appState.init();
     }
@@ -403,26 +400,43 @@
     }
   });
 
-  // Redirect authenticated users off /login, /signup, /register and resume pending club creation
+  // Redirect authenticated users off /login, /signup, /register and resume an expense typed on the landing page
   $effect(() => {
-    if (!appState.authChecked || !appState.user) return;
+    if (!appState.authChecked) return;
+    if (!appState.user) {
+      // Signing out drops an unused expense so it can't reach the next person to sign in here
+      if (wasSignedIn) discardPendingExpense();
+      wasSignedIn = false;
+      return;
+    }
+    wasSignedIn = true;
 
     if (authRouteMode !== null) {
       navigateToPath('/', true);
     }
 
     // Join/share routes own their entry flow. Arriving there authenticated (including
-    // an OAuth redirect back to the token URL) abandons any landing club name.
+    // an OAuth redirect back to the token URL) abandons the landing expense.
     if (joinToken !== null || sharedToken !== null) {
-      discardPendingGroupName();
+      discardPendingExpense();
       return;
     }
 
-    const pending = readPendingGroupName();
-    if (pending) {
-      discardPendingGroupName();
-      openCreateGroup(pending);
+    if (!pendingExpense || !appState.groupsLoaded || onboardingPayoutOpen) return;
+
+    if (appState.groups.length === 0) {
+      // An expense needs a group. Ask once; if dismissed, the next group they create still gets it.
+      if (!promptedGroupForExpense) {
+        promptedGroupForExpense = true;
+        openCreateGroup();
+      }
+      return;
     }
+
+    if (createGroupOpen || appState.loadingGroup || !quickAddRef) return;
+    const draft = parseExpenseText(pendingExpense);
+    discardPendingExpense();
+    void quickAddRef.startDraft(draft);
   });
 
   function isMobileViewport(): boolean {
@@ -549,21 +563,21 @@
     navigateToPath('/');
   }
 
-  function handleStartAuth(mode: 'login' | 'register', pendingName = ''): void {
-    const trimmed = pendingName.trim();
-    pendingGroupName = trimmed;
-    writePendingGroupName(trimmed);
+  function handleStartAuth(mode: 'login' | 'register', expenseText = ''): void {
+    pendingExpense = expenseText.trim();
+    promptedGroupForExpense = false;
+    writePendingExpense(pendingExpense);
     navigateToPath(mode === 'register' ? '/signup' : '/login');
   }
 
-  // Entering a group via an invite or share link abandons any landing-page club creation.
-  function discardPendingGroupName(): void {
-    clearPendingGroupName();
-    pendingGroupName = '';
+  // Used once the expense reaches the composer, or when an invite or share link takes over.
+  function discardPendingExpense(): void {
+    clearPendingExpense();
+    pendingExpense = '';
   }
 
   async function handleJoinComplete(groupId: string): Promise<void> {
-    discardPendingGroupName();
+    discardPendingExpense();
     navigateToRoot();
     if (appState.activeGroupId !== groupId) {
       await appState.selectGroup(groupId, { force: true });
@@ -596,7 +610,7 @@
   }
 
   async function handleSharedAuthenticated(user: User): Promise<void> {
-    discardPendingGroupName();
+    discardPendingExpense();
     appState.user = user;
     appState.authChecked = true;
     try {
@@ -610,7 +624,7 @@
     groupId: string,
     expenseId: string,
   ): Promise<void> {
-    discardPendingGroupName();
+    discardPendingExpense();
     navigateToRoot();
     if (
       appState.groups.length === 0 ||
@@ -629,14 +643,12 @@
     }
   }
 
-  function openCreateGroup(initialName = ''): void {
-    createGroupInitialName = initialName;
+  function openCreateGroup(): void {
     createGroupOpen = true;
   }
 
   function closeCreateGroup(): void {
     createGroupOpen = false;
-    createGroupInitialName = '';
   }
 
   function openSettings(tab: 'profile' | 'tokens' = 'profile'): void {
@@ -732,7 +744,7 @@
 
   function canRunBackgroundSync(): boolean {
     if (!appState.authChecked || !appState.user || !appState.activeGroupId) return false;
-    if (legalPage !== null || joinToken !== null || sharedToken !== null) return false;
+    if (onPublicPage || joinToken !== null || sharedToken !== null) return false;
     if (
       appState.loadingGroup ||
       creatingExpense ||
@@ -1136,7 +1148,7 @@
 
   $effect(() => {
     if (
-      legalPage !== null ||
+      onPublicPage ||
       !appState.authChecked ||
       !appState.user ||
       joinToken !== null ||
@@ -1521,6 +1533,8 @@
     onNavigateHome={handleNavigateHome}
     onNavigateLegal={handleNavigateLegal}
   />
+{:else if onHowItWorks}
+  <HowItWorksPage onNavigateHome={handleNavigateHome} onStartAuth={handleStartAuth} />
 {:else if !appState.authChecked}
   <div class="boot-shell" role="status" aria-label="Loading workspace">
     <div class="boot-card">
@@ -1545,11 +1559,14 @@
   {#if authRouteMode !== null}
     <AuthView
       initialMode={authRouteMode}
-      {pendingGroupName}
+      {pendingExpense}
       onBackToLanding={() => navigateToPath('/')}
     />
   {:else}
-    <LandingView onStartAuth={handleStartAuth} />
+    <LandingView
+      onStartAuth={handleStartAuth}
+      onNavigateHowItWorks={() => navigateToPath(HOW_IT_WORKS_PATH)}
+    />
   {/if}
 {:else}
   <div class="app-shell">
@@ -1812,7 +1829,7 @@
   <!-- Modals & Command Palette -->
   <CreateGroupModal
     open={createGroupOpen}
-    initialName={createGroupInitialName}
+    {pendingExpense}
     onClose={closeCreateGroup}
   />
 

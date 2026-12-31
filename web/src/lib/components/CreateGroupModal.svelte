@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import EmojiPickerPopover from './EmojiPickerPopover.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -12,12 +12,13 @@
 
   interface Props {
     open: boolean;
-    initialName?: string;
+    /** Expense typed on the landing page, waiting for a group to go in */
+    pendingExpense?: string;
     onClose: () => void;
     onCreated?: (group: Group) => void;
   }
 
-  let { open, initialName = '', onClose, onCreated }: Props = $props();
+  let { open, pendingExpense = '', onClose, onCreated }: Props = $props();
 
   const COMMON_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'JPY', 'CHF', 'KRW', 'VND'];
   const SPLIT_MODES: Array<{ value: DefaultSplitType; label: string }> = [
@@ -92,6 +93,21 @@
     return parts.join(' · ');
   });
 
+  // Everything the form would send, to tell a part-filled form from an untouched one.
+  let formContents = $derived(
+    JSON.stringify([
+      name.trim(),
+      customEmoji,
+      defaultCurrency,
+      [...availableCurrencies].sort(),
+      defaultSplitType,
+      simplifyDebts,
+      friendInput.trim(),
+      friends,
+    ]),
+  );
+  let openedWith = $state('');
+
   function resetForm(): void {
     name = '';
     customEmoji = '';
@@ -111,10 +127,7 @@
   $effect(() => {
     if (open && !wasOpen) {
       resetForm();
-      const prefill = initialName.trim().slice(0, 80);
-      if (prefill) {
-        name = prefill;
-      }
+      openedWith = untrack(() => formContents);
     } else if (!open && wasOpen) {
       emojiPickerOpen = false;
     }
@@ -300,8 +313,13 @@
   {open}
   {onClose}
   title="Create group"
-  subtitle="Name your group, pick a currency, and add friends."
+  subtitle={pendingExpense
+    ? `Who’s splitting “${pendingExpense}”? Name the group and add your friends.`
+    : 'Name your group, pick a currency, and add friends.'}
   size="md"
+  mobile="sheet"
+  dirty={formContents !== openedWith}
+  busy={submitting}
 >
   <form id="create-group-form" class="cg-form" onsubmit={handleSubmit} novalidate>
     {#if errorMessage}
@@ -558,8 +576,8 @@
     </div>
   </form>
 
-  {#snippet footer()}
-    <button type="button" class="btn" onclick={onClose} disabled={submitting}>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" onclick={close} disabled={submitting}>
       Cancel
     </button>
     <button type="submit" form="create-group-form" class="btn btn-primary" disabled={submitting}>

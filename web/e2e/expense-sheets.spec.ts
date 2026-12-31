@@ -124,6 +124,19 @@ test.describe('from the list', () => {
     await expectBackLeaves(page, '/privacy');
   });
 
+  test('group settings over Balances close on their own', async ({ page }) => {
+    await openBalances(page);
+    await balances(page).getByRole('button', { name: /simplif|direct/i }).first().click();
+    const dialogs = page.getByRole('dialog');
+    await expect(dialogs).toHaveCount(2);
+    await page.goBack();
+    await expect(dialogs).toHaveCount(1);
+    await expect(balances(page)).toBeVisible();
+    await page.goBack();
+    await expect(dialogs).toHaveCount(0);
+    await expectBackLeaves(page, '/privacy');
+  });
+
   test('"View balances" from an expense swaps the sheet, and one Back returns to the list', async ({
     page,
     api,

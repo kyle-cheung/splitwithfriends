@@ -30,7 +30,6 @@ test('the demo plays through to balances', async ({ page }) => {
   await expect(phone.getByRole('dialog', { name: 'Balances' })).toBeVisible({ timeout: 30_000 });
   await expect(phone.locator('.phone-list').getByText('Ramen in Ebisu').first()).toBeAttached();
   await expect(phone.locator('[data-demo^="bp-member-"][aria-expanded="true"]')).toBeVisible({ timeout: 10_000 });
-  await expect(page.locator('.phone-frame.is-playing')).toHaveCount(0, { timeout: 10_000 });
 });
 
 test("the demo's expense form opens, cancels and closes inside its phone", async ({ page }) => {

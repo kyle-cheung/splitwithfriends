@@ -8,8 +8,15 @@
   import PhoneDemo from './PhoneDemo.svelte';
   import {
     createLandingDemoStore,
-    type DemoPresetScenarioId,
+    type LandingScenarioId,
   } from '../../landing/demoStore.svelte';
+  import {
+    HERO_CTA_LABEL,
+    HERO_EXAMPLES,
+    HERO_HEADLINE,
+    HERO_SUBCOPY,
+    HOW_IT_WORKS_TITLE,
+  } from '../../landing/content';
   import { attachPaperGrain } from '../../landing/grain';
   import {
     getDowntownMapData,
@@ -17,43 +24,36 @@
     MAP_VIEWBOX,
     prefersReducedMotion,
   } from '../../landing/maps';
+  import { interceptLinkClick } from '../../navigation';
+  import { startTypewriter } from '../../landing/typewriter';
 
-  /* ── Editable Hero Copy Constants ──────────────────────────────────── */
-  const HERO_HEADLINE = 'Splitting the bill just got easier.';
-  const HERO_SUBCOPY =
-    'Add what you spent on trips or nights out. Receipt Club keeps the tab and shows who owes what.';
-  const HERO_PLACEHOLDERS = [
-    'Tokyo with the crew',
-    'Friday night downtown',
-    'Lisbon, long weekend',
-  ] as const;
-  const HERO_CTA_LABEL = 'Start a club';
-  const DEMO_SCENARIOS: readonly { value: DemoPresetScenarioId; label: string }[] = [
+  const DEMO_SCENARIOS: readonly { value: LandingScenarioId; label: string }[] = [
     { value: 'tokyo', label: 'Tokyo trip' },
     { value: 'night', label: 'Night out' },
   ];
 
   interface Props {
-    onStartAuth: (mode: 'login' | 'register', pendingGroupName?: string) => void;
+    onStartAuth: (mode: 'login' | 'register', expenseText?: string) => void;
+    onNavigateHowItWorks: () => void;
   }
 
-  let { onStartAuth }: Props = $props();
+  let { onStartAuth, onNavigateHowItWorks }: Props = $props();
 
   const store = createLandingDemoStore('tokyo');
   const tokyoMap = getTokyoMapData();
   const downtownMap = getDowntownMapData();
 
   let grainCanvas = $state<HTMLCanvasElement | null>(null);
-  let phoneStageEl = $state<HTMLDivElement | null>(null);
-  let ctaInputEl = $state<HTMLInputElement | null>(null);
   let phoneDemoRef = $state<{
     replayDemo: () => void;
-    onScenarioChanged: (autoPlay: boolean) => void;
-    cancelAutoplay: () => void;
+    pauseDemo: () => void;
+    selectScenario: (id: LandingScenarioId) => void;
   } | null>(null);
+  let demoPlaying = $state(false);
 
-  let clubNameInput = $state('');
-  let placeholderIndex = $state(0);
+  let expenseText = $state('');
+  let typedExample = $state('');
+  let currentExample = $state<string>(HERO_EXAMPLES[0]);
   let ctaFocused = $state(false);
   let reducedMotion = $state(prefersReducedMotion());
 
@@ -77,7 +77,10 @@
   let stageTop = $state(0);
 
   let activeMap = $derived(store.mapScene);
-  let currentPlaceholder = $derived(HERO_PLACEHOLDERS[placeholderIndex]);
+  // Animated while idle; a still, complete example once the visitor is in the field or prefers less motion
+  let placeholder = $derived(
+    ctaFocused || reducedMotion ? currentExample : `${typedExample}|`,
+  );
 
   function computeLayout(): void {
     if (typeof window === 'undefined') return;
@@ -106,38 +109,9 @@
     }
   }
 
-  function handleSelectScenario(id: DemoPresetScenarioId): void {
-    if (store.scenarioId === id) return;
-    store.switchScenario(id);
-    phoneDemoRef?.onScenarioChanged(true);
-  }
-
-  function handleReplay(): void {
-    phoneDemoRef?.replayDemo();
-  }
-
   function handleCtaSubmit(e: SubmitEvent): void {
     e.preventDefault();
-    const trimmed = clubNameInput.trim();
-    if (!trimmed) {
-      onStartAuth('register', '');
-      return;
-    }
-
-    store.startCustomClub(trimmed);
-    phoneDemoRef?.onScenarioChanged(false);
-    ctaInputEl?.blur();
-
-    if (isStacked && phoneStageEl) {
-      phoneStageEl.scrollIntoView({
-        behavior: reducedMotion ? 'auto' : 'smooth',
-        block: 'center',
-      });
-    }
-  }
-
-  function handleSaveCustomClub(clubName: string): void {
-    onStartAuth('register', clubName);
+    onStartAuth('register', expenseText);
   }
 
   onMount(() => {
@@ -153,16 +127,20 @@
     const onResize = () => computeLayout();
     window.addEventListener('resize', onResize, { passive: true });
 
-    const placeholderInterval = setInterval(() => {
-      if (reducedMotion || ctaFocused || clubNameInput.trim().length > 0) return;
-      placeholderIndex = (placeholderIndex + 1) % HERO_PLACEHOLDERS.length;
-    }, 3600);
+    const stopTypewriter = startTypewriter(
+      HERO_EXAMPLES,
+      (text, example) => {
+        typedExample = text;
+        currentExample = example;
+      },
+      () => reducedMotion || ctaFocused || expenseText.length > 0,
+    );
 
     return () => {
       cleanupGrain?.();
       mq?.removeEventListener?.('change', onMotionChange);
       window.removeEventListener('resize', onResize);
-      clearInterval(placeholderInterval);
+      stopTypewriter();
     };
   });
 
@@ -562,12 +540,11 @@
       <form class="landing-cta" onsubmit={handleCtaSubmit} novalidate>
         <GlassSurface>
           <input
-            bind:this={ctaInputEl}
-            bind:value={clubNameInput}
+            bind:value={expenseText}
             type="text"
-            maxlength="48"
-            placeholder={currentPlaceholder}
-            aria-label="Name a trip or club"
+            maxlength="80"
+            {placeholder}
+            aria-label="What did you spend? For example, dinner $64"
             autocomplete="off"
             onfocus={() => (ctaFocused = true)}
             onblur={() => (ctaFocused = false)}
@@ -578,7 +555,7 @@
     </section>
 
     <!-- Right Live Phone Stage + Liquid Glass Demo Controls -->
-    <div bind:this={phoneStageEl} class="landing-stage">
+    <div class="landing-stage">
       <div class="landing-controls">
         <!-- Stacked, the capsule sits mostly on bare paper: the lens would streak the grain -->
         <GlassSurface refract={!isStacked}>
@@ -586,30 +563,27 @@
             options={DEMO_SCENARIOS}
             value={store.scenarioId}
             label="Live phone demo scenario"
-            onSelect={handleSelectScenario}
+            onSelect={(id) => phoneDemoRef?.selectScenario(id)}
           />
 
           <span class="landing-controls-divider" aria-hidden="true"></span>
 
           <button
             type="button"
-            class="landing-replay"
-            aria-label="Replay demo"
-            title="Replay demo"
-            onclick={handleReplay}
+            class="landing-playback"
+            aria-label={demoPlaying ? 'Pause demo' : 'Play demo'}
+            title={demoPlaying ? 'Pause demo' : 'Play demo'}
+            onclick={() =>
+              demoPlaying ? phoneDemoRef?.pauseDemo() : phoneDemoRef?.replayDemo()}
           >
             <GlassRim />
-            <svg
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M2.5 8a5.5 5.5 0 1 0 1.7-4" />
-              <path d="M2.3 1.8v3h3" />
+            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              {#if demoPlaying}
+                <rect x="4" y="3" width="2.8" height="10" rx="1" />
+                <rect x="9.2" y="3" width="2.8" height="10" rx="1" />
+              {:else}
+                <path d="M5 3.6v8.8a.7.7 0 0 0 1.07.6l6.9-4.4a.7.7 0 0 0 0-1.2l-6.9-4.4A.7.7 0 0 0 5 3.6Z" />
+              {/if}
             </svg>
           </button>
         </GlassSurface>
@@ -620,13 +594,18 @@
           bind:this={phoneDemoRef}
           {store}
           stacked={isStacked}
-          onSaveCustomClub={handleSaveCustomClub}
+          bind:playing={demoPlaying}
         />
       </div>
     </div>
 
-    <!-- Quiet Legal Footer -->
+    <!-- Quiet Footer -->
     <footer class="landing-legal-foot">
+      <a
+        class="landing-how"
+        href="/how-it-works"
+        onclick={(e) => interceptLinkClick(e, onNavigateHowItWorks)}
+      >{HOW_IT_WORKS_TITLE}</a>
       <LegalLinks variant="footer" />
     </footer>
   </main>
@@ -638,10 +617,8 @@
     --u: min(calc(100vw / 1280), calc(100vh / 720));
     --cx: 76.5%;
     position: relative;
-    height: 100dvh;
+    min-height: 100dvh;
     width: 100%;
-    overflow: hidden;
-    overflow: clip;
     background: var(--paper);
     color: var(--ink-primary);
     font-family: var(--font-sans);
@@ -699,7 +676,8 @@
 
   .landing-hero {
     position: relative;
-    height: 100%;
+    height: 100dvh;
+    min-height: 656px; /* smallest phone (504) + PHONE_STAGE_CHROME (112) + SIGN_IN_CLEARANCE (40) */
     width: 100%;
     overflow: hidden;
     overflow: clip;
@@ -909,7 +887,7 @@
     box-shadow: 1px 0 0 rgba(255, 255, 255, 0.6);
   }
 
-  .landing-replay {
+  .landing-playback {
     --glass-rim-opacity: 0;
     color: var(--ink-primary);
     position: relative;
@@ -926,7 +904,7 @@
       scale 200ms var(--ease-out);
   }
 
-  .landing-replay:hover {
+  .landing-playback:hover {
     --glass-rim-opacity: 1;
     background: rgba(255, 255, 255, 0.24);
     box-shadow:
@@ -936,22 +914,17 @@
       0 5px 10px -4px rgba(17, 24, 39, 0.26);
   }
 
-  .landing-replay:active {
+  .landing-playback:active {
     scale: 0.92;
     box-shadow:
       inset 0 2px 5px -1px rgba(17, 24, 39, 0.24),
       0 0 0 0.5px rgba(17, 24, 39, 0.16);
   }
 
-  .landing-replay svg {
+  .landing-playback svg {
     width: 15px;
     height: 15px;
     filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.8));
-    transition: transform 550ms var(--ease-out);
-  }
-
-  .landing-replay:hover svg {
-    transform: rotate(-360deg);
   }
 
   /* Right Phone Stage (flex centering, zero CSS transforms on phone) */
@@ -993,13 +966,27 @@
     pointer-events: auto;
   }
 
+  /* Matches LegalLinks' footer links */
+  .landing-how {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--ink-secondary);
+    transition: color var(--dur-fast) ease;
+  }
+
+  .landing-how:hover {
+    color: var(--ink-primary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
   /* ── Stacked / Mobile & Portrait Layout ────────────────────────────── */
   .landing-root.is-stacked {
     --cx: 50%;
-    height: 100%;
-    overflow-y: auto;
-    overflow-x: clip;
-    -webkit-overflow-scrolling: touch;
   }
 
   .landing-root.is-stacked .landing-hero {
@@ -1035,6 +1022,7 @@
     pointer-events: auto;
   }
 
+  .landing-root.is-stacked .landing-how,
   .landing-root.is-stacked .landing-legal-foot :global(.legal-link) {
     min-height: 44px;
   }
@@ -1091,7 +1079,7 @@
     height: 52px;
   }
 
-  .landing-root.is-stacked .landing-replay {
+  .landing-root.is-stacked .landing-playback {
     width: 44px;
     height: 44px;
   }
@@ -1144,8 +1132,7 @@
   @media (prefers-reduced-motion: reduce) {
     .paper-tint,
     .map-scene,
-    .landing-replay,
-    .landing-replay svg,
+    .landing-playback,
     .landing-cta {
       transition-duration: 0.01ms !important;
       animation-duration: 0.01ms !important;

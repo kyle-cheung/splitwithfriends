@@ -25,7 +25,7 @@ func TestNewSPAHandler(t *testing.T) {
 		},
 	}
 
-	h := NewSPAHandler(distFS)
+	h := NewSPAHandler(distFS, "https://app.example.com")
 
 	t.Run("serves root index.html", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -103,7 +103,7 @@ func TestNewSPAHandler_SecretShareRoutesAreNoindex(t *testing.T) {
 		"assets/app-abc123.js": {Data: []byte("console.log('app');")},
 		"robots.txt":           {Data: []byte("User-agent: *\n")},
 	}
-	h := NewSPAHandler(distFS)
+	h := NewSPAHandler(distFS, "https://app.example.com")
 
 	tests := []struct {
 		name        string
@@ -145,6 +145,59 @@ func TestNewSPAHandler_SecretShareRoutesAreNoindex(t *testing.T) {
 	}
 }
 
+func TestNewSPAHandler_CanonicalLinkOnPublicPagesOnly(t *testing.T) {
+	distFS := fstest.MapFS{
+		"index.html":           {Data: []byte("<!doctype html><html><body>Receipt Club</body></html>")},
+		"assets/app-abc123.js": {Data: []byte("console.log('app');")},
+	}
+	h := NewSPAHandler(distFS, "https://app.example.com")
+
+	tests := map[string]string{
+		"/":                     `<https://app.example.com/>; rel="canonical"`,
+		"/?utm_source=x":        `<https://app.example.com/>; rel="canonical"`,
+		"/index.html":           `<https://app.example.com/>; rel="canonical"`,
+		"/how-it-works":         `<https://app.example.com/how-it-works>; rel="canonical"`,
+		"/terms":                `<https://app.example.com/terms>; rel="canonical"`,
+		"/privacy/":             `<https://app.example.com/privacy>; rel="canonical"`,
+		"/login":                "",
+		"/join/inv_tok_abc":     "",
+		"/groups/grp_123":       "",
+		"/assets/app-abc123.js": "",
+	}
+	for path, want := range tests {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Link"); got != want {
+			t.Errorf("GET %s: Link = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestNewSPAHandler_ServesOnlyTheRequestedPagesBlocks(t *testing.T) {
+	distFS := fstest.MapFS{
+		"index.html": {Data: []byte("<head><!--page /-->HOME\nhead<!--/page--><!--page /how-it-works-->HOW\nhead<!--/page-->" +
+			"<!--page other-->OTHER<!--/page--></head><div id=\"app\"><!--page /-->HOME<!--/page--><!--page /how-it-works-->HOW<!--/page--></div>")},
+	}
+	h := NewSPAHandler(distFS, "https://app.example.com")
+
+	tests := map[string]string{
+		"/":              "<head>HOME\nhead</head><div id=\"app\">HOME</div>",
+		"/how-it-works":  "<head>HOW\nhead</head><div id=\"app\">HOW</div>",
+		"/how-it-works/": "<head>HOW\nhead</head><div id=\"app\">HOW</div>",
+		"/terms":         "<head>OTHER</head><div id=\"app\"></div>",
+		"/join/tok":      "<head>OTHER</head><div id=\"app\"></div>",
+	}
+	for path, want := range tests {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Body.String(); got != want {
+			t.Errorf("GET %s: body = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestRouter_PublicLegalRoutesAccessibleWithoutAuth(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -175,4 +228,121 @@ func TestRouter_PublicLegalRoutesAccessibleWithoutAuth(t *testing.T) {
 			t.Fatalf("GET %s: unexpected body %q", path, rec.Body.String())
 		}
 	}
+}
+
+func TestNewSPAHandler_CloudflareWebAnalyticsInjection(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	wantTag := `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef"}'></script>`
+
+	distFS := fstest.MapFS{
+		"index.html":           {Data: []byte("<!doctype html><html><body>Receipt Club</body></html>")},
+		"assets/app-abc123.js": {Data: []byte("console.log('app');")},
+		"robots.txt":           {Data: []byte("User-agent: *\n")},
+	}
+
+	h := NewSPAHandlerWithAnalytics(distFS, "https://app.example.com", token)
+
+	cases := []struct {
+		name       string
+		path       string
+		wantBeacon bool
+	}{
+		{name: "landing page", path: "/", wantBeacon: true},
+		{name: "how it works", path: "/how-it-works", wantBeacon: true},
+		{name: "index.html", path: "/index.html", wantBeacon: true},
+		{name: "login", path: "/login", wantBeacon: true},
+		{name: "signup", path: "/signup", wantBeacon: true},
+		{name: "privacy", path: "/privacy", wantBeacon: true},
+		{name: "terms", path: "/terms", wantBeacon: true},
+		{name: "group route", path: "/groups/grp_123", wantBeacon: true},
+		{name: "lookalike prefix", path: "/equipment", wantBeacon: true},
+		{name: "group invite token", path: "/join/inv_tok_abc", wantBeacon: false},
+		{name: "group invite token trailing slash", path: "/join/inv_tok_abc/", wantBeacon: false},
+		{name: "uppercase invite token", path: "/JOIN/inv_tok_abc", wantBeacon: false},
+		{name: "bare join prefix", path: "/join", wantBeacon: false},
+		{name: "expense share token", path: "/e/shr_tok_abc", wantBeacon: false},
+		{name: "uppercase share token", path: "/E/shr_tok_abc", wantBeacon: false},
+		{name: "expense claim token", path: "/claim/shr_tok_abc", wantBeacon: false},
+		{name: "uppercase claim token", path: "/CLAIM/shr_tok_abc", wantBeacon: false},
+		{name: "unclean traversal share path", path: "/foo/../e/shr_tok_abc", wantBeacon: false},
+		{name: "asset", path: "/assets/app-abc123.js", wantBeacon: false},
+		{name: "robots.txt", path: "/robots.txt", wantBeacon: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s: expected 200, got %d", tc.path, rec.Code)
+			}
+			body := rec.Body.String()
+			hasBeacon := strings.Contains(body, "static.cloudflareinsights.com/beacon.min.js")
+			if tc.wantBeacon {
+				if !strings.Contains(body, wantTag+"\n</body>") {
+					t.Errorf("GET %s: expected beacon tag before </body>, got %q", tc.path, body)
+				}
+			} else if hasBeacon {
+				t.Errorf("GET %s: must not inject Cloudflare Web Analytics beacon, got %q", tc.path, body)
+			}
+		})
+	}
+
+	t.Run("omitted when token is empty or malformed", func(t *testing.T) {
+		badTokens := []string{
+			"",
+			"   ",
+			`bad"token`,
+			"bad'token",
+			"<script>alert(1)</script>",
+			"token with spaces",
+			strings.Repeat("a", 129),
+		}
+		for _, bad := range badTokens {
+			handler := NewSPAHandlerWithAnalytics(distFS, "https://app.example.com", bad)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("token %q: expected 200, got %d", bad, rec.Code)
+			}
+			if strings.Contains(rec.Body.String(), "cloudflareinsights.com") {
+				t.Errorf("token %q: expected no beacon injection, got %q", bad, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("router wires CLOUDFLARE_WEB_ANALYTICS_TOKEN and excludes secret routes", func(t *testing.T) {
+		st, err := store.Open(":memory:")
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		router := NewRouter(st, config.Config{
+			AppEnv:                      "test",
+			CloudflareWebAnalyticsToken: token,
+		}, distFS)
+
+		rootRec := httptest.NewRecorder()
+		router.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rootRec.Code != http.StatusOK || !strings.Contains(rootRec.Body.String(), wantTag) {
+			t.Fatalf("GET /: expected 200 with beacon tag, got %d body=%q", rootRec.Code, rootRec.Body.String())
+		}
+
+		for _, secretPath := range []string{"/join/secret_invite", "/e/secret_share", "/claim/secret_claim"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, secretPath, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s: expected 200, got %d", secretPath, rec.Code)
+			}
+			if strings.Contains(rec.Body.String(), "cloudflareinsights.com") {
+				t.Fatalf("GET %s: leaked beacon onto secret route: %q", secretPath, rec.Body.String())
+			}
+			if got := rec.Header().Get("X-Robots-Tag"); got != "noindex, nofollow" {
+				t.Fatalf("GET %s: expected X-Robots-Tag noindex, nofollow, got %q", secretPath, got)
+			}
+		}
+	})
 }

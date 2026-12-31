@@ -11,4 +11,6 @@ if (!target) {
 }
 
 installOverlays();
+// Drop the no-script landing copy from index.html (see landingHtml.ts)
+target.replaceChildren();
 mount(App, { target });

@@ -14,6 +14,8 @@
   import type { Expense } from '../types';
   import { focusInView } from '../focusInView';
   import { canShare, shareLink } from '../share';
+  import { keepSheetOpen, onPlacementChange, placePopover } from '../overlays/popover';
+  import { useOverlay } from '../overlays/stack.svelte';
 
   interface Props {
     open: boolean;
@@ -70,6 +72,9 @@
   let backfillTriggerEl = $state<HTMLButtonElement | null>(null);
   let backfillTooltipEl = $state<HTMLDivElement | null>(null);
   let tooltipCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Back closes the tooltip before the sheet it was opened from.
+  useOverlay(() => ({ open: open && backfillTooltipOpen, onClose: closeBackfillTooltip }));
 
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let rotateConfirmTimer: ReturnType<typeof setTimeout> | null = null;
@@ -175,30 +180,18 @@
       backfillTooltipEl?.offsetHeight ??
       Math.min(290, 34 + estimatedRows * 26 + (remainingEligibleCount > 0 ? 24 : 0) + 12);
 
-    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
-    const addPeopleTop = chipBoxEl ? chipBoxEl.getBoundingClientRect().top : rect.top;
-    const spaceAboveAddPeople = addPeopleTop - margin - gap;
-
     // Anchor below the trigger so the Add people input above is never covered.
     // Only flip above the Add people input itself if below has critically little space.
-    const placeAbove =
-      spaceBelow < Math.min(estimatedHeight, 120) && spaceAboveAddPeople > spaceBelow;
-    backfillTooltipAbove = placeAbove;
-
-    const maxHeight = Math.max(
-      110,
-      Math.min(300, placeAbove ? spaceAboveAddPeople : spaceBelow),
+    const placement = placePopover(
+      { top: chipBoxEl ? chipBoxEl.getBoundingClientRect().top : rect.top, bottom: rect.bottom },
+      { height: Math.min(estimatedHeight, 120), minHeight: 110, maxHeight: 300, margin, gap },
     );
+    backfillTooltipAbove = placement.above;
+
     let left = rect.left - 12;
     left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
 
-    if (placeAbove) {
-      const bottom = window.innerHeight - addPeopleTop + gap;
-      backfillTooltipStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;width:${Math.round(width)}px;max-height:${Math.round(maxHeight)}px;`;
-    } else {
-      const top = rect.bottom + gap;
-      backfillTooltipStyle = `left:${Math.round(left)}px;top:${Math.round(top)}px;width:${Math.round(width)}px;max-height:${Math.round(maxHeight)}px;`;
-    }
+    backfillTooltipStyle = `left:${Math.round(left)}px;width:${Math.round(width)}px;${placement.css}`;
   }
 
   function openBackfillTooltip(): void {
@@ -370,6 +363,7 @@
         return;
       }
       closeBackfillTooltip();
+      keepSheetOpen(e);
     };
 
     const handleEscapeCapture = (e: KeyboardEvent) => {
@@ -381,21 +375,15 @@
       }
     };
 
-    const handleReposition = () => {
-      updateBackfillTooltipPosition();
-    };
-
     window.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleEscapeCapture, true);
-    window.addEventListener('resize', handleReposition, { passive: true });
-    window.addEventListener('scroll', handleReposition, { capture: true, passive: true });
+    const stopFollowing = onPlacementChange(updateBackfillTooltipPosition);
 
     return () => {
       clearTooltipTimer();
+      stopFollowing();
       window.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleEscapeCapture, true);
-      window.removeEventListener('resize', handleReposition);
-      window.removeEventListener('scroll', handleReposition, true);
     };
   });
 
@@ -596,6 +584,9 @@
   title={activeGroup ? `Invite to ${activeGroup.name}` : 'Invite friends'}
   subtitle="Share this link so friends can join or claim a placeholder seat."
   size="md"
+  mobile="sheet"
+  dirty={allNamesToSubmit.length > 0}
+  busy={addingMember}
 >
   <div class="inv-content">
     {#if errorMessage}
@@ -853,8 +844,8 @@
     </div>
   </div>
 
-  {#snippet footer()}
-    <button type="button" class="btn" onclick={onClose}>Done</button>
+  {#snippet footer({ close })}
+    <button type="button" class="btn" disabled={addingMember} onclick={close}>Done</button>
   {/snippet}
 </Modal>
 

@@ -138,6 +138,19 @@
   let discountInput = $state('');
   let items = $state<DraftLineItem[]>([]);
 
+  let openedWith = $state({ title: '', expenseDate: '' });
+
+  // A photo, or anything typed. One-tap choices (group, currency, payer) are quick to make again.
+  let dirty = $derived(
+    Boolean(previewUrl) ||
+      items.some((row) => row.description.trim() || row.amount.trim() || row.qty.trim() !== '1') ||
+      [taxInput, tipInput, feeInput, discountInput, friendDraftInput].some((text) => text.trim()) ||
+      pendingFriends.length > 0 ||
+      newGroupNameTouched ||
+      title.trim() !== openedWith.title ||
+      expenseDate !== openedWith.expenseDate,
+  );
+
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
 
@@ -165,11 +178,6 @@
       scanAbortController.abort();
       scanAbortController = null;
     }
-  }
-
-  function handleRequestClose(): void {
-    if (submitting) return;
-    onClose();
   }
 
   function makeItem(description = '', qty = '1', amount = ''): DraftLineItem {
@@ -400,6 +408,7 @@
     const today = todayISO();
     expenseDate = today;
     title = initialTitle?.trim() ?? '';
+    openedWith = { title, expenseDate };
     newGroupName = defaultGroupNameFor(title, today);
     newGroupNameTouched = false;
     pendingFriends = [];
@@ -1100,9 +1109,10 @@
 
 <Modal
   {open}
-  onClose={handleRequestClose}
-  closeOnBackdrop={!submitting}
-  closeOnEscape={!submitting && !lightboxOpen}
+  {onClose}
+  mobile="sheet"
+  {dirty}
+  busy={submitting}
   hideCloseButton={submitting}
   size="lg"
   title="Add items"
@@ -1777,12 +1787,12 @@
     {/if}
   </div>
 
-  {#snippet footer()}
+  {#snippet footer({ close })}
     <button
       type="button"
       class="btn srm-foot-btn"
       disabled={submitting}
-      onclick={handleRequestClose}
+      onclick={close}
     >
       Cancel
     </button>
