@@ -41,6 +41,39 @@ make build
 ./bin/server
 ```
 
+### CodeGraph (optional)
+
+[CodeGraph](https://github.com/colbymchenry/codegraph) provides a local symbol and
+call-relationship index for coding agents. Install the CLI once on each machine,
+then initialize each checkout you want to index:
+
+```bash
+npm install -g @colbymchenry/codegraph@1.6.7
+CODEGRAPH_TELEMETRY=0 codegraph init --yes --local-only
+CODEGRAPH_TELEMETRY=0 codegraph status
+```
+
+The repository includes project-scoped MCP configuration for Codex
+(`.codex/config.toml`) and Claude Code (`.mcp.json`). Restart your agent after
+setup. Codex must trust this project to load its local configuration; Claude Code
+may ask you to approve the project MCP server. Ensure `codegraph` is on the PATH
+of the terminal or IDE launching the agent. No global agent configuration or
+automatic prompt hooks are required.
+
+```bash
+# Works immediately in a terminal or a subagent without MCP access
+CODEGRAPH_TELEMETRY=0 codegraph explore "ComputeGroupBalances CreateSettlement" --max-files 5
+
+# Refresh before CLI queries after source edits; MCP watches while running
+CODEGRAPH_TELEMETRY=0 codegraph sync
+```
+
+MCP usage has telemetry disabled. Use `CODEGRAPH_TELEMETRY=0` for CLI commands too.
+The generated `.codegraph/` directory stays local and is excluded from Git and
+Docker build contexts. Each developer builds their own index. Treat graph results
+as navigation hints: caller lists can miss real calls, and frontend/backend
+connections or framework behavior still require source inspection and tests.
+
 ### Environment Variables
 
 | Variable | Default | Description |

@@ -1,0 +1,2 @@
+# Local code index: never send source snapshots or index data to Docker builds.
+.codegraph/

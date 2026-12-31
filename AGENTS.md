@@ -27,6 +27,17 @@ make build
 
 ## Topic Index (Where to Read Before Touching Code)
 
+CodeGraph is available as an optional navigation aid when a local `.codegraph/`
+index exists. Use the `codegraph_explore` MCP tool or
+`rtk proxy env CODEGRAPH_TELEMETRY=0 codegraph explore "<symbols or question>" --max-files 5`.
+Choose it when tracing related symbols would help; ordinary search remains available.
+Cross-check caller lists and paths against source or language-server references
+before changing code: missing graph edges do not prove a function is unused.
+Search for relevant tests independently; graph test associations may be incomplete.
+Run `rtk proxy env CODEGRAPH_TELEMETRY=0 codegraph sync` after edits when using the CLI;
+live updates run only while the MCP server is watching. See the
+[setup instructions](README.md#codegraph-optional) for installation and initialization.
+
 Read only the doc(s) relevant to your task instead of loading the entire repository:
 
 | Task Area | Read First | Key Source Files |
