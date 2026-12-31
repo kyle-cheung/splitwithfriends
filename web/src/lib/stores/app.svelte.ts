@@ -193,6 +193,8 @@ export class AppStore {
   authChecked = $state(false);
   authProviders = $state<AuthProvidersResponse>({ google: false, password: true });
   groups = $state<Group[]>([]);
+  /** False until this session's groups have been fetched, so an empty list can be trusted */
+  groupsLoaded = $state(false);
   activeGroupId = $state<string | null>(null);
   members = $state<GroupMember[]>([]);
   expenses = $state<Expense[]>([]);
@@ -309,6 +311,7 @@ export class AppStore {
     }
     this.user = null;
     this.groups = [];
+    this.groupsLoaded = false;
     this.activeGroupId = null;
     writeSavedGroupId(null);
     this.resetGroupData();
@@ -328,6 +331,7 @@ export class AppStore {
   async loadGroups(preferredGroupId?: string | null): Promise<Group[]> {
     const res = await api.groups.list();
     this.groups = res.groups;
+    this.groupsLoaded = true;
 
     const candidates = [
       preferredGroupId ?? null,

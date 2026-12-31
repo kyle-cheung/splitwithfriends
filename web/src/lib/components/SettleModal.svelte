@@ -9,6 +9,7 @@
     getCurrencyInfo,
     minorToInputString,
     parseToMinor,
+    amountPlaceholder,
   } from '../currency';
   import { memberNetMinor } from '../payments';
   import type {
@@ -603,7 +604,7 @@
               type="text"
               inputmode={currencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
               class="sm-amount-input mono-num"
-              placeholder={currencyInfo.decimals === 0 ? '0' : '0.00'}
+              placeholder={amountPlaceholder(currencyInfo.code)}
               autocomplete="off"
               aria-invalid={Boolean(amountValidationError)}
               aria-describedby={amountValidationError ? 'sm-amount-error' : undefined}

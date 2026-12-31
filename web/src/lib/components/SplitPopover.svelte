@@ -6,6 +6,7 @@
     getCurrencyInfo,
     minorToInputString,
     parseToMinor,
+    amountPlaceholder,
   } from '../currency';
   import type {
     DefaultSplitType,
@@ -775,7 +776,7 @@
 
   let currencyInfo = $derived(getCurrencyInfo(currency));
   let currencySymbol = $derived(currencyInfo.symbol.trim());
-  let exactPlaceholder = $derived(currencyInfo.decimals === 0 ? '0' : '0.00');
+  let exactPlaceholder = $derived(amountPlaceholder(currencyInfo.code));
 
   let exactStatusClass = $derived(
     exactParsed.hasInvalidInput

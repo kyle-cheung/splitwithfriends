@@ -18,6 +18,8 @@ export interface User {
   email: string;
   payment_method: PaymentMethod;
   payment_handle: string;
+  /** ISO 4217 code that prefills groups this user creates. */
+  default_currency: string;
   created_at: string;
 }
 
@@ -428,12 +430,14 @@ export interface RegisterPayload {
   password: string;
   payment_method?: PaymentMethod;
   payment_handle?: string;
+  default_currency?: string;
 }
 
 export interface UpdateProfilePayload {
   name?: string;
   payment_method?: PaymentMethod;
   payment_handle?: string;
+  default_currency?: string;
 }
 
 export interface CreateGroupPayload {

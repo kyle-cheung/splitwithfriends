@@ -20,6 +20,9 @@ var (
 	ErrExpenseForbidden          = errors.New("user is not a member of this group")
 	ErrCurrencyNotAllowed        = errors.New("currency is not allowed for this group")
 	ErrCannotBulkConvertItemized = errors.New("cannot bulk change split_type on itemized expenses")
+	// ErrCurrencyPrecisionMismatch: bulk currency changes keep the stored *_minor integers,
+	// so they may only switch between currencies with the same decimal places.
+	ErrCurrencyPrecisionMismatch = errors.New("cannot bulk change to a currency with different decimal places")
 )
 
 // CurrencyNotAllowedError reports a currency that is not enabled in group.available_currencies.
@@ -1004,6 +1007,12 @@ func (s *Store) BulkUpdateExpenses(ctx context.Context, groupID string, patch Bu
 				return nil, err
 			}
 		}
+		// Removing FX re-derives the settle amount above, so only kept amounts need matching decimals.
+		fxRemoved := orig.PaidCurrency != orig.SettleCurrency && exp.PaidCurrency == exp.SettleCurrency
+		if !sameCurrencyDecimals(orig.PaidCurrency, exp.PaidCurrency) ||
+			(!fxRemoved && !sameCurrencyDecimals(orig.SettleCurrency, exp.SettleCurrency)) {
+			return nil, ErrCurrencyPrecisionMismatch
+		}
 		if patch.PaidByMemberID != nil {
 			exp.PaidByMemberID = *patch.PaidByMemberID
 		}
@@ -1630,4 +1639,12 @@ func parseStoreTimeString(s string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("unrecognized timestamp format %q", s)
+}
+
+// sameCurrencyDecimals reports whether amounts stored in minor units of currency a mean
+// the same thing in currency b (unknown codes are left to currency validation).
+func sameCurrencyDecimals(a, b string) bool {
+	infoA, okA := domain.LookupCurrency(a)
+	infoB, okB := domain.LookupCurrency(b)
+	return !okA || !okB || infoA.Decimals == infoB.Decimals
 }

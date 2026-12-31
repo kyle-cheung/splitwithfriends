@@ -19,6 +19,8 @@ export interface LegalConfig {
   activeAIProvider: ActiveAIProvider;
   /** Set to true if the production domain is proxied through Cloudflare. */
   cloudflareProxied: boolean;
+  /** Set to true if Cloudflare Web Analytics is enabled for the production domain. */
+  cloudflareWebAnalytics: boolean;
 }
 
 export const LEGAL_CONFIG: LegalConfig = {
@@ -26,7 +28,7 @@ export const LEGAL_CONFIG: LegalConfig = {
   operatorLegalName: 'Kyle Cheung',
   contactEmail: 'support@receiptclub.app',
   domain: 'receiptclub.app',
-  effectiveDate: 'December 29, 2026',
+  effectiveDate: 'December 30, 2026',
   governingLaw: 'California, United States',
   courtLocation: 'San Francisco, California',
   hostingRegion: 'United States (Railway US West)',
@@ -34,6 +36,7 @@ export const LEGAL_CONFIG: LegalConfig = {
   backupRetention: 'up to 7 days',
   activeAIProvider: 'both',
   cloudflareProxied: true,
+  cloudflareWebAnalytics: true,
 };
 
 const PLACEHOLDER_RE = /\[[A-Z_]{4,}\]/;

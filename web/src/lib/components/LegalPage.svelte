@@ -15,7 +15,6 @@
   let { page, onNavigateHome, onNavigateLegal }: Props = $props();
 
   let thirdPartyHost = $state(false);
-  let previousTitle = '';
 
   function scrollToCurrentTarget(): void {
     if (typeof window === 'undefined') return;
@@ -32,7 +31,6 @@
   }
 
   onMount(() => {
-    previousTitle = document.title;
     thirdPartyHost = isThirdPartyHost();
     void tick().then(scrollToCurrentTarget);
 
@@ -42,9 +40,6 @@
     window.addEventListener('hashchange', handleHashChange);
     return () => {
       window.removeEventListener('hashchange', handleHashChange);
-      if (previousTitle) {
-        document.title = previousTitle;
-      }
     };
   });
 

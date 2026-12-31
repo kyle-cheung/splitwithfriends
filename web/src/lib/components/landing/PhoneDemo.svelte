@@ -5,7 +5,11 @@
   import ExpenseTable from '../ExpenseTable.svelte';
   import Icon from '../Icon.svelte';
   import QuickAddBar from '../QuickAddBar.svelte';
-  import type { LandingDemoStore } from '../../landing/demoStore.svelte';
+  import {
+    LANDING_SCENARIO_IDS,
+    type LandingDemoStore,
+    type LandingScenarioId,
+  } from '../../landing/demoStore.svelte';
   import { prefersReducedMotion } from '../../landing/maps';
   import type {
     CreateExpensePayload,
@@ -29,14 +33,11 @@
   interface Props {
     store: LandingDemoStore;
     stacked?: boolean;
-    onSaveCustomClub?: (clubName: string) => void;
+    /** True from the first scripted tap until the visitor takes over, including gaps between scenarios */
+    playing?: boolean;
   }
 
-  let {
-    store,
-    stacked = false,
-    onSaveCustomClub,
-  }: Props = $props();
+  let { store, stacked = false, playing = $bindable(false) }: Props = $props();
 
   let phoneEl = $state<HTMLElement | null>(null);
   let screenEl = $state<HTMLDivElement | null>(null);
@@ -53,16 +54,17 @@
 
   // Guided fingertip choreography state
   const STOP = Symbol('demo-stop');
+  const SCENARIO_HOLD_MS = 1800;
   let abortToken = 0;
   const pendingWaits = new Map<ReturnType<typeof setTimeout>, (reason: unknown) => void>();
-  let playing = $state(false);
   let tipVisible = $state(false);
   let tipDown = $state(false);
   let tipInstant = $state(false);
   let tipX = $state(268);
   let tipY = $state(580);
-  let seenScenarios = new Set<string>();
-  let playingScenarioId: string | null = null;
+  // Off once the visitor takes over, so looping back can't reset a scenario they edited. Play turns it on again.
+  let looping = !prefersReducedMotion();
+  const seenScenarios = new Set<LandingScenarioId>();
   let lastWindowKeydownAt = 0;
   let swapTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -72,14 +74,6 @@
       : null,
   );
 
-  let scenarioEmoji = $derived.by(() => {
-    const fromStore = (store as { scenarioEmoji?: string }).scenarioEmoji;
-    if (fromStore) return fromStore;
-    if (store.scenarioId === 'tokyo') return '🗼';
-    if (store.scenarioId === 'night') return '🍸';
-    return '✨';
-  });
-
   let memberNamesSubtitle = $derived(
     store.members.map((m) => m.display_name).join(', '),
   );
@@ -87,10 +81,6 @@
   let hasOpenOverlay = $derived(
     balancesSheetOpen || inspectedExpense !== null,
   );
-
-  function setDemoStatus(next: 'playing' | 'interactive'): void {
-    playing = next === 'playing';
-  }
 
   function clearFauxClasses(): void {
     if (!screenEl) return;
@@ -118,17 +108,23 @@
     pendingWaits.clear();
   }
 
-  export function cancelAutoplay(): void {
-    if (!playing && !tipVisible) return;
+  /** Stops the loop where it is and hands the phone to the visitor. */
+  export function pauseDemo(): void {
+    if (!playing) return;
     abortRun();
+    clearSwap();
     tipVisible = false;
     tipDown = false;
     clearFauxClasses();
-    if (playing) {
-      if (playingScenarioId) seenScenarios.add(playingScenarioId);
-      playingScenarioId = null;
-      setDemoStatus('interactive');
-    }
+    seenScenarios.add(store.scenarioId);
+    playing = false;
+    looping = false;
+  }
+
+  function clearSwap(): void {
+    if (swapTimer !== null) clearTimeout(swapTimer);
+    swapTimer = null;
+    swapping = false;
   }
 
   function wait(ms: number, token: number): Promise<void> {
@@ -268,23 +264,17 @@
     }
   }
 
-  async function runChoreography(options: { force?: boolean; initialDelayMs?: number } = {}): Promise<void> {
-    const { force = false, initialDelayMs = 880 } = options;
-    if (!force && prefersReducedMotion()) {
-      setDemoStatus('interactive');
-      return;
-    }
-
+  /** Plays the scripted taps for the current scenario, then moves on to the next one. */
+  async function runChoreography(initialDelayMs: number): Promise<void> {
     const demoAction = store.demoAction;
-    if (!demoAction || !screenEl) {
-      setDemoStatus('interactive');
+    if (!screenEl) {
+      playing = false;
       return;
     }
 
     abortRun();
     const token = abortToken;
-    playingScenarioId = store.scenarioId;
-    setDemoStatus('playing');
+    playing = true;
     resetDemoSurface();
     clearFauxClasses();
     await tick();
@@ -386,58 +376,72 @@
         clickEl: true,
       });
 
-      // Glide fingertip away and hand control cleanly to the visitor
+      // Glide fingertip away and leave the result on screen long enough to read
       const endRest = tipRestPoint();
       await moveTipTo(endRest.x - 12, endRest.y + 12, token, 480);
       tipVisible = false;
-      seenScenarios.add(playingScenarioId ?? store.scenarioId);
-      playingScenarioId = null;
-      setDemoStatus('interactive');
+      seenScenarios.add(store.scenarioId);
+
+      if (!looping) {
+        playing = false;
+        return;
+      }
+      await wait(SCENARIO_HOLD_MS, token);
+      startScenario(nextScenarioId(store.scenarioId));
     } catch (err) {
       if (err !== STOP) throw err;
+      // A missing demo target stops the current run itself; an aborted run was already handled.
+      if (token === abortToken) {
+        tipVisible = false;
+        playing = false;
+      }
     } finally {
       // A superseded run must not strip the press/focus classes the newer run just applied.
       if (token === abortToken) clearFauxClasses();
     }
   }
 
-  export function replayDemo(): void {
-    cancelAutoplay();
-    resetDemoSurface();
-    if (store.scenarioId === 'custom') {
-      store.switchScenario(store.mapScene, { reset: true });
-    } else {
-      store.resetScenario(store.scenarioId);
-    }
-    if (swapTimer !== null) clearTimeout(swapTimer);
-    swapping = true;
-    swapTimer = setTimeout(() => {
-      swapping = false;
-      swapTimer = null;
-      void runChoreography({ force: true, initialDelayMs: 480 });
-    }, 180);
+  function nextScenarioId(id: LandingScenarioId): LandingScenarioId {
+    const index = LANDING_SCENARIO_IDS.indexOf(id);
+    return LANDING_SCENARIO_IDS[(index + 1) % LANDING_SCENARIO_IDS.length];
   }
 
-  export function onScenarioChanged(autoPlay: boolean): void {
-    cancelAutoplay();
+  /** Crossfades to a freshly seeded scenario and plays it. */
+  function startScenario(id: LandingScenarioId): void {
+    abortRun();
+    clearSwap();
+    tipVisible = false;
+    tipDown = false;
     resetDemoSurface();
-    if (swapTimer !== null) clearTimeout(swapTimer);
+    store.switchScenario(id, { reset: true });
+    playing = true;
     swapping = true;
     swapTimer = setTimeout(() => {
-      swapping = false;
-      swapTimer = null;
+      clearSwap();
       if (listEl) listEl.scrollTop = 0;
-      const shouldPlay =
-        autoPlay &&
-        store.demoAction !== null &&
-        !seenScenarios.has(store.scenarioId) &&
-        !prefersReducedMotion();
-      if (shouldPlay) {
-        void runChoreography({ force: false, initialDelayMs: 480 });
-      } else {
-        setDemoStatus('interactive');
-      }
+      void runChoreography(480);
     }, 220);
+  }
+
+  export function replayDemo(): void {
+    looping = !prefersReducedMotion();
+    startScenario(store.scenarioId);
+  }
+
+  /**
+   * Picking a scenario keeps the loop going from there. Once the visitor has taken over, an unseen
+   * scenario plays once, and a seen one opens as they left it, with any expenses they added.
+   */
+  export function selectScenario(id: LandingScenarioId): void {
+    if (store.scenarioId === id) return;
+    if (!prefersReducedMotion() && (playing || !seenScenarios.has(id))) {
+      startScenario(id);
+      return;
+    }
+    pauseDemo();
+    resetDemoSurface();
+    store.switchScenario(id);
+    if (listEl) listEl.scrollTop = 0;
   }
 
   // Real component mutation handlers wired directly to the isolated demo store
@@ -490,7 +494,7 @@
   // Drag-down-to-dismiss handle for Balances & Inspector sheets
   function handleSheetDragStart(e: PointerEvent, closeFn: () => void): void {
     if (e.button !== 0) return;
-    cancelAutoplay(); // a handle drag never scrolls the page (touch-action: none) and may not end in a click
+    pauseDemo(); // a handle drag never scrolls the page (touch-action: none) and may not end in a click
     const startY = e.clientY;
     const zoom = frameZoom();
     sheetDragging = true;
@@ -551,13 +555,12 @@
         // so programmatic modal autofocus during autoplay never cancels the demo.
         if (Date.now() - lastWindowKeydownAt > 140) return;
       }
-      cancelAutoplay();
+      pauseDemo();
     };
 
     const takeoverEvents: Array<keyof HTMLElementEventMap> = [
       'pointerdown',
       'keydown',
-      'wheel',
       'click',
       'focusin',
     ];
@@ -568,11 +571,7 @@
     }
 
     const startInitial = () => {
-      if (!prefersReducedMotion()) {
-        void runChoreography({ force: false, initialDelayMs: 900 });
-      } else {
-        setDemoStatus('interactive');
-      }
+      if (!prefersReducedMotion()) void runChoreography(900);
     };
 
     const onVisibility = () => {
@@ -643,26 +642,12 @@
       <header class="phone-gh">
         <div class="phone-gh-title">
           <strong class="phone-gh-heading">
-            <span class="phone-gh-emoji" aria-hidden="true">{scenarioEmoji}</span>
+            <span class="phone-gh-emoji" aria-hidden="true">{store.scenarioEmoji}</span>
             <span class="phone-gh-name">{store.group.name}</span>
           </strong>
           <span>{memberNamesSubtitle}</span>
         </div>
       </header>
-
-      {#if store.scenarioId === 'custom'}
-        <div class="phone-custom-bar">
-          <span class="phone-custom-note">Club ready</span>
-          <button
-            type="button"
-            class="phone-custom-cta"
-            onclick={() => onSaveCustomClub?.(store.group.name)}
-          >
-            <span>Save &amp; invite friends</span>
-            <Icon name="arrow-right" size={12} strokeWidth={2.1} />
-          </button>
-        </div>
-      {/if}
 
       <QuickAddBar
         bind:this={quickAddRef}
@@ -691,9 +676,7 @@
           hotkeysActive={false}
           inspectedExpenseId={inspectedExpenseId}
           highlightExpenseId={store.lastAddedExpenseId}
-          emptyHint={store.scenarioId === 'custom'
-            ? 'Create a free account to add your first expense and invite friends.'
-            : 'Tap + Add expense below — balances update automatically.'}
+          emptyHint="Tap + Add expense below — balances update automatically."
           onRowClick={handleInspectExpense}
           onToggleSelect={() => {}}
           onToggleSelectAll={() => {}}
@@ -708,13 +691,7 @@
           type="button"
           class="phone-dock-add"
           data-demo="qa-trigger"
-          onclick={() => {
-            if (store.scenarioId === 'custom') {
-              onSaveCustomClub?.(store.group.name);
-              return;
-            }
-            void quickAddRef?.openSheet();
-          }}
+          onclick={() => void quickAddRef?.openSheet()}
         >
           <Icon name="plus" size={15} strokeWidth={2.2} />
           <span>Add expense</span>
@@ -833,7 +810,7 @@
       <div
         class="phone-toast {hasOpenOverlay ? 'above-sheet' : ''} kind-{store.toast.kind}"
         role="status"
-        aria-live="polite"
+        aria-live={playing ? 'off' : 'polite'}
       >
         <span class="phone-toast-icon" aria-hidden="true">
           {#if store.toast.kind === 'error'}
@@ -1140,69 +1117,22 @@
     transform: scale(0.96);
   }
 
-  .phone-custom-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 7px 14px;
-    background: var(--bg-sidebar);
-    border-bottom: 1px solid var(--border-hairline);
-    flex-shrink: 0;
-  }
-
-  .phone-custom-note {
-    font-size: 11px;
-    color: var(--ink-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .phone-custom-cta {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 4px 9px;
-    border-radius: 999px;
-    background: var(--ink-primary);
-    color: var(--ink-inverse);
-    font-size: 11px;
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-    transition: background 120ms ease, transform 120ms ease;
-  }
-
-  .phone-custom-cta:hover {
-    background: var(--action-primary-hover);
-  }
-
-  .phone-custom-cta:active {
-    transform: scale(0.97);
-  }
-
   .phone-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     padding-bottom: 10px;
     scrollbar-width: none;
-    overscroll-behavior: contain;
   }
 
   /*
-   * Stacked, the phone fills most of the screen, so its scrollers must not trap a swipe meant for the page.
-   * While the demo plays, swipes always scroll the page (scripted scrolling still works on overflow: hidden).
-   * Afterwards the visitor can scroll inside, and the page takes over at either end.
+   * The phone's scrollers must not trap a swipe or wheel meant for the page. While the demo plays, scrolling
+   * always moves the page (scripted scrolling still works on overflow: hidden). Afterwards the visitor can
+   * scroll inside, and the page takes over at either end.
    */
-  .phone-frame.is-stacked .phone-list {
-    overscroll-behavior: auto;
-  }
-
-  .phone-frame.is-stacked.is-playing .phone-list,
-  .phone-frame.is-stacked.is-playing :global(.bp-scroll),
-  .phone-frame.is-stacked.is-playing :global(.qa-sheet-body) {
+  .phone-frame.is-playing .phone-list,
+  .phone-frame.is-playing :global(.bp-scroll),
+  .phone-frame.is-playing :global(.qa-sheet-body) {
     overflow: hidden;
   }
 

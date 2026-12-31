@@ -28,7 +28,7 @@ func setupFXTestRouter(t *testing.T, st *store.Store, fxSvc *fx.Service) (http.H
 func authTokenForTest(t *testing.T, authSvc *auth.Service, name, email string) (*domain.User, string) {
 	t.Helper()
 	ctx := context.Background()
-	u, err := authSvc.CreateUser(ctx, name, email, "password123", "", "")
+	u, err := authSvc.CreateUser(ctx, name, email, "password123", "", "", "")
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", email, err)
 	}

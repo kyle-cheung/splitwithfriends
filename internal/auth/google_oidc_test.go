@@ -250,7 +250,7 @@ func TestService_FindOrCreateOAuthUserAndSSOOnlyPasswordGuard(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Brand-new Google user creates SSO-only account (empty password_hash).
-	res1, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-100", "NewUser@Example.com", "New User")
+	res1, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-100", "NewUser@Example.com", "New User", "")
 	if err != nil {
 		t.Fatalf("FindOrCreateOAuthUser new: %v", err)
 	}
@@ -270,7 +270,7 @@ func TestService_FindOrCreateOAuthUserAndSSOOnlyPasswordGuard(t *testing.T) {
 	}
 
 	// 2. Returning Google user by subject returns same user with created=false.
-	res2, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-100", "newuser@example.com", "New User")
+	res2, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-100", "newuser@example.com", "New User", "")
 	if err != nil {
 		t.Fatalf("FindOrCreateOAuthUser returning: %v", err)
 	}
@@ -279,13 +279,13 @@ func TestService_FindOrCreateOAuthUserAndSSOOnlyPasswordGuard(t *testing.T) {
 	}
 
 	// 2b. A DIFFERENT Google subject claiming the same email MUST be rejected with ErrOAuthAccountConflict.
-	if _, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-evil-999", "newuser@example.com", "Evil"); !errors.Is(err, ErrOAuthAccountConflict) {
+	if _, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-evil-999", "newuser@example.com", "Evil", ""); !errors.Is(err, ErrOAuthAccountConflict) {
 		t.Fatalf("expected ErrOAuthAccountConflict for conflicting Google sub, got %v", err)
 	}
 
 	// 3. Existing unverified password user with matching verified email gets linked AND scrubbed
 	//    to prevent pre-account takeover (clears password, payout details, sessions, and API tokens).
-	localUser, err := svc.CreateUser(ctx, "Existing Local", "local@example.com", "secret123", "venmo", "@local-prehijack")
+	localUser, err := svc.CreateUser(ctx, "Existing Local", "local@example.com", "secret123", "venmo", "@local-prehijack", "")
 	if err != nil {
 		t.Fatalf("CreateUser local: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestService_FindOrCreateOAuthUserAndSSOOnlyPasswordGuard(t *testing.T) {
 		t.Fatalf("CreateAPIToken local: %v", err)
 	}
 
-	res3, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-200", "local@example.com", "Google Name")
+	res3, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-200", "local@example.com", "Google Name", "")
 	if err != nil {
 		t.Fatalf("FindOrCreateOAuthUser link existing: %v", err)
 	}
@@ -322,7 +322,7 @@ func TestService_FindOrCreateOAuthUserAndSSOOnlyPasswordGuard(t *testing.T) {
 	}
 
 	// Subsequent sign-in with the linked Google subject is a normal returning login (LinkedFromPassword=false).
-	res4, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-200", "local@example.com", "Google Name")
+	res4, err := svc.FindOrCreateOAuthUser(ctx, "google", "sub-200", "local@example.com", "Google Name", "")
 	if err != nil {
 		t.Fatalf("FindOrCreateOAuthUser returning after link: %v", err)
 	}

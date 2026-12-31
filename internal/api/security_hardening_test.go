@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -504,6 +505,85 @@ func TestSecurityHardening_RouterRateLimitAndSecurityHeaders(t *testing.T) {
 	assertSecurityHeaders("429 /api/v1/join", got429.Header())
 }
 
+func TestSecurityHardening_ContentSecurityPolicyAllowlist(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	distFS := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><html><body>SPA</body></html>")},
+	}
+	router := NewRouter(st, config.Config{AppEnv: "test"}, distFS)
+
+	rec := doJSONReq(t, router, http.MethodGet, "/", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / expected 200, got %d", rec.Code)
+	}
+
+	csp := rec.Header().Get("Content-Security-Policy")
+	if csp == "" {
+		t.Fatalf("missing Content-Security-Policy header")
+	}
+
+	directives := make(map[string][]string)
+	for _, raw := range strings.Split(csp, ";") {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		fields := strings.Fields(part)
+		name := strings.ToLower(fields[0])
+		if _, dup := directives[name]; dup {
+			t.Fatalf("duplicate CSP directive %q in %q", name, csp)
+		}
+		directives[name] = fields[1:]
+	}
+
+	wantDirectives := map[string][]string{
+		"default-src":     {"'self'"},
+		"script-src":      {"'self'", "https://static.cloudflareinsights.com"},
+		"style-src":       {"'self'", "'unsafe-inline'", "https://fonts.googleapis.com"},
+		"font-src":        {"'self'", "https://fonts.gstatic.com"},
+		"img-src":         {"'self'", "data:", "blob:"},
+		"connect-src":     {"'self'", "https://cloudflareinsights.com"},
+		"frame-ancestors": {"'none'"},
+		"base-uri":        {"'self'"},
+		"object-src":      {"'none'"},
+	}
+
+	if len(directives) != len(wantDirectives) {
+		t.Fatalf("unexpected CSP directive count: got %d (%v), want %d", len(directives), directives, len(wantDirectives))
+	}
+
+	for name, wantTokens := range wantDirectives {
+		gotTokens, ok := directives[name]
+		if !ok {
+			t.Fatalf("missing CSP directive %q in %q", name, csp)
+		}
+		if !slices.Equal(gotTokens, wantTokens) {
+			t.Fatalf("CSP %s = %v, want exact %v", name, gotTokens, wantTokens)
+		}
+	}
+
+	// Guard against accidental wildcards or overly broad scheme/inline sources on script-src & connect-src.
+	for _, name := range []string{"default-src", "script-src", "connect-src"} {
+		for _, tok := range directives[name] {
+			lower := strings.ToLower(tok)
+			if strings.Contains(lower, "*") {
+				t.Fatalf("CSP %s must not contain wildcard token %q", name, tok)
+			}
+			if lower == "https:" || lower == "http:" || lower == "data:" || lower == "blob:" {
+				t.Fatalf("CSP %s must not allow broad scheme token %q", name, tok)
+			}
+			if lower == "'unsafe-inline'" || lower == "'unsafe-eval'" {
+				t.Fatalf("CSP %s must not allow unsafe token %q", name, tok)
+			}
+		}
+	}
+}
+
 func TestSecurityHardening_RedactLogPath(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -573,7 +653,7 @@ func TestSecurityHardening_UnknownEmailLoginUsesConstantTimeDummyBcrypt(t *testi
 	t.Cleanup(func() { _ = st.Close() })
 
 	authSvc := auth.NewService(st)
-	if _, err := authSvc.CreateUser(context.Background(), "Alice", "alice@example.com", "password123", "", ""); err != nil {
+	if _, err := authSvc.CreateUser(context.Background(), "Alice", "alice@example.com", "password123", "", "", ""); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

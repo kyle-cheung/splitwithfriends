@@ -4,21 +4,22 @@
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
-  import { CURRENCY_LIST, getCurrencyInfo } from '../currency';
+  import { CURRENCY_OPTIONS, getCurrencyInfo } from '../currency';
   import { inferGroupEmoji } from '../groupEmoji';
   import { appState, extractErrorMessage } from '../stores/app.svelte';
   import type { DefaultSplitType, Group } from '../types';
 
   interface Props {
     open: boolean;
-    initialName?: string;
+    /** Expense typed on the landing page, waiting for a group to go in */
+    pendingExpense?: string;
     onClose: () => void;
     onCreated?: (group: Group) => void;
   }
 
-  let { open, initialName = '', onClose, onCreated }: Props = $props();
+  let { open, pendingExpense = '', onClose, onCreated }: Props = $props();
 
-  const QUICK_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'JPY', 'CHF', 'KRW', 'VND'];
+  const COMMON_CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'JPY', 'CHF', 'KRW', 'VND'];
   const SPLIT_MODES: Array<{ value: DefaultSplitType; label: string }> = [
     { value: 'equal', label: 'Equal' },
     { value: 'exact', label: 'Exact' },
@@ -30,6 +31,12 @@
   let customEmoji = $state('');
   let emojiPickerOpen = $state(false);
   let emojiTriggerEl = $state<HTMLButtonElement | null>(null);
+  // New groups start in the creator's home currency, which also leads the quick-pick tags.
+  let userCurrency = $derived(appState.user?.default_currency || 'USD');
+  let quickCurrencies = $derived([
+    userCurrency,
+    ...COMMON_CURRENCIES.filter((code) => code !== userCurrency),
+  ]);
   let defaultCurrency = $state('USD');
   let availableCurrencies = $state<string[]>(['USD']);
   let extraCurrencyCodes = $state<string[]>([]);
@@ -42,18 +49,13 @@
   let submitting = $state(false);
   let errorMessage = $state('');
 
-  const allCurrencyOptions: PopoverSelectOption[] = CURRENCY_LIST.map((c) => ({
-    value: c.code,
-    label: c.code,
-    sublabel: c.name,
-    badge: c.symbol.trim(),
-  }));
+  const allCurrencyOptions = CURRENCY_OPTIONS;
 
   let displayedCurrencyTags = $derived.by(() => {
     const extras = [defaultCurrency, ...extraCurrencyCodes].filter(
-      (code) => !QUICK_CURRENCIES.includes(code),
+      (code) => !quickCurrencies.includes(code),
     );
-    const codes = [...QUICK_CURRENCIES, ...Array.from(new Set(extras))];
+    const codes = [...quickCurrencies, ...Array.from(new Set(extras))];
     return codes.map((code) => {
       const info = getCurrencyInfo(code);
       const sym = info.symbol.trim();
@@ -90,8 +92,8 @@
     name = '';
     customEmoji = '';
     emojiPickerOpen = false;
-    defaultCurrency = 'USD';
-    availableCurrencies = ['USD'];
+    defaultCurrency = userCurrency;
+    availableCurrencies = [userCurrency];
     extraCurrencyCodes = [];
     defaultSplitType = 'equal';
     advancedOpen = false;
@@ -104,10 +106,6 @@
   $effect(() => {
     if (open && !wasOpen) {
       resetForm();
-      const prefill = initialName.trim().slice(0, 80);
-      if (prefill) {
-        name = prefill;
-      }
     } else if (!open && wasOpen) {
       emojiPickerOpen = false;
     }
@@ -126,7 +124,7 @@
       availableCurrencies = [code, ...availableCurrencies.filter((c) => c !== code)];
     }
 
-    if (!QUICK_CURRENCIES.includes(code) && !extraCurrencyCodes.includes(code)) {
+    if (!quickCurrencies.includes(code) && !extraCurrencyCodes.includes(code)) {
       extraCurrencyCodes = [...extraCurrencyCodes, code];
     }
   }
@@ -141,7 +139,7 @@
   }
 
   function addCurrencyFromSelect(code: string): void {
-    if (!QUICK_CURRENCIES.includes(code) && !extraCurrencyCodes.includes(code)) {
+    if (!quickCurrencies.includes(code) && !extraCurrencyCodes.includes(code)) {
       extraCurrencyCodes = [...extraCurrencyCodes, code];
     }
     if (!availableCurrencies.includes(code)) {
@@ -292,7 +290,9 @@
   {open}
   {onClose}
   title="Create group"
-  subtitle="Name your group, pick a currency, and add friends."
+  subtitle={pendingExpense
+    ? `Who’s splitting “${pendingExpense}”? Name the group and add your friends.`
+    : 'Name your group, pick a currency, and add friends.'}
   size="md"
 >
   <form id="create-group-form" class="cg-form" onsubmit={handleSubmit} novalidate>

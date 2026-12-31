@@ -3,7 +3,7 @@
   import EmojiPickerPopover from './EmojiPickerPopover.svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
-  import { CURRENCY_LIST } from '../currency';
+  import { CURRENCY_OPTIONS } from '../currency';
   import { inferGroupEmoji, resolveGroupEmoji } from '../groupEmoji';
   import { buildMemberBadgeMap, FALLBACK_MEMBER_BADGE } from '../memberBadges';
   import {
@@ -34,12 +34,7 @@
     { value: 'percentage', label: 'Percentage', shortLabel: 'Percent' },
   ];
 
-  const allCurrencyOptions: PopoverSelectOption[] = CURRENCY_LIST.map((c) => ({
-    value: c.code,
-    label: c.code,
-    sublabel: c.name,
-    badge: c.symbol.trim(),
-  }));
+  const allCurrencyOptions = CURRENCY_OPTIONS;
 
   // Emoji Picker Popover state
   let emojiOpen = $state(false);

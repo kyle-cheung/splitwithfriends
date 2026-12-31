@@ -117,13 +117,15 @@ type Money struct {
 
 // User represents a registered account.
 type User struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Email         string    `json:"email"`
-	PasswordHash  string    `json:"-"`
-	PaymentMethod string    `json:"payment_method"`
-	PaymentHandle string    `json:"payment_handle"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Email         string `json:"email"`
+	PasswordHash  string `json:"-"`
+	PaymentMethod string `json:"payment_method"`
+	PaymentHandle string `json:"payment_handle"`
+	// DefaultCurrency prefills new groups the user creates (ISO 4217 code).
+	DefaultCurrency string    `json:"default_currency"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // APIToken represents a personal access token for programmatic/CLI/agent API access.

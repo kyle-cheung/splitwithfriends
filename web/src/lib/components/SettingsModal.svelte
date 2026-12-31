@@ -3,6 +3,7 @@
   import Modal from './Modal.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
   import { api } from '../api/client';
+  import { CURRENCY_OPTIONS } from '../currency';
   import {
     ALL_PAYMENT_METHOD_OPTIONS,
     appState,
@@ -36,6 +37,7 @@
   let name = $state('');
   let paymentMethod = $state<PaymentMethod>('');
   let paymentHandle = $state('');
+  let defaultCurrency = $state('USD');
   let savingProfile = $state(false);
   let profileError = $state('');
 
@@ -58,6 +60,7 @@
     name = appState.user.name;
     paymentMethod = appState.user.payment_method ?? '';
     paymentHandle = appState.user.payment_handle ?? '';
+    defaultCurrency = appState.user.default_currency || 'USD';
     profileError = '';
   }
 
@@ -117,6 +120,7 @@
         name: trimmed,
         payment_method: paymentMethod,
         payment_handle: paymentMethod ? paymentHandle.trim() : '',
+        default_currency: defaultCurrency,
       });
     } catch (err) {
       profileError = extractErrorMessage(err, 'Could not update profile.');
@@ -268,6 +272,20 @@
             <div class="readonly-value">{appState.user.email}</div>
           </div>
         {/if}
+
+        <div class="field">
+          <span class="field-label">Default currency</span>
+          <PopoverSelect
+            options={CURRENCY_OPTIONS}
+            value={defaultCurrency}
+            onSelect={(code) => (defaultCurrency = code)}
+            searchable
+            ariaLabel="Default currency"
+            disabled={savingProfile}
+            class="set-select-full"
+          />
+          <p class="field-help">New groups you create start in this currency.</p>
+        </div>
 
         <div class="divider"></div>
 

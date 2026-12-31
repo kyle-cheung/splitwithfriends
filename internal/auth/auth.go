@@ -183,7 +183,8 @@ func NewService(st *store.Store) *Service {
 }
 
 // CreateUser registers a new user account with validated fields and a bcrypt-hashed password.
-func (s *Service) CreateUser(ctx context.Context, name, email, password, paymentMethod, paymentHandle string) (*domain.User, error) {
+// An empty defaultCurrency falls back to domain.FallbackCurrency.
+func (s *Service) CreateUser(ctx context.Context, name, email, password, paymentMethod, paymentHandle, defaultCurrency string) (*domain.User, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, ErrInvalidName
@@ -204,6 +205,11 @@ func (s *Service) CreateUser(ctx context.Context, name, email, password, payment
 	}
 	paymentHandle = strings.TrimSpace(paymentHandle)
 
+	defaultCurrency, err := normalizeCurrencyOrFallback(defaultCurrency)
+	if err != nil {
+		return nil, err
+	}
+
 	passwordHash, err := HashPassword(password)
 	if err != nil {
 		return nil, err
@@ -211,25 +217,27 @@ func (s *Service) CreateUser(ctx context.Context, name, email, password, payment
 
 	now := time.Now().UTC().Truncate(time.Second)
 	user := &domain.User{
-		ID:            store.NewID("usr"),
-		Name:          name,
-		Email:         email,
-		PasswordHash:  passwordHash,
-		PaymentMethod: paymentMethod,
-		PaymentHandle: paymentHandle,
-		CreatedAt:     now,
+		ID:              store.NewID("usr"),
+		Name:            name,
+		Email:           email,
+		PasswordHash:    passwordHash,
+		PaymentMethod:   paymentMethod,
+		PaymentHandle:   paymentHandle,
+		DefaultCurrency: defaultCurrency,
+		CreatedAt:       now,
 	}
 
 	_, err = s.store.DB().ExecContext(
 		ctx,
-		`INSERT INTO users (id, name, email, password_hash, payment_method, payment_handle, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		user.ID,
 		user.Name,
 		user.Email,
 		user.PasswordHash,
 		user.PaymentMethod,
 		user.PaymentHandle,
+		user.DefaultCurrency,
 		formatTime(user.CreatedAt),
 	)
 	if err != nil {
@@ -251,7 +259,7 @@ func (s *Service) AuthenticateUser(ctx context.Context, email, password string) 
 
 	row := s.store.DB().QueryRowContext(
 		ctx,
-		`SELECT id, name, email, password_hash, payment_method, payment_handle, created_at
+		`SELECT id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at
 		 FROM users
 		 WHERE email = ?`,
 		email,
@@ -296,8 +304,10 @@ type OAuthUserResult struct {
 //       clears password_hash, payout details, active sessions, and revokes existing API tokens (LinkedFromPassword=true).
 //  3. Creates a new SSO-only user (empty password_hash) and links user_identities (Created=true).
 //
+// defaultCurrency only applies when a new user is created (empty -> domain.FallbackCurrency).
+//
 // Callers MUST verify email_verified == true from the OIDC provider before calling this method.
-func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerSubject, email, displayName string) (*OAuthUserResult, error) {
+func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerSubject, email, displayName, defaultCurrency string) (*OAuthUserResult, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider != "google" {
 		return nil, fmt.Errorf("unsupported oauth provider %q", provider)
@@ -320,6 +330,10 @@ func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerS
 	}
 	if len([]rune(displayName)) > 80 {
 		displayName = string([]rune(displayName)[:80])
+	}
+	defaultCurrency, err := normalizeCurrencyOrFallback(defaultCurrency)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := s.store.DB().BeginTx(ctx, nil)
@@ -351,7 +365,7 @@ func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerS
 		}
 		user, uErr := scanUser(tx.QueryRowContext(
 			ctx,
-			`SELECT id, name, email, password_hash, payment_method, payment_handle, created_at
+			`SELECT id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at
 			 FROM users
 			 WHERE id = ?`,
 			linkedUserID,
@@ -374,7 +388,7 @@ func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerS
 	// linked to a different subject for this provider, and reset unverified password/session/token/payout state.
 	existingUser, err := scanUser(tx.QueryRowContext(
 		ctx,
-		`SELECT id, name, email, password_hash, payment_method, payment_handle, created_at
+		`SELECT id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at
 		 FROM users
 		 WHERE email = ?`,
 		email,
@@ -460,24 +474,26 @@ func (s *Service) FindOrCreateOAuthUser(ctx context.Context, provider, providerS
 
 	// 3. Brand-new SSO-only user (empty password_hash).
 	user := &domain.User{
-		ID:            store.NewID("usr"),
-		Name:          displayName,
-		Email:         email,
-		PasswordHash:  "",
-		PaymentMethod: "",
-		PaymentHandle: "",
-		CreatedAt:     now,
+		ID:              store.NewID("usr"),
+		Name:            displayName,
+		Email:           email,
+		PasswordHash:    "",
+		PaymentMethod:   "",
+		PaymentHandle:   "",
+		DefaultCurrency: defaultCurrency,
+		CreatedAt:       now,
 	}
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO users (id, name, email, password_hash, payment_method, payment_handle, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		user.ID,
 		user.Name,
 		user.Email,
 		user.PasswordHash,
 		user.PaymentMethod,
 		user.PaymentHandle,
+		user.DefaultCurrency,
 		formatTime(user.CreatedAt),
 	); err != nil {
 		return nil, fmt.Errorf("insert oauth user: %w", err)
@@ -513,7 +529,7 @@ func (s *Service) GetUserByID(ctx context.Context, userID string) (*domain.User,
 
 	row := s.store.DB().QueryRowContext(
 		ctx,
-		`SELECT id, name, email, password_hash, payment_method, payment_handle, created_at
+		`SELECT id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at
 		 FROM users
 		 WHERE id = ?`,
 		userID,
@@ -529,7 +545,7 @@ func (s *Service) GetUserByID(ctx context.Context, userID string) (*domain.User,
 }
 
 // UpdateUserProfile updates a user's display name and payout preferences.
-func (s *Service) UpdateUserProfile(ctx context.Context, userID, name, paymentMethod, paymentHandle string) (*domain.User, error) {
+func (s *Service) UpdateUserProfile(ctx context.Context, userID, name, paymentMethod, paymentHandle, defaultCurrency string) (*domain.User, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, ErrUserNotFound
@@ -545,15 +561,20 @@ func (s *Service) UpdateUserProfile(ctx context.Context, userID, name, paymentMe
 		return nil, ErrInvalidPaymentMethod
 	}
 	paymentHandle = strings.TrimSpace(paymentHandle)
+	defaultCurrency, err := normalizeCurrency(defaultCurrency)
+	if err != nil {
+		return nil, err
+	}
 
 	res, err := s.store.DB().ExecContext(
 		ctx,
 		`UPDATE users
-		 SET name = ?, payment_method = ?, payment_handle = ?
+		 SET name = ?, payment_method = ?, payment_handle = ?, default_currency = ?
 		 WHERE id = ?`,
 		name,
 		paymentMethod,
 		paymentHandle,
+		defaultCurrency,
 		userID,
 	)
 	if err != nil {
@@ -574,7 +595,7 @@ func (s *Service) UpdateUserProfile(ctx context.Context, userID, name, paymentMe
 // UpdateUserProfileForSession updates a user's profile atomically only while the
 // authorizing browser session still exists and has not expired (closing the mid-request
 // TOCTOU window if the session is revoked by logout or first-time OAuth linking).
-func (s *Service) UpdateUserProfileForSession(ctx context.Context, userID, sessionTokenHash, name, paymentMethod, paymentHandle string) (*domain.User, error) {
+func (s *Service) UpdateUserProfileForSession(ctx context.Context, userID, sessionTokenHash, name, paymentMethod, paymentHandle, defaultCurrency string) (*domain.User, error) {
 	userID = strings.TrimSpace(userID)
 	sessionTokenHash = strings.TrimSpace(sessionTokenHash)
 	if userID == "" {
@@ -594,12 +615,16 @@ func (s *Service) UpdateUserProfileForSession(ctx context.Context, userID, sessi
 		return nil, ErrInvalidPaymentMethod
 	}
 	paymentHandle = strings.TrimSpace(paymentHandle)
+	defaultCurrency, err := normalizeCurrency(defaultCurrency)
+	if err != nil {
+		return nil, err
+	}
 
 	now := formatTime(time.Now().UTC())
 	res, err := s.store.DB().ExecContext(
 		ctx,
 		`UPDATE users
-		 SET name = ?, payment_method = ?, payment_handle = ?
+		 SET name = ?, payment_method = ?, payment_handle = ?, default_currency = ?
 		 WHERE id = ?
 		   AND EXISTS (
 		     SELECT 1 FROM sessions
@@ -608,6 +633,7 @@ func (s *Service) UpdateUserProfileForSession(ctx context.Context, userID, sessi
 		name,
 		paymentMethod,
 		paymentHandle,
+		defaultCurrency,
 		userID,
 		sessionTokenHash,
 		userID,
@@ -736,7 +762,7 @@ func (s *Service) LookupSession(ctx context.Context, sessionToken string) (user 
 	)
 	err = s.store.DB().QueryRowContext(
 		ctx,
-		`SELECT u.id, u.name, u.email, u.password_hash, u.payment_method, u.payment_handle, u.created_at,
+		`SELECT u.id, u.name, u.email, u.password_hash, u.payment_method, u.payment_handle, u.default_currency, u.created_at,
 		        s.csrf_token, s.expires_at
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
@@ -749,6 +775,7 @@ func (s *Service) LookupSession(ctx context.Context, sessionToken string) (user 
 		&u.PasswordHash,
 		&u.PaymentMethod,
 		&u.PaymentHandle,
+		&u.DefaultCurrency,
 		&createdAtRaw,
 		&csrfToken,
 		&expiresAtRaw,
@@ -1037,7 +1064,7 @@ func (s *Service) LookupAPIToken(ctx context.Context, plaintext string) (*domain
 	)
 	err := s.store.DB().QueryRowContext(
 		ctx,
-		`SELECT u.id, u.name, u.email, u.password_hash, u.payment_method, u.payment_handle, u.created_at,
+		`SELECT u.id, u.name, u.email, u.password_hash, u.payment_method, u.payment_handle, u.default_currency, u.created_at,
 		        t.id, t.user_id, t.name, t.token_prefix, t.scopes, t.last_used_at, t.created_at, t.revoked_at
 		 FROM api_tokens t
 		 JOIN users u ON u.id = t.user_id
@@ -1050,6 +1077,7 @@ func (s *Service) LookupAPIToken(ctx context.Context, plaintext string) (*domain
 		&u.PasswordHash,
 		&u.PaymentMethod,
 		&u.PaymentHandle,
+		&u.DefaultCurrency,
 		&userCreatedRaw,
 		&tok.ID,
 		&tok.UserID,
@@ -1108,6 +1136,23 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+// normalizeCurrency canonicalizes a supported ISO 4217 code ("cad" -> "CAD").
+func normalizeCurrency(code string) (string, error) {
+	info, ok := domain.LookupCurrency(code)
+	if !ok {
+		return "", fmt.Errorf("%w: %q", domain.ErrUnsupportedCurrency, code)
+	}
+	return info.Code, nil
+}
+
+// normalizeCurrencyOrFallback is normalizeCurrency with "" meaning domain.FallbackCurrency.
+func normalizeCurrencyOrFallback(code string) (string, error) {
+	if strings.TrimSpace(code) == "" {
+		return domain.FallbackCurrency, nil
+	}
+	return normalizeCurrency(code)
+}
+
 func scanUser(row rowScanner) (*domain.User, error) {
 	var (
 		u            domain.User
@@ -1120,6 +1165,7 @@ func scanUser(row rowScanner) (*domain.User, error) {
 		&u.PasswordHash,
 		&u.PaymentMethod,
 		&u.PaymentHandle,
+		&u.DefaultCurrency,
 		&createdAtRaw,
 	); err != nil {
 		return nil, err

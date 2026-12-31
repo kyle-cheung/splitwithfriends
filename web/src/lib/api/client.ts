@@ -708,15 +708,20 @@ export function getSharedExpense(token: string): Promise<SharedExpenseResponse> 
   return api.shared.get(token);
 }
 
-export function getGoogleAuthStartUrl(nextPath?: string): string {
+/**
+ * `currency` becomes the default currency if this Google sign-in creates a new account
+ * (existing accounts keep theirs).
+ */
+export function getGoogleAuthStartUrl(nextPath?: string, currency?: string): string {
   const safeNext =
     nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//')
       ? nextPath
       : '/';
-  if (safeNext === '/') {
-    return `${API_BASE}/auth/google/start`;
-  }
-  return `${API_BASE}/auth/google/start?next=${encodeURIComponent(safeNext)}`;
+  const params = new URLSearchParams();
+  if (safeNext !== '/') params.set('next', safeNext);
+  if (currency) params.set('currency', currency);
+  const query = params.toString();
+  return `${API_BASE}/auth/google/start${query ? `?${query}` : ''}`;
 }
 
 export function joinSharedExpense(

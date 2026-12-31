@@ -12,6 +12,7 @@
     getCurrencyInfo,
     minorToInputString,
     parseToMinor,
+    amountPlaceholder,
   } from '../currency';
   import { activePaymentsFor, includesFutureMembers, remainingShareMinor } from '../payments';
   import { extractErrorMessage, getPaymentMethodLabel } from '../stores/app.svelte';
@@ -743,7 +744,7 @@
                   type="text"
                   inputmode={editCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
                   class="ei-money-input mono-num {editAmountError ? 'is-invalid' : ''}"
-                  placeholder={editCurrencyInfo.decimals === 0 ? '0' : '0.00'}
+                  placeholder={amountPlaceholder(editCurrencyInfo.code)}
                   aria-invalid={editAmountError ? 'true' : undefined}
                   aria-describedby={editAmountError ? mobileAmountErrorId : undefined}
                 />

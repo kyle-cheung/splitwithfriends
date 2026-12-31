@@ -7,6 +7,7 @@
     getCurrencyInfo,
     minorToInputString,
     parseToMinor,
+    amountPlaceholder,
   } from '../currency';
   import {
     areAllMembersOnAllUnits,
@@ -220,7 +221,7 @@
   );
   let paidCurrencyInfo = $derived(getCurrencyInfo(paidCurrency));
   let currencySymbol = $derived(paidCurrencyInfo.symbol.trim());
-  let moneyPlaceholder = $derived(paidCurrencyInfo.decimals === 0 ? '0' : '0.00');
+  let moneyPlaceholder = $derived(amountPlaceholder(paidCurrencyInfo.code));
   let moneyInputMode = $derived<'numeric' | 'decimal'>(
     paidCurrencyInfo.decimals === 0 ? 'numeric' : 'decimal',
   );
