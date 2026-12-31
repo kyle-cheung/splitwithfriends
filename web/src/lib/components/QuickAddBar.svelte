@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { flushSync, tick } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import Sheet from './Sheet.svelte';
@@ -52,6 +52,8 @@
     onOpenScanReceipt?: (opts?: 'scan' | 'manual' | ScanReceiptOpenOptions) => void;
     /** Focus moved into the mobile sheet, which renders outside this component's parent. */
     onSheetFocus?: () => void;
+    /** The mobile composer sheet opened or closed. */
+    onSheetOpenChange?: (open: boolean) => void;
   }
 
   let {
@@ -68,6 +70,7 @@
     onCreateExpense,
     onOpenScanReceipt,
     onSheetFocus,
+    onSheetOpenChange,
   }: Props = $props();
 
   let title = $state('');
@@ -338,6 +341,20 @@
   export function closeSheet(): void {
     mobileSheetOpen = false;
   }
+
+  /** Escape for a contained sheet, which has no overlay stack: leave Exact / % first, then close. */
+  export function handleEscape(): boolean {
+    if (!mobileSheetOpen) return false;
+    if (submitting) return true;
+    if (composerView === 'shares') leaveShares();
+    else mobileSheetOpen = false;
+    return true;
+  }
+
+  $effect(() => {
+    const open = mobileSheetOpen;
+    untrack(() => onSheetOpenChange?.(open));
+  });
 
   export function setDemoValues(values: {
     title?: string;
@@ -694,193 +711,195 @@
   let defaultSymbol = $derived(getCurrencyInfo(group.default_currency).symbol.trim());
 </script>
 
-<!-- Desktop Always-Ready Inline Composer -->
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<form
-  class="qa-bar {forceMobile ? 'qa-force-mobile' : ''}"
-  onsubmit={(e) => {
-    e.preventDefault();
-    void handleSubmit();
-  }}
-  onkeydown={handleFormKeydown}
->
-  <div class="qa-main-row {amountError ? 'has-error' : ''}">
-    <div class="qa-title-wrap">
-      <span class="qa-plus-icon" aria-hidden="true">
-        <Icon name="plus" size={14} strokeWidth={2} />
-      </span>
-      <input
-        bind:this={desktopTitleEl}
-        bind:value={title}
-        type="text"
-        class="qa-title-input"
-        placeholder="Add an expense..."
-        aria-label="Expense title"
-        autocomplete="off"
-        onkeydown={(e) => handleTitleKeydown(e, desktopAmountEl)}
-      />
-      {#if !title}
-        <kbd class="qa-key-hint" aria-hidden="true">C</kbd>
+<!-- Desktop Always-Ready Inline Composer (never mounted in the landing demo phone) -->
+{#if !forceMobile}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <form
+    class="qa-bar"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void handleSubmit();
+    }}
+    onkeydown={handleFormKeydown}
+  >
+    <div class="qa-main-row {amountError ? 'has-error' : ''}">
+      <div class="qa-title-wrap">
+        <span class="qa-plus-icon" aria-hidden="true">
+          <Icon name="plus" size={14} strokeWidth={2} />
+        </span>
+        <input
+          bind:this={desktopTitleEl}
+          bind:value={title}
+          type="text"
+          class="qa-title-input"
+          placeholder="Add an expense..."
+          aria-label="Expense title"
+          autocomplete="off"
+          onkeydown={(e) => handleTitleKeydown(e, desktopAmountEl)}
+        />
+        {#if !title}
+          <kbd class="qa-key-hint" aria-hidden="true">C</kbd>
+        {/if}
+      </div>
+
+      <div class="qa-divider" aria-hidden="true"></div>
+
+      <div class="qa-amount-wrap">
+        <PopoverSelect
+          options={currencyOptions}
+          value={paidCurrency}
+          onSelect={handleCurrencySelect}
+          compact
+          ariaLabel={`Expense currency (${paidCurrency})`}
+          title={`${paidCurrency} — ${getCurrencyInfo(paidCurrency).name}`}
+          minWidth={168}
+          class="qa-currency-trigger"
+        />
+        <input
+          bind:this={desktopAmountEl}
+          bind:value={amountInput}
+          type="text"
+          inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
+          class="qa-amount-input mono-num {amountError ? 'is-invalid' : ''}"
+          placeholder={amountPlaceholder(paidCurrency)}
+          aria-label="Expense amount"
+          aria-invalid={amountError ? 'true' : undefined}
+          aria-describedby={amountError ? desktopAmountErrorId : undefined}
+          autocomplete="off"
+          onkeydown={(e) => handleAmountKeydown(e, desktopTitleEl)}
+        />
+      </div>
+
+      <div class="qa-paidby">
+        <span class="qa-field-prefix">by</span>
+        <PopoverSelect
+          options={memberOptions}
+          value={paidByMemberId}
+          onSelect={(val) => {
+            paidByMemberId = val;
+          }}
+          compact
+          placeholder="Paid by"
+          ariaLabel="Paid by member"
+          minWidth={168}
+        />
+      </div>
+
+      {#if !mobileSheetOpen}
+        <SplitPopover
+          {...splitConfig}
+          editor={splitEditor}
+          compact
+          align="right"
+          onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
+        />
       {/if}
-    </div>
 
-    <div class="qa-divider" aria-hidden="true"></div>
-
-    <div class="qa-amount-wrap">
-      <PopoverSelect
-        options={currencyOptions}
-        value={paidCurrency}
-        onSelect={handleCurrencySelect}
-        compact
-        ariaLabel={`Expense currency (${paidCurrency})`}
-        title={`${paidCurrency} — ${getCurrencyInfo(paidCurrency).name}`}
-        minWidth={168}
-        class="qa-currency-trigger"
-      />
-      <input
-        bind:this={desktopAmountEl}
-        bind:value={amountInput}
-        type="text"
-        inputmode={getCurrencyInfo(paidCurrency).decimals === 0 ? 'numeric' : 'decimal'}
-        class="qa-amount-input mono-num {amountError ? 'is-invalid' : ''}"
-        placeholder={amountPlaceholder(paidCurrency)}
-        aria-label="Expense amount"
-        aria-invalid={amountError ? 'true' : undefined}
-        aria-describedby={amountError ? desktopAmountErrorId : undefined}
-        autocomplete="off"
-        onkeydown={(e) => handleAmountKeydown(e, desktopTitleEl)}
-      />
-    </div>
-
-    <div class="qa-paidby">
-      <span class="qa-field-prefix">by</span>
-      <PopoverSelect
-        options={memberOptions}
-        value={paidByMemberId}
-        onSelect={(val) => {
-          paidByMemberId = val;
-        }}
-        compact
-        placeholder="Paid by"
-        ariaLabel="Paid by member"
-        minWidth={168}
-      />
-    </div>
-
-    {#if !mobileSheetOpen}
-      <SplitPopover
-        {...splitConfig}
-        editor={splitEditor}
-        compact
-        align="right"
-        onSelectItemized={onOpenScanReceipt ? () => openItemizedModal('manual') : undefined}
-      />
-    {/if}
-
-    <div class="qa-actions">
-      <button
-        type="submit"
-        class="btn btn-sm btn-primary qa-submit-btn"
-        disabled={!canSubmit}
-      >
-        <span>{submitting ? 'Adding...' : 'Add'}</span>
-        <span class="qa-enter-glyph" aria-hidden="true">↵</span>
-      </button>
-
-      {#if onOpenScanReceipt}
+      <div class="qa-actions">
         <button
-          type="button"
-          class="btn btn-sm qa-scan-btn"
-          title="Scan receipt (R)"
-          aria-label="Scan receipt"
-          onclick={() => openItemizedModal('scan')}
+          type="submit"
+          class="btn btn-sm btn-primary qa-submit-btn"
+          disabled={!canSubmit}
         >
-          <Icon name="camera" size={13} />
-          <span class="qa-scan-label">Scan</span>
+          <span>{submitting ? 'Adding...' : 'Add'}</span>
+          <span class="qa-enter-glyph" aria-hidden="true">↵</span>
         </button>
-      {/if}
-    </div>
-  </div>
 
-  <!-- Crisp Inline Amount Validation Hint -->
-  {#if amountError}
-    <p id={desktopAmountErrorId} class="qa-validation-hint" role="alert">
-      <Icon name="alert-circle" size={11} />
-      <span>{amountError}</span>
-    </p>
-  {/if}
-
-  <!-- Calm, Smoothly Collapsible Manual FX Secondary Bar -->
-  <div class="qa-fx-collapse {showFxPrompt ? 'open' : ''}" inert={!showFxPrompt}>
-    <div class="qa-fx-clip">
-      <div class="qa-fx-row">
-        {#if !manualFxOpen}
-          <button type="button" class="qa-fx-pill" onclick={enableManualFx}>
-            <Icon name="arrow-left-right" size={11} />
-            <span>Settle in {group.default_currency}?</span>
-            {#if suggestedSettleMinor !== null && suggestedSettleMinor > 0}
-              <span class="qa-fx-muted mono-num">
-                ≈ {formatMinor(suggestedSettleMinor, group.default_currency)} est.
-              </span>
-            {:else}
-              <span class="qa-fx-muted">Optional conversion</span>
-            {/if}
+        {#if onOpenScanReceipt}
+          <button
+            type="button"
+            class="btn btn-sm qa-scan-btn"
+            title="Scan receipt (R)"
+            aria-label="Scan receipt"
+            onclick={() => openItemizedModal('scan')}
+          >
+            <Icon name="camera" size={13} />
+            <span class="qa-scan-label">Scan</span>
           </button>
-        {:else}
-          <div class="qa-fx-editor {settleAmountError ? 'has-error' : ''}">
-            <span class="qa-fx-label">
-              <Icon name="arrow-left-right" size={11} />
-              Settle in {group.default_currency}
-            </span>
-            <div class="qa-fx-input-box {settleAmountError ? 'has-error' : ''}">
-              <span class="qa-currency-sym">{defaultSymbol}</span>
-              <input
-                bind:this={fxInputEl}
-                bind:value={settleAmountInput}
-                type="text"
-                inputmode={getCurrencyInfo(group.default_currency).decimals === 0 ? 'numeric' : 'decimal'}
-                class="qa-fx-input mono-num"
-                placeholder={amountPlaceholder(group.default_currency)}
-                aria-label="Settled amount in {group.default_currency}"
-                aria-invalid={settleAmountError ? 'true' : undefined}
-                aria-describedby={settleAmountError ? desktopFxErrorId : undefined}
-                oninput={() => {
-                  fxAutoPrefilled = false;
-                }}
-              />
-            </div>
-            {#if fxAutoPrefilled && hasActiveManualFx}
-              <span
-                class="qa-fx-est"
-                title="Estimated from cached FX rate — edit freely"
-              >
-                est.
-              </span>
-            {/if}
-            {#if impliedFxSummary}
-              <span class="qa-fx-preview mono-num">{impliedFxSummary}</span>
-            {/if}
-            <button
-              type="button"
-              class="qa-fx-clear"
-              onclick={clearManualFx}
-              title="Keep settled in {paidCurrency}"
-            >
-              <Icon name="x" size={11} />
-              <span>Keep {paidCurrency}</span>
-            </button>
-          </div>
-          {#if settleAmountError}
-            <p id={desktopFxErrorId} class="qa-validation-hint qa-fx-error" role="alert">
-              <Icon name="alert-circle" size={11} />
-              <span>{settleAmountError}</span>
-            </p>
-          {/if}
         {/if}
       </div>
     </div>
-  </div>
-</form>
+
+    <!-- Crisp Inline Amount Validation Hint -->
+    {#if amountError}
+      <p id={desktopAmountErrorId} class="qa-validation-hint" role="alert">
+        <Icon name="alert-circle" size={11} />
+        <span>{amountError}</span>
+      </p>
+    {/if}
+
+    <!-- Calm, Smoothly Collapsible Manual FX Secondary Bar -->
+    <div class="qa-fx-collapse {showFxPrompt ? 'open' : ''}" inert={!showFxPrompt}>
+      <div class="qa-fx-clip">
+        <div class="qa-fx-row">
+          {#if !manualFxOpen}
+            <button type="button" class="qa-fx-pill" onclick={enableManualFx}>
+              <Icon name="arrow-left-right" size={11} />
+              <span>Settle in {group.default_currency}?</span>
+              {#if suggestedSettleMinor !== null && suggestedSettleMinor > 0}
+                <span class="qa-fx-muted mono-num">
+                  ≈ {formatMinor(suggestedSettleMinor, group.default_currency)} est.
+                </span>
+              {:else}
+                <span class="qa-fx-muted">Optional conversion</span>
+              {/if}
+            </button>
+          {:else}
+            <div class="qa-fx-editor {settleAmountError ? 'has-error' : ''}">
+              <span class="qa-fx-label">
+                <Icon name="arrow-left-right" size={11} />
+                Settle in {group.default_currency}
+              </span>
+              <div class="qa-fx-input-box {settleAmountError ? 'has-error' : ''}">
+                <span class="qa-currency-sym">{defaultSymbol}</span>
+                <input
+                  bind:this={fxInputEl}
+                  bind:value={settleAmountInput}
+                  type="text"
+                  inputmode={getCurrencyInfo(group.default_currency).decimals === 0 ? 'numeric' : 'decimal'}
+                  class="qa-fx-input mono-num"
+                  placeholder={amountPlaceholder(group.default_currency)}
+                  aria-label="Settled amount in {group.default_currency}"
+                  aria-invalid={settleAmountError ? 'true' : undefined}
+                  aria-describedby={settleAmountError ? desktopFxErrorId : undefined}
+                  oninput={() => {
+                    fxAutoPrefilled = false;
+                  }}
+                />
+              </div>
+              {#if fxAutoPrefilled && hasActiveManualFx}
+                <span
+                  class="qa-fx-est"
+                  title="Estimated from cached FX rate — edit freely"
+                >
+                  est.
+                </span>
+              {/if}
+              {#if impliedFxSummary}
+                <span class="qa-fx-preview mono-num">{impliedFxSummary}</span>
+              {/if}
+              <button
+                type="button"
+                class="qa-fx-clear"
+                onclick={clearManualFx}
+                title="Keep settled in {paidCurrency}"
+              >
+                <Icon name="x" size={11} />
+                <span>Keep {paidCurrency}</span>
+              </button>
+            </div>
+            {#if settleAmountError}
+              <p id={desktopFxErrorId} class="qa-validation-hint qa-fx-error" role="alert">
+                <Icon name="alert-circle" size={11} />
+                <span>{settleAmountError}</span>
+              </p>
+            {/if}
+          {/if}
+        </div>
+      </div>
+    </div>
+  </form>
+{/if}
 
 <!-- Mobile Bottom-Sheet Composer -->
 {#snippet sharesFooter()}
@@ -893,6 +912,7 @@
   label={sheetTitle}
   busy={submitting}
   contained={containedSheet}
+  blocking={!containedSheet}
   autoFocus={false}
   class="qa-sheet-panel"
   footer={composerView === 'shares' ? sharesFooter : undefined}
@@ -1421,10 +1441,6 @@
   }
 
   /* Mobile Sheet */
-  .qa-bar.qa-force-mobile {
-    display: none;
-  }
-
   @media (max-width: 767px) {
     .qa-bar {
       display: none;

@@ -6,10 +6,8 @@
   import GlassSurface from '../glass/GlassSurface.svelte';
   import LegalLinks from '../LegalLinks.svelte';
   import PhoneDemo from './PhoneDemo.svelte';
-  import {
-    createLandingDemoStore,
-    type LandingScenarioId,
-  } from '../../landing/demoStore.svelte';
+  import { createLandingDemoStore } from '../../landing/demoStore.svelte';
+  import { SCENARIOS, type LandingScenarioId } from '../../landing/scenarios';
   import {
     HERO_CTA_LABEL,
     HERO_EXAMPLES,
@@ -21,16 +19,19 @@
   import {
     getDowntownMapData,
     getTokyoMapData,
+    MAP_HEIGHT,
     MAP_VIEWBOX,
+    MAP_WIDTH,
     prefersReducedMotion,
+    type DowntownStop,
+    type MapRoutePulse,
+    type MapSceneId,
   } from '../../landing/maps';
   import { interceptLinkClick } from '../../navigation';
   import { startTypewriter } from '../../landing/typewriter';
 
-  const DEMO_SCENARIOS: readonly { value: LandingScenarioId; label: string }[] = [
-    { value: 'tokyo', label: 'Tokyo trip' },
-    { value: 'night', label: 'Night out' },
-  ];
+  // Short names everywhere, so the switcher always fits within the phone's width
+  const demoScenarioOptions = SCENARIOS.map((s) => ({ value: s.id, label: s.shortLabel }));
 
   interface Props {
     onStartAuth: (mode: 'login' | 'register', expenseText?: string) => void;
@@ -39,17 +40,23 @@
 
   let { onStartAuth, onNavigateHowItWorks }: Props = $props();
 
-  const store = createLandingDemoStore('tokyo');
+  const store = createLandingDemoStore(SCENARIOS);
   const tokyoMap = getTokyoMapData();
   const downtownMap = getDowntownMapData();
+  /** Each scenario's backdrop, read from its seed so the map can change as soon as a switch begins. */
+  const SCENE_BY_ID = Object.fromEntries(
+    SCENARIOS.map((s) => [s.id, s.seed().mapScene]),
+  ) as Record<LandingScenarioId, MapSceneId>;
 
   let grainCanvas = $state<HTMLCanvasElement | null>(null);
+  let heroEl = $state<HTMLElement | null>(null);
   let phoneDemoRef = $state<{
     replayDemo: () => void;
     pauseDemo: () => void;
     selectScenario: (id: LandingScenarioId) => void;
   } | null>(null);
   let demoPlaying = $state(false);
+  let activeScenarioId = $state(store.scenarioId as LandingScenarioId);
 
   let expenseText = $state('');
   let typedExample = $state('');
@@ -68,6 +75,10 @@
   const STACKED_MIN_ZOOM = 0.76; // below this the demo's text is too small to read
   const SIGN_IN_CLEARANCE = 40; // drops the stage where the phone and "Sign in" share horizontal space
   const SIGN_IN_OVERLAP_WIDTH = 1280;
+  const FOOTER_BAR_HEIGHT = 44; // the in-flow footer bar under the hero on desktop
+  /** Static map layers are drawn once to a bitmap at this many pixels per map unit. */
+  const RASTER_SCALE_DESKTOP = 2;
+  const RASTER_SCALE_STACKED = 1;
 
   // Responsive layout, backdrop map scale & phone zoom
   let isStacked = $state(false);
@@ -76,10 +87,25 @@
   let lvhProbeEl = $state<HTMLDivElement | null>(null);
   let stageTop = $state(0);
 
-  let activeMap = $derived(store.mapScene);
-  // Animated while idle; a still, complete example once the visitor is in the field or prefers less motion
+  // Static base layers swap to cached bitmaps once drawn; the inline vectors show until then, or for good on failure
+  let tokyoBaseEl = $state<SVGGElement | null>(null);
+  let streetsBaseEl = $state<SVGGElement | null>(null);
+  let tokyoRaster = $state<string | null>(null);
+  let streetsRaster = $state<string | null>(null);
+  const rasterUrls: string[] = [];
+  let destroyed = false;
+
+  // The route pulse runs only while the hero is on screen and the tab is shown
+  let heroOnScreen = $state(true);
+  let pageHidden = $state(false);
+
+  let activeMap = $derived(SCENE_BY_ID[activeScenarioId]);
+  let pulse = $derived<MapRoutePulse | null>(
+    activeMap === 'tokyo' ? tokyoMap.pulse : activeMap === 'night' ? downtownMap.pulse : null,
+  );
+  // Animated while idle, empty while the visitor types, a still example if they prefer less motion
   let placeholder = $derived(
-    ctaFocused || reducedMotion ? currentExample : `${typedExample}|`,
+    ctaFocused ? '' : reducedMotion ? currentExample : `${typedExample}|`,
   );
 
   function computeLayout(): void {
@@ -103,7 +129,7 @@
       const raw = Math.min((h * 0.88) / 700, (w * 0.28) / 360);
       mapScale = Math.max(0.78, Math.min(1.12, raw));
       stageTop = w < SIGN_IN_OVERLAP_WIDTH ? SIGN_IN_CLEARANCE : 0;
-      const fitted = h - PHONE_STAGE_CHROME - stageTop;
+      const fitted = h - FOOTER_BAR_HEIGHT - PHONE_STAGE_CHROME - stageTop;
       phoneZoom =
         Math.max(PHONE_MIN_HEIGHT, Math.min(PHONE_MAX_HEIGHT, fitted)) / PHONE_LOGICAL_HEIGHT;
     }
@@ -112,6 +138,69 @@
   function handleCtaSubmit(e: SubmitEvent): void {
     e.preventDefault();
     onStartAuth('register', expenseText);
+  }
+
+  /**
+   * Draws a static map layer to a PNG once, so the browser paints one bitmap instead of thousands of polygons
+   * on every frame the hero animates. Text stays out of these layers, so labels stay sharp.
+   */
+  async function rasterizeLayer(layer: SVGGElement, scale: number): Promise<string> {
+    const width = Math.round(MAP_WIDTH * scale);
+    const height = Math.round(MAP_HEIGHT * scale);
+    const markup = new XMLSerializer().serializeToString(layer);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${MAP_VIEWBOX}" width="${width}" height="${height}">${markup}</svg>`;
+    const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    try {
+      const source = new Image();
+      source.src = svgUrl;
+      await source.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('No 2D canvas');
+      ctx.drawImage(source, 0, 0, width, height);
+      const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!png || destroyed) throw new Error('Canvas export cancelled');
+      const url = URL.createObjectURL(png);
+      rasterUrls.push(url);
+      // Decode before swapping, so the map never blinks while the bitmap loads
+      const ready = new Image();
+      ready.src = url;
+      await ready.decode();
+      if (destroyed) {
+        URL.revokeObjectURL(url);
+        throw new Error('Destroyed during decode');
+      }
+      return url;
+    } finally {
+      URL.revokeObjectURL(svgUrl);
+    }
+  }
+
+  async function rasterizeMaps(): Promise<void> {
+    const scale = isStacked ? RASTER_SCALE_STACKED : RASTER_SCALE_DESKTOP;
+    try {
+      if (tokyoBaseEl) {
+        const url = await rasterizeLayer(tokyoBaseEl, scale);
+        if (!destroyed) tokyoRaster = url;
+      }
+      if (streetsBaseEl && !destroyed) {
+        const url = await rasterizeLayer(streetsBaseEl, scale);
+        if (!destroyed) streetsRaster = url;
+      }
+    } catch {
+      // The inline vectors stay: slower to paint, identical to look at
+    }
+  }
+
+  function whenIdle(run: () => void): () => void {
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(run, { timeout: 1500 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = setTimeout(run, 80);
+    return () => clearTimeout(id);
   }
 
   onMount(() => {
@@ -127,6 +216,17 @@
     const onResize = () => computeLayout();
     window.addEventListener('resize', onResize, { passive: true });
 
+    const cancelRaster = whenIdle(() => void rasterizeMaps());
+
+    const onVisibility = () => {
+      pageHidden = document.hidden;
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const heroObserver = new IntersectionObserver(([entry]) => {
+      heroOnScreen = entry.isIntersecting;
+    });
+    if (heroEl) heroObserver.observe(heroEl);
+
     const stopTypewriter = startTypewriter(
       HERO_EXAMPLES,
       (text, example) => {
@@ -140,11 +240,16 @@
       cleanupGrain?.();
       mq?.removeEventListener?.('change', onMotionChange);
       window.removeEventListener('resize', onResize);
+      cancelRaster();
+      document.removeEventListener('visibilitychange', onVisibility);
+      heroObserver.disconnect();
       stopTypewriter();
     };
   });
 
   onDestroy(() => {
+    destroyed = true;
+    for (const url of rasterUrls) URL.revokeObjectURL(url);
     store.destroy();
   });
 </script>
@@ -152,272 +257,22 @@
 <div
   class="landing-root {isStacked ? 'is-stacked' : ''}"
   data-scene={activeMap}
-  data-map={activeMap}
   style="--map-scale: {mapScale}; --phone-zoom: {phoneZoom}; --stage-top: {stageTop}px;"
 >
   <div bind:this={lvhProbeEl} class="lvh-probe" aria-hidden="true"></div>
 
-  <!-- Calm light paper ground + subtle Night Out warmth shift -->
-  <div class="paper-tint day" aria-hidden="true"></div>
-  <div class="paper-tint eve" aria-hidden="true"></div>
+  <!-- One ambient tint per scene: candlelit dinner, cool Tokyo daylight, twilight cocktail lounge -->
+  <div class="paper-tint tint-dinner" aria-hidden="true"></div>
+  <div class="paper-tint tint-tokyo" aria-hidden="true"></div>
+  <div class="paper-tint tint-night" aria-hidden="true"></div>
   <canvas bind:this={grainCanvas} class="paper-grain" aria-hidden="true"></canvas>
 
-  <main class="landing-hero">
-    <!-- Full-bleed architectural maps behind the right-hand phone stage -->
-    <div class="map-backdrop" aria-hidden="true">
-      <svg class="map-svg" viewBox={MAP_VIEWBOX}>
-        <!-- Tokyo Yamanote Map -->
-        <g class="map-scene map-tokyo">
-          <path
-            d={tokyoMap.fabric.baseD}
-            fill="#ffffff"
-            fill-opacity="0.42"
-            stroke="#111827"
-            stroke-opacity="0.085"
-            stroke-width="0.6"
-          />
-          <path d={tokyoMap.fabric.solidD} fill="#111827" fill-opacity="0.03" />
-
-          <path
-            d={tokyoMap.roadsD}
-            fill="none"
-            stroke="#eef0f3"
-            stroke-width="4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d={tokyoMap.roadsD}
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.07"
-            stroke-width="0.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-
-          {#each tokyoMap.parks as park, i (i)}
-            <rect
-              x={park.x.toFixed(1)}
-              y={park.y.toFixed(1)}
-              width={park.width}
-              height={park.height}
-              rx={park.rx}
-              transform="rotate({park.rotateDeg.toFixed(1)} {park.cx.toFixed(1)} {park.cy.toFixed(1)})"
-              fill={park.fill}
-              stroke="#111827"
-              stroke-opacity={park.strokeOpacity}
-              stroke-width="0.6"
-            />
-          {/each}
-
-          <path
-            d={tokyoMap.riverD}
-            fill="none"
-            stroke="#dfe4ea"
-            stroke-width="17"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path d={tokyoMap.bayD} fill="#e1e6eb" />
-          <clipPath id={tokyoMap.bayClipId}>
-            <path d={tokyoMap.bayD} />
-          </clipPath>
-          <path
-            d={tokyoMap.swellD}
-            clip-path="url(#{tokyoMap.bayClipId})"
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.07"
-            stroke-width="0.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d={tokyoMap.coastD}
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.2"
-            stroke-width="0.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-
-          <path
-            d={tokyoMap.railLinesD}
-            fill="none"
-            stroke="#eef0f3"
-            stroke-width="3.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d={tokyoMap.railLinesD}
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.2"
-            stroke-width="1"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-
-          <path
-            d={tokyoMap.loopD}
-            fill="none"
-            stroke="#f6f7f9"
-            stroke-width="7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d={tokyoMap.loopD}
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.34"
-            stroke-width="3.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d={tokyoMap.loopD}
-            fill="none"
-            stroke="#f6f7f9"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-
-          {#each tokyoMap.stations as st (st.key)}
-            <circle
-              cx={st.x.toFixed(1)}
-              cy={st.y.toFixed(1)}
-              r={st.r}
-              fill="#f6f7f9"
-              stroke="#111827"
-              stroke-opacity={st.major ? 0.55 : 0.36}
-              stroke-width={st.major ? 1.4 : 1}
-            />
-          {/each}
-
-          {#each tokyoMap.labels as lbl (lbl.key)}
-            <text x={lbl.x.toFixed(1)} y={lbl.y.toFixed(1)} text-anchor={lbl.textAnchor}>
-              {lbl.name}
-            </text>
-            <text
-              class="map-jp"
-              x={lbl.x.toFixed(1)}
-              y={lbl.jpY.toFixed(1)}
-              text-anchor={lbl.textAnchor}
-            >
-              {lbl.jp}
-            </text>
-          {/each}
-        </g>
-
-        <!-- Downtown Night-Out Map -->
-        <g class="map-scene map-night">
-          <clipPath id={downtownMap.upperClipId}>
-            <path d={downtownMap.upperClipD} />
-          </clipPath>
-          <clipPath id={downtownMap.lowerClipId}>
-            <path d={downtownMap.lowerClipD} />
-          </clipPath>
-
-          <g clip-path="url(#{downtownMap.upperClipId})">
-            <path
-              d={downtownMap.upperFabric.baseD}
-              fill="#ffffff"
-              fill-opacity="0.42"
-              stroke="#111827"
-              stroke-opacity="0.085"
-              stroke-width="0.6"
-            />
-            <path d={downtownMap.upperFabric.solidD} fill="#111827" fill-opacity="0.03" />
-          </g>
-
-          <g clip-path="url(#{downtownMap.lowerClipId})">
-            <path
-              d={downtownMap.lowerFabric.baseD}
-              fill="#ffffff"
-              fill-opacity="0.42"
-              stroke="#111827"
-              stroke-opacity="0.085"
-              stroke-width="0.6"
-            />
-            <path d={downtownMap.lowerFabric.solidD} fill="#111827" fill-opacity="0.03" />
-          </g>
-
-          <path
-            d={downtownMap.avenueD}
-            fill="none"
-            stroke="#f1f0f0"
-            stroke-width="9"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d={downtownMap.avenueD}
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.1"
-            stroke-width="0.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-
-          {#each downtownMap.squares as sq, i (i)}
-            <rect
-              x={sq.x.toFixed(1)}
-              y={sq.y.toFixed(1)}
-              width={sq.width}
-              height={sq.height}
-              rx={sq.rx}
-              transform="rotate({sq.rotateDeg.toFixed(1)} {sq.cx.toFixed(1)} {sq.cy.toFixed(1)})"
-              fill={sq.fill}
-              stroke="#111827"
-              stroke-opacity={sq.strokeOpacity}
-              stroke-width="0.6"
-            />
-          {/each}
-
-          <path d={downtownMap.waterFillD} fill="#e4e7ee" />
-          <path
-            d={downtownMap.piersD}
-            fill="#f1f1f2"
-            stroke="#111827"
-            stroke-opacity="0.16"
-            stroke-width="0.6"
-          />
-          <path
-            d={downtownMap.riverD}
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.2"
-            stroke-width="0.9"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-
-          <path
-            d={downtownMap.routeD}
-            fill="none"
-            stroke="#f8f7f6"
-            stroke-width="7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d={downtownMap.routeD}
-            fill="none"
-            stroke="#111827"
-            stroke-opacity="0.36"
-            stroke-width="1.5"
-            stroke-dasharray="1 5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-
-          {#each downtownMap.stops as stop (stop.name)}
+  <main bind:this={heroEl} class="landing-hero">
+    <div class="landing-main-area">
+      <!-- Full-bleed architectural maps behind the right-hand phone stage -->
+      <div class="map-backdrop" aria-hidden="true">
+        <svg class="map-svg" viewBox={MAP_VIEWBOX}>
+          {#snippet mapStop(stop: DowntownStop)}
             <circle
               cx={stop.cx.toFixed(1)}
               cy={stop.cy.toFixed(1)}
@@ -427,11 +282,7 @@
               stroke-opacity="0.6"
               stroke-width="1.4"
             />
-            <text
-              x={stop.labelX.toFixed(1)}
-              y={stop.labelY.toFixed(1)}
-              text-anchor={stop.textAnchor}
-            >
+            <text x={stop.labelX.toFixed(1)} y={stop.labelY.toFixed(1)} text-anchor={stop.textAnchor}>
               {stop.name}
             </text>
             <text
@@ -442,164 +293,424 @@
             >
               {stop.time}
             </text>
-          {/each}
-        </g>
-      </svg>
+          {/snippet}
 
-      <!-- Subtle live route pulse (disabled under prefers-reduced-motion) -->
-      {#if !reducedMotion}
-        <svg class="map-svg map-pulse" viewBox={MAP_VIEWBOX}>
+          <!-- Tokyo Yamanote Map -->
           <g class="map-scene map-tokyo">
-            <path id={tokyoMap.pulse.id} d={tokyoMap.pulse.d} fill="none" />
-            {#each tokyoMap.pulse.tails as tail, i (i)}
-              <path
-                d={tokyoMap.pulse.d}
-                fill="none"
-                stroke="#111827"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                pathLength="1000"
-                stroke-width="2"
-                stroke-opacity={tail.opacity}
-                stroke-dasharray="{tail.length} {tail.gap}"
-              >
-                <animate
-                  attributeName="stroke-dashoffset"
-                  from={tail.length}
-                  to={tail.length - 1000}
-                  dur="{tokyoMap.pulse.durationSec}s"
-                  repeatCount="indefinite"
+            {#if tokyoRaster}
+              <image href={tokyoRaster} x="-700" y="-550" width="1400" height="1100" />
+            {:else}
+              <g bind:this={tokyoBaseEl}>
+                <mask id="tokyo-parks-cutout">
+                  <rect x="-700" y="-550" width="1400" height="1100" fill="#ffffff" />
+                  {#each tokyoMap.parks as park, i (i)}
+                    <rect
+                      x={park.x.toFixed(1)}
+                      y={park.y.toFixed(1)}
+                      width={park.width}
+                      height={park.height}
+                      rx={park.rx}
+                      transform="rotate({park.rotateDeg.toFixed(1)} {park.cx.toFixed(1)} {park.cy.toFixed(1)})"
+                      fill="#000000"
+                    />
+                  {/each}
+                </mask>
+
+                <g mask="url(#tokyo-parks-cutout)">
+                  <path
+                    d={tokyoMap.fabric.baseD}
+                    fill="#ffffff"
+                    fill-opacity="0.42"
+                    stroke="#111827"
+                    stroke-opacity="0.085"
+                    stroke-width="0.6"
+                  />
+                  <path d={tokyoMap.fabric.solidD} fill="#111827" fill-opacity="0.03" />
+
+                  <path
+                    d={tokyoMap.roadsD}
+                    fill="none"
+                    stroke="#ffffff"
+                    stroke-opacity="0.58"
+                    stroke-width="4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d={tokyoMap.roadsD}
+                    fill="none"
+                    stroke="#111827"
+                    stroke-opacity="0.07"
+                    stroke-width="0.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </g>
+
+                {#each tokyoMap.parks as park, i (i)}
+                  <rect
+                    x={park.x.toFixed(1)}
+                    y={park.y.toFixed(1)}
+                    width={park.width}
+                    height={park.height}
+                    rx={park.rx}
+                    transform="rotate({park.rotateDeg.toFixed(1)} {park.cx.toFixed(1)} {park.cy.toFixed(1)})"
+                    fill={park.fill}
+                    stroke="#111827"
+                    stroke-opacity={park.strokeOpacity}
+                    stroke-width="0.6"
+                  />
+                {/each}
+
+                <path
+                  d={tokyoMap.riverD}
+                  fill="none"
+                  stroke="#111827"
+                  stroke-opacity="0.055"
+                  stroke-width="17"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
                 />
-              </path>
+                <path d={tokyoMap.bayD} fill="#111827" fill-opacity="0.055" />
+                <clipPath id={tokyoMap.bayClipId}>
+                  <path d={tokyoMap.bayD} />
+                </clipPath>
+                <path
+                  d={tokyoMap.swellD}
+                  clip-path="url(#{tokyoMap.bayClipId})"
+                  fill="none"
+                  stroke="#111827"
+                  stroke-opacity="0.07"
+                  stroke-width="0.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d={tokyoMap.coastD}
+                  fill="none"
+                  stroke="#111827"
+                  stroke-opacity="0.2"
+                  stroke-width="0.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+
+                <path
+                  d={tokyoMap.railLinesD}
+                  fill="none"
+                  stroke="#ffffff"
+                  stroke-opacity="0.62"
+                  stroke-width="3.4"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d={tokyoMap.railLinesD}
+                  fill="none"
+                  stroke="#111827"
+                  stroke-opacity="0.2"
+                  stroke-width="1"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+
+                <path
+                  d={tokyoMap.loopD}
+                  fill="none"
+                  stroke="#ffffff"
+                  stroke-opacity="0.78"
+                  stroke-width="7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d={tokyoMap.loopD}
+                  fill="none"
+                  stroke="#111827"
+                  stroke-opacity="0.34"
+                  stroke-width="3.4"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d={tokyoMap.loopD}
+                  fill="none"
+                  stroke="#ffffff"
+                  stroke-opacity="0.86"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </g>
+            {/if}
+
+            {#each tokyoMap.stations as st (st.key)}
+              <circle
+                cx={st.x.toFixed(1)}
+                cy={st.y.toFixed(1)}
+                r={st.r}
+                fill="#f6f7f9"
+                stroke="#111827"
+                stroke-opacity={st.major ? 0.55 : 0.36}
+                stroke-width={st.major ? 1.4 : 1}
+              />
             {/each}
-            <g>
-              <circle r="9" fill="#111827" fill-opacity="0.07">
-                <animate attributeName="r" values="6;12;6" dur="3s" repeatCount="indefinite" />
-              </circle>
-              <circle r="3.6" fill="#ffffff" stroke="#111827" stroke-opacity="0.7" stroke-width="1.5" />
-              <animateMotion dur="{tokyoMap.pulse.durationSec}s" repeatCount="indefinite">
-                <mpath href="#{tokyoMap.pulse.id}" />
-              </animateMotion>
-            </g>
+
+            {#each tokyoMap.labels as lbl (lbl.key)}
+              <text x={lbl.x.toFixed(1)} y={lbl.y.toFixed(1)} text-anchor={lbl.textAnchor}>
+                {lbl.name}
+              </text>
+              <text
+                class="map-jp"
+                x={lbl.x.toFixed(1)}
+                y={lbl.jpY.toFixed(1)}
+                text-anchor={lbl.textAnchor}
+              >
+                {lbl.jp}
+              </text>
+            {/each}
+          </g>
+
+          <!-- Downtown streets, shared by Friday dinner and Night out -->
+          <g class="map-scene map-streets">
+            {#if streetsRaster}
+              <image href={streetsRaster} x="-700" y="-550" width="1400" height="1100" />
+            {:else}
+              <g bind:this={streetsBaseEl}>
+                <clipPath id={downtownMap.upperClipId}>
+                  <path d={downtownMap.upperClipD} />
+                </clipPath>
+                <clipPath id={downtownMap.lowerClipId}>
+                  <path d={downtownMap.lowerClipD} />
+                </clipPath>
+                <mask id="downtown-squares-cutout">
+                  <rect x="-700" y="-550" width="1400" height="1100" fill="#ffffff" />
+                  {#each downtownMap.squares as sq, i (i)}
+                    <rect
+                      x={sq.x.toFixed(1)}
+                      y={sq.y.toFixed(1)}
+                      width={sq.width}
+                      height={sq.height}
+                      rx={sq.rx}
+                      transform="rotate({sq.rotateDeg.toFixed(1)} {sq.cx.toFixed(1)} {sq.cy.toFixed(1)})"
+                      fill="#000000"
+                    />
+                  {/each}
+                </mask>
+
+                <g mask="url(#downtown-squares-cutout)">
+                  <g clip-path="url(#{downtownMap.upperClipId})">
+                    <path
+                      d={downtownMap.upperFabric.baseD}
+                      fill="#ffffff"
+                      fill-opacity="0.42"
+                      stroke="#111827"
+                      stroke-opacity="0.085"
+                      stroke-width="0.6"
+                    />
+                    <path d={downtownMap.upperFabric.solidD} fill="#111827" fill-opacity="0.03" />
+                  </g>
+
+                  <g clip-path="url(#{downtownMap.lowerClipId})">
+                    <path
+                      d={downtownMap.lowerFabric.baseD}
+                      fill="#ffffff"
+                      fill-opacity="0.42"
+                      stroke="#111827"
+                      stroke-opacity="0.085"
+                      stroke-width="0.6"
+                    />
+                    <path d={downtownMap.lowerFabric.solidD} fill="#111827" fill-opacity="0.03" />
+                  </g>
+
+                  <path
+                    d={downtownMap.avenueD}
+                    fill="none"
+                    stroke="#ffffff"
+                    stroke-opacity="0.58"
+                    stroke-width="9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d={downtownMap.avenueD}
+                    fill="none"
+                    stroke="#111827"
+                    stroke-opacity="0.1"
+                    stroke-width="0.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </g>
+
+                {#each downtownMap.squares as sq, i (i)}
+                  <rect
+                    x={sq.x.toFixed(1)}
+                    y={sq.y.toFixed(1)}
+                    width={sq.width}
+                    height={sq.height}
+                    rx={sq.rx}
+                    transform="rotate({sq.rotateDeg.toFixed(1)} {sq.cx.toFixed(1)} {sq.cy.toFixed(1)})"
+                    fill={sq.fill}
+                    stroke="#111827"
+                    stroke-opacity={sq.strokeOpacity}
+                    stroke-width="0.6"
+                  />
+                {/each}
+
+                <path d={downtownMap.waterFillD} fill="#111827" fill-opacity="0.055" />
+                <path
+                  d={downtownMap.piersD}
+                  fill="#ffffff"
+                  fill-opacity="0.52"
+                  stroke="#111827"
+                  stroke-opacity="0.16"
+                  stroke-width="0.6"
+                />
+                <path
+                  d={downtownMap.riverD}
+                  fill="none"
+                  stroke="#111827"
+                  stroke-opacity="0.2"
+                  stroke-width="0.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </g>
+            {/if}
+          </g>
+
+          <g class="map-scene map-dinner">
+            {@render mapStop(downtownMap.dinnerStop)}
           </g>
 
           <g class="map-scene map-night">
-            <path id={downtownMap.pulse.id} d={downtownMap.pulse.d} fill="none" />
-            {#each downtownMap.pulse.tails as tail, i (i)}
-              <path
-                d={downtownMap.pulse.d}
-                fill="none"
-                stroke="#111827"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                pathLength="1000"
-                stroke-width="2"
-                stroke-opacity={tail.opacity}
-                stroke-dasharray="{tail.length} {tail.gap}"
-              >
-                <animate
-                  attributeName="stroke-dashoffset"
-                  from={tail.length}
-                  to={tail.length - 1000}
-                  dur="{downtownMap.pulse.durationSec}s"
-                  repeatCount="indefinite"
-                />
-              </path>
+            <path
+              d={downtownMap.routeD}
+              fill="none"
+              stroke="#ffffff"
+              stroke-opacity="0.72"
+              stroke-width="7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              d={downtownMap.routeD}
+              fill="none"
+              stroke="#111827"
+              stroke-opacity="0.36"
+              stroke-width="1.5"
+              stroke-dasharray="1 5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+
+            {#each downtownMap.stops as stop (stop.name)}
+              {@render mapStop(stop)}
             {/each}
-            <g>
-              <circle r="9" fill="#111827" fill-opacity="0.07">
-                <animate attributeName="r" values="6;12;6" dur="3s" repeatCount="indefinite" />
-              </circle>
-              <circle r="3.6" fill="#ffffff" stroke="#111827" stroke-opacity="0.7" stroke-width="1.5" />
-              <animateMotion dur="{downtownMap.pulse.durationSec}s" repeatCount="indefinite">
-                <mpath href="#{downtownMap.pulse.id}" />
-              </animateMotion>
-            </g>
           </g>
         </svg>
-      {/if}
-    </div>
 
-    <!-- Minimal Top Bar: static serif wordmark + quiet Sign in -->
-    <header class="landing-top">
-      <span class="landing-wordmark">Receipt Club</span>
-      <button
-        type="button"
-        class="landing-signin"
-        onclick={() => onStartAuth('login', '')}
-      >
-        Sign in
-      </button>
-    </header>
-
-    <!-- Left Editorial Column -->
-    <section class="landing-copy" aria-label="Introduction">
-      <h1 class="landing-h1">{HERO_HEADLINE}</h1>
-      <p class="landing-sub">{HERO_SUBCOPY}</p>
-
-      <form class="landing-cta" onsubmit={handleCtaSubmit} novalidate>
-        <GlassSurface>
-          <input
-            bind:value={expenseText}
-            type="text"
-            maxlength="80"
-            {placeholder}
-            aria-label="What did you spend? For example, dinner $64"
-            autocomplete="off"
-            onfocus={() => (ctaFocused = true)}
-            onblur={() => (ctaFocused = false)}
-          />
-          <GlassButton type="submit">{HERO_CTA_LABEL}</GlassButton>
-        </GlassSurface>
-      </form>
-    </section>
-
-    <!-- Right Live Phone Stage + Liquid Glass Demo Controls -->
-    <div class="landing-stage">
-      <div class="landing-controls">
-        <!-- Stacked, the capsule sits mostly on bare paper: the lens would streak the grain -->
-        <GlassSurface refract={!isStacked}>
-          <GlassSegmentedControl
-            options={DEMO_SCENARIOS}
-            value={store.scenarioId}
-            label="Live phone demo scenario"
-            onSelect={(id) => phoneDemoRef?.selectScenario(id)}
-          />
-
-          <span class="landing-controls-divider" aria-hidden="true"></span>
-
-          <button
-            type="button"
-            class="landing-playback"
-            aria-label={demoPlaying ? 'Pause demo' : 'Play demo'}
-            title={demoPlaying ? 'Pause demo' : 'Play demo'}
-            onclick={() =>
-              demoPlaying ? phoneDemoRef?.pauseDemo() : phoneDemoRef?.replayDemo()}
-          >
-            <GlassRim />
-            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              {#if demoPlaying}
-                <rect x="4" y="3" width="2.8" height="10" rx="1" />
-                <rect x="9.2" y="3" width="2.8" height="10" rx="1" />
-              {:else}
-                <path d="M5 3.6v8.8a.7.7 0 0 0 1.07.6l6.9-4.4a.7.7 0 0 0 0-1.2l-6.9-4.4A.7.7 0 0 0 5 3.6Z" />
-              {/if}
-            </svg>
-          </button>
-        </GlassSurface>
+        <!--
+          One dot travels the active route: a CSS motion path over the map, in the same 1400×1100 frame as the SVG.
+          Tokyo and Night out only, paused off screen or in a background tab, and gone under reduced motion.
+        -->
+        {#if !reducedMotion && pulse}
+          <div class="map-pulse {heroOnScreen && !pageHidden ? '' : 'is-paused'}">
+            <div class="map-pulse-track">
+              {#key pulse}
+                <span
+                  class="map-pulse-dot {pulse.loop ? 'is-loop' : 'is-once'}"
+                  style="offset-path: path('{pulse.d}'); --pulse-duration: {pulse.durationSec}s;"
+                ></span>
+              {/key}
+            </div>
+          </div>
+        {/if}
       </div>
 
-      <div class="landing-phone-anchor">
-        <PhoneDemo
-          bind:this={phoneDemoRef}
-          {store}
-          stacked={isStacked}
-          bind:playing={demoPlaying}
-        />
+      <!-- Minimal Top Bar: static serif wordmark + quiet Sign in -->
+      <header class="landing-top">
+        <span class="landing-wordmark">Receipt Club</span>
+        <button
+          type="button"
+          class="landing-signin"
+          onclick={() => onStartAuth('login', '')}
+        >
+          Sign in
+        </button>
+      </header>
+
+      <!-- Left Editorial Column -->
+      <section class="landing-copy" aria-label="Introduction">
+        <h1 class="landing-h1">{HERO_HEADLINE}</h1>
+        <p class="landing-sub">{HERO_SUBCOPY}</p>
+
+        <form class="landing-cta" onsubmit={handleCtaSubmit} novalidate>
+          <GlassSurface>
+            <input
+              bind:value={expenseText}
+              type="text"
+              maxlength="80"
+              {placeholder}
+              aria-label="What did you spend? For example, dinner $64"
+              autocomplete="off"
+              onfocus={() => (ctaFocused = true)}
+              onblur={() => (ctaFocused = false)}
+            />
+            <GlassButton type="submit">{HERO_CTA_LABEL}</GlassButton>
+          </GlassSurface>
+        </form>
+      </section>
+
+      <!-- Right Live Phone Stage + Liquid Glass Demo Controls -->
+      <div class="landing-stage">
+        <div class="landing-controls">
+          <!-- Stacked, the capsule sits mostly on bare paper: the lens would streak the grain -->
+          <GlassSurface refract={!isStacked}>
+            <GlassSegmentedControl
+              options={demoScenarioOptions}
+              value={activeScenarioId}
+              label="Live phone demo scenario"
+              onSelect={(id: LandingScenarioId) => phoneDemoRef?.selectScenario(id)}
+            />
+
+            <span class="landing-controls-divider" aria-hidden="true"></span>
+
+            <button
+              type="button"
+              class="landing-playback"
+              aria-label={demoPlaying ? 'Pause demo' : 'Play demo'}
+              title={demoPlaying ? 'Pause demo' : 'Play demo'}
+              onclick={() =>
+                demoPlaying ? phoneDemoRef?.pauseDemo() : phoneDemoRef?.replayDemo()}
+            >
+              <GlassRim />
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                {#if demoPlaying}
+                  <rect x="4" y="3" width="2.8" height="10" rx="1" />
+                  <rect x="9.2" y="3" width="2.8" height="10" rx="1" />
+                {:else}
+                  <path d="M5 3.6v8.8a.7.7 0 0 0 1.07.6l6.9-4.4a.7.7 0 0 0 0-1.2l-6.9-4.4A.7.7 0 0 0 5 3.6Z" />
+                {/if}
+              </svg>
+            </button>
+          </GlassSurface>
+        </div>
+
+        <div class="landing-phone-anchor">
+          <PhoneDemo
+            bind:this={phoneDemoRef}
+            {store}
+            bind:playing={demoPlaying}
+            bind:activeScenarioId
+          />
+        </div>
       </div>
+
     </div>
 
-    <!-- Quiet Footer -->
+    <!-- Its own bar under the hero, so nothing above can overlap it -->
     <footer class="landing-legal-foot">
       <a
         class="landing-how"
@@ -614,6 +725,7 @@
 <style>
   .landing-root {
     --paper: #eef0f3;
+    --capsule-natural: 300px;
     --u: min(calc(100vw / 1280), calc(100vh / 720));
     --cx: 76.5%;
     position: relative;
@@ -635,7 +747,19 @@
     pointer-events: none;
   }
 
-  /* Calm paper ground + subtle Night Out warmth shift */
+  /* Each scene's paper colour, so map label halos blend into its tint */
+  .landing-root[data-scene='dinner'] {
+    --paper: #f6eee4;
+  }
+
+  .landing-root[data-scene='tokyo'] {
+    --paper: #eaf0f6;
+  }
+
+  .landing-root[data-scene='night'] {
+    --paper: #e8e5f5;
+  }
+
   .paper-tint,
   .paper-grain {
     position: fixed;
@@ -645,42 +769,63 @@
     pointer-events: none;
   }
 
+  /* Crossfading whole layers is an opacity change the compositor handles, not a gradient repaint */
   .paper-tint {
-    transition: opacity 1.1s ease;
-  }
-
-  .paper-tint.day {
-    background: radial-gradient(
-      90% 110% at 24% 40%,
-      #f8f9fb 0%,
-      #eff1f4 52%,
-      #e6e9ed 100%
-    );
-  }
-
-  .paper-tint.eve {
     opacity: 0;
-    background:
-      radial-gradient(70% 90% at 100% 0%, #e4e8f1 0%, rgba(228, 232, 241, 0) 70%),
-      radial-gradient(80% 100% at 78% 100%, #f3e9e1 0%, rgba(243, 233, 225, 0) 72%),
-      radial-gradient(90% 110% at 24% 40%, #faf9f8 0%, #f2f0ef 60%, #eae9ea 100%);
+    transition: opacity 0.65s ease;
   }
 
-  .landing-root[data-scene='night'] .paper-tint.eve {
+  .landing-root[data-scene='dinner'] .tint-dinner,
+  .landing-root[data-scene='tokyo'] .tint-tokyo,
+  .landing-root[data-scene='night'] .tint-night {
     opacity: 1;
+  }
+
+  /* Warm amber candlelight around the phone, on toasted parchment paper */
+  .tint-dinner {
+    background:
+      radial-gradient(54% 68% at var(--cx) 50%, #f4d3b0 0%, rgba(244, 211, 176, 0) 72%),
+      radial-gradient(75% 92% at 96% 100%, #f6dec2 0%, rgba(246, 222, 194, 0) 72%),
+      radial-gradient(95% 110% at 18% 36%, #fdf9f3 0%, #f6eee4 54%, #ecdcc9 100%);
+  }
+
+  /* Crisp sky-blue Tokyo daylight behind the Yamanote loop */
+  .tint-tokyo {
+    background:
+      radial-gradient(52% 66% at var(--cx) 48%, #c5dcf7 0%, rgba(197, 220, 247, 0) 72%),
+      radial-gradient(70% 88% at 94% 8%, #d6e7fa 0%, rgba(214, 231, 250, 0) 70%),
+      radial-gradient(95% 110% at 18% 36%, #f6f9fd 0%, #eaf1f8 54%, #dce6f2 100%);
+  }
+
+  /* Twilight periwinkle and violet cocktail lounge on lavender-slate paper */
+  .tint-night {
+    background:
+      radial-gradient(56% 70% at var(--cx) 46%, #c8c5f2 0%, rgba(200, 197, 242, 0) 72%),
+      radial-gradient(75% 92% at 100% 0%, #dec4f0 0%, rgba(222, 196, 240, 0) 70%),
+      radial-gradient(95% 110% at 18% 36%, #f2effa 0%, #e7e3f5 54%, #d6d1ec 100%);
   }
 
   .paper-grain {
     image-rendering: pixelated;
   }
 
+  /* The hero fills the screen: the stage area above, the footer bar below it */
   .landing-hero {
     position: relative;
+    display: flex;
+    flex-direction: column;
     height: 100dvh;
-    min-height: 656px; /* smallest phone (504) + PHONE_STAGE_CHROME (112) + SIGN_IN_CLEARANCE (40) */
+    min-height: 680px;
     width: 100%;
     overflow: hidden;
     overflow: clip;
+  }
+
+  .landing-main-area {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
   }
 
   /* Map backdrop */
@@ -703,7 +848,8 @@
     );
   }
 
-  .map-svg {
+  .map-svg,
+  .map-pulse {
     position: absolute;
     left: var(--cx);
     top: 50%;
@@ -717,24 +863,120 @@
     mask-image: linear-gradient(180deg, transparent 0%, #000000 12%, #000000 88%, transparent 100%);
   }
 
+  /* Scenes crossfade by opacity alone: scaling would re-rasterise thousands of polygons on every frame */
   .map-scene {
-    transition:
-      opacity 1s ease,
-      transform 1.4s var(--ease-out);
-    transform-origin: 700px 550px;
-  }
-
-  .landing-root[data-map='tokyo'] .map-night,
-  .landing-root[data-map='night'] .map-tokyo {
     opacity: 0;
+    transition: opacity 0.45s ease;
   }
 
-  .landing-root[data-map='tokyo'] .map-night {
-    transform: scale(1.05);
+  .landing-root[data-scene='tokyo'] .map-tokyo,
+  .landing-root[data-scene='dinner'] :is(.map-streets, .map-dinner),
+  .landing-root[data-scene='night'] :is(.map-streets, .map-night) {
+    opacity: 1;
   }
 
-  .landing-root[data-map='night'] .map-tokyo {
-    transform: scale(0.96);
+  /* The route pulse: a dot and a breathing halo on a CSS motion path, in map units */
+  .map-pulse {
+    pointer-events: none;
+    animation: map-pulse-in 0.45s ease both;
+  }
+
+  /* The map's origin is the frame's centre, so moving there lines the path's coordinates up 1:1 */
+  .map-pulse-track {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(700px, 550px);
+  }
+
+  .map-pulse-dot {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    offset-rotate: 0deg;
+    animation: map-pulse-loop var(--pulse-duration, 40s) linear infinite;
+  }
+
+  .map-pulse-dot.is-once {
+    animation-name: map-pulse-once;
+  }
+
+  .map-pulse-dot::before,
+  .map-pulse-dot::after {
+    content: '';
+    position: absolute;
+    border-radius: 50%;
+  }
+
+  .map-pulse-dot::before {
+    left: -12px;
+    top: -12px;
+    width: 24px;
+    height: 24px;
+    background: rgba(17, 24, 39, 0.07);
+    animation: map-pulse-halo 3s ease-in-out infinite;
+  }
+
+  .map-pulse-dot::after {
+    left: -5.1px;
+    top: -5.1px;
+    width: 10.2px;
+    height: 10.2px;
+    box-sizing: border-box;
+    background: #ffffff;
+    border: 1.5px solid rgba(17, 24, 39, 0.7);
+  }
+
+  .map-pulse.is-paused .map-pulse-dot,
+  .map-pulse.is-paused .map-pulse-dot::before {
+    animation-play-state: paused;
+  }
+
+  @keyframes map-pulse-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes map-pulse-loop {
+    from {
+      offset-distance: 0%;
+    }
+    to {
+      offset-distance: 100%;
+    }
+  }
+
+  /* An open route: travel it once, fade at the end, rest, start again */
+  @keyframes map-pulse-once {
+    0% {
+      offset-distance: 0%;
+      opacity: 0;
+    }
+    4%,
+    66% {
+      opacity: 1;
+    }
+    72% {
+      offset-distance: 100%;
+      opacity: 0;
+    }
+    100% {
+      offset-distance: 100%;
+      opacity: 0;
+    }
+  }
+
+  @keyframes map-pulse-halo {
+    0%,
+    100% {
+      transform: scale(0.5);
+    }
+    50% {
+      transform: scale(1);
+    }
   }
 
   .map-svg text {
@@ -869,18 +1111,35 @@
     font-size: clamp(14.5px, calc(var(--u) * 15.5), 17px);
   }
 
-  /* Liquid Glass scenario control, sitting on the map below the phone */
+  /*
+   * Liquid Glass scenario control, sitting on the map below the phone. Never wider than the phone: its equal
+   * columns share whatever the play button leaves.
+   */
   .landing-controls {
+    --glass-option-padding: 0 3px;
     position: relative;
     z-index: 1;
+    width: min(var(--capsule-natural), calc(340px * var(--phone-zoom, 1)));
+    max-width: calc(340px * var(--phone-zoom, 1));
     height: 44px;
     pointer-events: auto;
   }
 
+  .landing-controls :global(.glass-segmented) {
+    flex: 1 1 0;
+    min-width: 0;
+    grid-template-columns: repeat(var(--count), minmax(0, 1fr));
+  }
+
+  .landing-controls :global([role='radio']) {
+    padding: var(--glass-option-padding);
+  }
+
   .landing-controls-divider {
+    flex-shrink: 0;
     width: 1px;
     height: 18px;
-    margin: 0 4px 0 6px;
+    margin: 0 2px 0 3px;
     background: linear-gradient(
       180deg,
       rgba(17, 24, 39, 0) 0%,
@@ -892,6 +1151,7 @@
 
   .landing-playback {
     --glass-rim-opacity: 0;
+    flex-shrink: 0;
     color: var(--ink-primary);
     position: relative;
     width: 36px;
@@ -955,18 +1215,15 @@
   }
 
   .landing-legal-foot {
-    position: absolute;
+    position: relative;
     z-index: 4;
-    left: 0;
-    right: 0;
-    bottom: 20px;
+    flex-shrink: 0;
+    height: 44px;
     display: flex;
+    align-items: center;
     justify-content: center;
-    pointer-events: none;
-  }
-
-  .landing-legal-foot :global(a) {
-    pointer-events: auto;
+    border-top: 1px solid rgba(17, 24, 39, 0.06);
+    background: rgba(255, 255, 255, 0.34);
   }
 
   /* Matches LegalLinks' footer links */
@@ -995,10 +1252,15 @@
   .landing-root.is-stacked .landing-hero {
     height: auto;
     min-height: 100dvh;
-    padding: 0 20px calc(20px + env(safe-area-inset-bottom, 0px));
+    padding: 0 20px;
+    overflow: visible;
+  }
+
+  /* Ends where the stage does, so the map can be placed from its bottom edge */
+  .landing-root.is-stacked .landing-main-area {
     display: flex;
     flex-direction: column;
-    overflow: visible;
+    flex: none;
   }
 
   .landing-root.is-stacked .landing-top {
@@ -1017,13 +1279,13 @@
   }
 
   .landing-root.is-stacked .landing-legal-foot {
-    position: relative;
-    left: auto;
-    right: auto;
-    bottom: auto;
-    margin-top: 22px;
-    pointer-events: auto;
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    margin: auto -20px 0;
+    padding: 0 20px env(safe-area-inset-bottom, 0px);
   }
+
 
   .landing-root.is-stacked .landing-how,
   .landing-root.is-stacked .landing-legal-foot :global(.legal-link) {
@@ -1079,6 +1341,7 @@
 
   .landing-root.is-stacked .landing-controls {
     --glass-label-size: 13.5px;
+    --capsule-natural: 312px;
     height: 52px;
   }
 
@@ -1094,7 +1357,7 @@
     bottom: auto;
     width: 100%;
     height: auto;
-    margin: 26px auto 0;
+    margin: 26px auto 22px;
     display: flex;
     flex-direction: column-reverse;
     justify-content: center;
@@ -1125,10 +1388,11 @@
     );
   }
 
-  .landing-root.is-stacked .map-svg {
+  .landing-root.is-stacked .map-svg,
+  .landing-root.is-stacked .map-pulse {
     top: auto;
-    /* 86px footer block + safe area + 66px capsule block + half the scaled phone height (350 * zoom) - half the 1100px map */
-    bottom: calc(152px + env(safe-area-inset-bottom, 0px) + 350px * var(--phone-zoom, 1) - 550px);
+    /* Centred on the phone: 22px stage margin + 66px capsule block + half the scaled phone - half the 1100px map */
+    bottom: calc(88px + 350px * var(--phone-zoom, 1) - 550px);
     margin-top: 0;
   }
 

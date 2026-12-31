@@ -29,8 +29,6 @@
     loading?: boolean;
     hidden?: boolean;
     forceMobile?: boolean;
-    hideSettle?: boolean;
-    inertSettle?: boolean;
     hideSubAmounts?: boolean;
     compact?: boolean;
     onClose?: () => void;
@@ -48,8 +46,6 @@
     loading = false,
     hidden = false,
     forceMobile = false,
-    hideSettle = false,
-    inertSettle = false,
     hideSubAmounts = false,
     compact = false,
     onClose,
@@ -70,7 +66,6 @@
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
   let effectiveMobile = $derived(forceMobile || isMobile);
-  let disableSettleActions = $derived(hideSettle || inertSettle);
   let recentOpen = $state(false);
   let spendBreakdownOpen = $state(false);
   let voidingId = $state<string | null>(null);
@@ -876,7 +871,6 @@
 
   function isPeerStripOpen(row: MemberRowView, peer: CounterpartyGroup): boolean {
     return (
-      !disableSettleActions &&
       !effectiveMobile &&
       peer.isMultiCurrency &&
       openSettleStripKey === peerCompositeKey(row.member.member_id, peer.peerId)
@@ -1520,7 +1514,6 @@
   }
 
   function handlePeerSettleClick(row: MemberRowView, peer: CounterpartyGroup): void {
-    if (disableSettleActions) return;
     if (!peer.isMultiCurrency) {
       const onlyItem = peer.items[0];
       if (onlyItem) {
@@ -1546,7 +1539,6 @@
     member: UnifiedMemberSummary,
     item: CounterpartyTransferItem,
   ): void {
-    if (disableSettleActions) return;
     if (item.direction === 'owes' && item.owesItem) {
       handleSettleOwes(member, item.owesItem);
     } else if (item.direction === 'owed_by' && item.owedByItem) {
@@ -1627,13 +1619,6 @@
       mobileExpandedId = null;
       mobileExpandedPeerKey = null;
       spendBreakdownOpen = false;
-    }
-  });
-
-  // Clear inline settle strip when settle actions are hidden or inert
-  $effect(() => {
-    if (disableSettleActions && openSettleStripKey) {
-      openSettleStripKey = null;
     }
   });
 
@@ -1945,56 +1930,39 @@
           </button>
         {/if}
 
-        {#if !hideSettle}
-          {#if inertSettle}
-            <button
-              type="button"
-              data-demo="bp-settle-{peer.peerId}"
-              class="bp-settle-btn bp-settle-inert"
-              aria-disabled="true"
-              tabindex={-1}
-              onclick={(e) => {
-                e.preventDefault();
-              }}
-            >
-              Settle
-            </button>
-          {:else}
-            <button
-              {@attach registerSettleTrigger(peerCompositeKey(row.member.member_id, peer.peerId))}
-              type="button"
-              data-demo="bp-settle-{peer.peerId}"
-              class="bp-settle-btn {isPeerStripOpen(row, peer) ||
-              (isPeerMobileOpen(row, peer) && peer.isMultiCurrency)
-                ? 'open'
-                : ''}"
-              aria-expanded={peer.isMultiCurrency
-                ? effectiveMobile
-                  ? isPeerMobileOpen(row, peer)
-                  : isPeerStripOpen(row, peer)
-                : undefined}
-              aria-controls={peer.isMultiCurrency
-                ? effectiveMobile
-                  ? isPeerMobileOpen(row, peer)
-                    ? mobilePeerDomId(row.member.member_id, peer.peerId)
-                    : undefined
-                  : isPeerStripOpen(row, peer)
-                    ? settleStripDomId(row.member.member_id, peer.peerId)
-                    : undefined
-                : undefined}
-              aria-label={peer.isMultiCurrency
-                ? `Choose currency to settle with ${peer.rawDisplayName}`
-                : formatItemSettleAriaLabel(row.member, peer, peer.items[0])}
-              onclick={() => handlePeerSettleClick(row, peer)}
-            >
-              Settle
-            </button>
-          {/if}
-        {/if}
+        <button
+          {@attach registerSettleTrigger(peerCompositeKey(row.member.member_id, peer.peerId))}
+          type="button"
+          data-demo="bp-settle-{peer.peerId}"
+          class="bp-settle-btn {isPeerStripOpen(row, peer) ||
+          (isPeerMobileOpen(row, peer) && peer.isMultiCurrency)
+            ? 'open'
+            : ''}"
+          aria-expanded={peer.isMultiCurrency
+            ? effectiveMobile
+              ? isPeerMobileOpen(row, peer)
+              : isPeerStripOpen(row, peer)
+            : undefined}
+          aria-controls={peer.isMultiCurrency
+            ? effectiveMobile
+              ? isPeerMobileOpen(row, peer)
+                ? mobilePeerDomId(row.member.member_id, peer.peerId)
+                : undefined
+              : isPeerStripOpen(row, peer)
+                ? settleStripDomId(row.member.member_id, peer.peerId)
+                : undefined
+            : undefined}
+          aria-label={peer.isMultiCurrency
+            ? `Choose currency to settle with ${peer.rawDisplayName}`
+            : formatItemSettleAriaLabel(row.member, peer, peer.items[0])}
+          onclick={() => handlePeerSettleClick(row, peer)}
+        >
+          Settle
+        </button>
       </div>
     </div>
 
-    {#if !disableSettleActions && isPeerStripOpen(row, peer)}
+    {#if isPeerStripOpen(row, peer)}
       <div
         id={settleStripDomId(row.member.member_id, peer.peerId)}
         class="bp-settle-strip"
@@ -2006,7 +1974,6 @@
           {#each peer.items as item (item.key)}
             <button
               type="button"
-              data-demo="bp-settle-chip-{item.currency}"
               class="bp-settle-chip mono-num {item.direction === 'owed_by' ? 'pos' : 'neg'}"
               title={formatSettleChipTooltip(item)}
               aria-label={formatItemSettleAriaLabel(row.member, peer, item)}
@@ -2062,17 +2029,14 @@
               {/if}
             </div>
 
-            {#if !disableSettleActions}
-              <button
-                type="button"
-                data-demo="bp-settle-chip-{item.currency}"
-                class="bp-settle-btn bp-mobile-cur-settle"
-                aria-label={formatItemSettleAriaLabel(row.member, peer, item)}
-                onclick={() => handleSettleTransferItem(row.member, item)}
-              >
-                Settle
-              </button>
-            {/if}
+            <button
+              type="button"
+              class="bp-settle-btn bp-mobile-cur-settle"
+              aria-label={formatItemSettleAriaLabel(row.member, peer, item)}
+              onclick={() => handleSettleTransferItem(row.member, item)}
+            >
+              Settle
+            </button>
           </div>
         {/each}
       </div>
@@ -2364,71 +2328,69 @@
     {/if}
 
     <!-- Recent Settlements Collapsible Section -->
-    {#if !disableSettleActions}
-      <section class="bp-recent-section">
-        <button
-          type="button"
-          class="bp-recent-toggle"
-          aria-expanded={recentOpen}
-          onclick={() => (recentOpen = !recentOpen)}
-        >
-          <span class="bp-recent-label">
-            <span>Recent settlements</span>
-            {#if activeSettlements.length > 0}
-              <span class="bp-sub-count mono-num">{activeSettlements.length}</span>
-            {/if}
-          </span>
-          <Icon name={recentOpen ? 'chevron-up' : 'chevron-down'} size={13} />
-        </button>
+    <section class="bp-recent-section">
+      <button
+        type="button"
+        class="bp-recent-toggle"
+        aria-expanded={recentOpen}
+        onclick={() => (recentOpen = !recentOpen)}
+      >
+        <span class="bp-recent-label">
+          <span>Recent settlements</span>
+          {#if activeSettlements.length > 0}
+            <span class="bp-sub-count mono-num">{activeSettlements.length}</span>
+          {/if}
+        </span>
+        <Icon name={recentOpen ? 'chevron-up' : 'chevron-down'} size={13} />
+      </button>
 
-        {#if recentOpen}
-          {#if activeSettlements.length === 0}
-            <p class="bp-recent-empty">No settlements recorded yet.</p>
-          {:else}
-            <div class="bp-recent-list">
-              {#each activeSettlements as s (s.id)}
-                <div class="bp-recent-row">
-                  <div class="bp-recent-main">
-                    <div class="bp-recent-names">
-                      <span>{memberLabel(s.from_member_id)}</span>
-                      <span class="bp-t-arrow" aria-hidden="true">→</span>
-                      <span>{memberLabel(s.to_member_id)}</span>
-                    </div>
-                    <div class="bp-recent-meta">
-                      <span class="mono-num bp-recent-amt">
-                        {formatMinor(s.amount_minor, s.currency)}
-                      </span>
+      {#if recentOpen}
+        {#if activeSettlements.length === 0}
+          <p class="bp-recent-empty">No settlements recorded yet.</p>
+        {:else}
+          <div class="bp-recent-list">
+            {#each activeSettlements as s (s.id)}
+              <div class="bp-recent-row">
+                <div class="bp-recent-main">
+                  <div class="bp-recent-names">
+                    <span>{memberLabel(s.from_member_id)}</span>
+                    <span class="bp-t-arrow" aria-hidden="true">→</span>
+                    <span>{memberLabel(s.to_member_id)}</span>
+                  </div>
+                  <div class="bp-recent-meta">
+                    <span class="mono-num bp-recent-amt">
+                      {formatMinor(s.amount_minor, s.currency)}
+                    </span>
+                    <span class="bp-meta-dot">·</span>
+                    <span>{formatMethodLabel(s.payment_method)}</span>
+                    {#if s.created_at}
                       <span class="bp-meta-dot">·</span>
-                      <span>{formatMethodLabel(s.payment_method)}</span>
-                      {#if s.created_at}
-                        <span class="bp-meta-dot">·</span>
-                        <span>{formatShortTimestamp(s.created_at)}</span>
-                      {/if}
-                    </div>
-                    {#if s.note?.trim()}
-                      <p class="bp-recent-note" title={s.note.trim()}>
-                        {s.note.trim()}
-                      </p>
+                      <span>{formatShortTimestamp(s.created_at)}</span>
                     {/if}
                   </div>
-                  <button
-                    type="button"
-                    class="bp-void-btn"
-                    disabled={voidingId === s.id}
-                    title="Void settlement"
-                    aria-label="Void {formatMinor(s.amount_minor, s.currency)} settlement from {memberLabel(s.from_member_id)} to {memberLabel(s.to_member_id)}"
-                    onclick={() => void handleVoid(s)}
-                  >
-                    <Icon name="undo" size={11} />
-                    <span>{voidingId === s.id ? '...' : 'Void'}</span>
-                  </button>
+                  {#if s.note?.trim()}
+                    <p class="bp-recent-note" title={s.note.trim()}>
+                      {s.note.trim()}
+                    </p>
+                  {/if}
                 </div>
-              {/each}
-            </div>
-          {/if}
+                <button
+                  type="button"
+                  class="bp-void-btn"
+                  disabled={voidingId === s.id}
+                  title="Void settlement"
+                  aria-label="Void {formatMinor(s.amount_minor, s.currency)} settlement from {memberLabel(s.from_member_id)} to {memberLabel(s.to_member_id)}"
+                  onclick={() => void handleVoid(s)}
+                >
+                  <Icon name="undo" size={11} />
+                  <span>{voidingId === s.id ? '...' : 'Void'}</span>
+                </button>
+              </div>
+            {/each}
+          </div>
         {/if}
-      </section>
-    {/if}
+      {/if}
+    </section>
   </div>
 </div>
 
@@ -2510,85 +2472,47 @@
 
     <div class="bp-tip-list">
       {#each activeTipPeer.items as item (item.key)}
-        {#if disableSettleActions}
-          <div class="bp-tip-row bp-tip-row-readonly">
-            <span class="bp-tip-row-left">
-              <span class="bp-tip-code {item.currency === defaultCurrency ? 'def' : ''}">
-                {item.currency}
-              </span>
-              {#if item.direction !== activeTipPeer.section}
-                <span class="bp-dir-pill {item.direction === 'owes' ? 'neg' : 'pos'}">
-                  {oppositeDirectionBadge(desktopActiveRow, activeTipPeer, item)}
-                </span>
-              {/if}
+        <button
+          type="button"
+          class="bp-tip-row"
+          aria-label={formatItemSettleAriaLabel(desktopActiveRow.member, activeTipPeer, item)}
+          onclick={() => handleSettleTransferItem(desktopActiveRow.member, item)}
+        >
+          <span class="bp-tip-row-left">
+            <span class="bp-tip-code {item.currency === defaultCurrency ? 'def' : ''}">
+              {item.currency}
             </span>
+            {#if item.direction !== activeTipPeer.section}
+              <span class="bp-dir-pill {item.direction === 'owes' ? 'neg' : 'pos'}">
+                {oppositeDirectionBadge(desktopActiveRow, activeTipPeer, item)}
+              </span>
+            {/if}
+          </span>
 
-            <span class="bp-tip-row-right">
-              <span class="bp-tip-amt-line">
-                <span
-                  class="bp-tip-amt mono-num {item.direction === 'owed_by'
-                    ? 'text-pos'
-                    : 'text-neg'}"
-                >
-                  {formatMinor(signedOriginalMinor(item), item.currency, { signed: true })}
-                </span>
+          <span class="bp-tip-row-right">
+            <span class="bp-tip-amt-line">
+              <span
+                class="bp-tip-amt mono-num {item.direction === 'owed_by'
+                  ? 'text-pos'
+                  : 'text-neg'}"
+              >
+                {formatMinor(signedOriginalMinor(item), item.currency, { signed: true })}
               </span>
-              {#if item.currency !== defaultCurrency}
-                {#if item.converted_minor != null}
-                  <span class="bp-tip-fx mono-num">
-                    ≈ {formatMinor(signedConvertedMinor(item), defaultCurrency, {
-                      signed: item.converted_minor !== 0,
-                    })}
-                  </span>
-                {:else}
-                  <span class="bp-tip-unconv">unconv.</span>
-                {/if}
-              {/if}
+              <span class="bp-tip-settle-arrow" aria-hidden="true">↗</span>
             </span>
-          </div>
-        {:else}
-          <button
-            type="button"
-            class="bp-tip-row"
-            aria-label={formatItemSettleAriaLabel(desktopActiveRow.member, activeTipPeer, item)}
-            onclick={() => handleSettleTransferItem(desktopActiveRow.member, item)}
-          >
-            <span class="bp-tip-row-left">
-              <span class="bp-tip-code {item.currency === defaultCurrency ? 'def' : ''}">
-                {item.currency}
-              </span>
-              {#if item.direction !== activeTipPeer.section}
-                <span class="bp-dir-pill {item.direction === 'owes' ? 'neg' : 'pos'}">
-                  {oppositeDirectionBadge(desktopActiveRow, activeTipPeer, item)}
+            {#if item.currency !== defaultCurrency}
+              {#if item.converted_minor != null}
+                <span class="bp-tip-fx mono-num">
+                  ≈ {formatMinor(signedConvertedMinor(item), defaultCurrency, {
+                    signed: item.converted_minor !== 0,
+                  })}
                 </span>
+              {:else}
+                <span class="bp-tip-unconv">unconv.</span>
               {/if}
-            </span>
-
-            <span class="bp-tip-row-right">
-              <span class="bp-tip-amt-line">
-                <span
-                  class="bp-tip-amt mono-num {item.direction === 'owed_by'
-                    ? 'text-pos'
-                    : 'text-neg'}"
-                >
-                  {formatMinor(signedOriginalMinor(item), item.currency, { signed: true })}
-                </span>
-                <span class="bp-tip-settle-arrow" aria-hidden="true">↗</span>
-              </span>
-              {#if item.currency !== defaultCurrency}
-                {#if item.converted_minor != null}
-                  <span class="bp-tip-fx mono-num">
-                    ≈ {formatMinor(signedConvertedMinor(item), defaultCurrency, {
-                      signed: item.converted_minor !== 0,
-                    })}
-                  </span>
-                {:else}
-                  <span class="bp-tip-unconv">unconv.</span>
-                {/if}
-              {/if}
-            </span>
-          </button>
-        {/if}
+            {/if}
+          </span>
+        </button>
       {/each}
     </div>
 
@@ -3465,16 +3389,6 @@
     color: var(--ink-primary);
   }
 
-  :global(.bp-settle-btn.bp-settle-inert) {
-    cursor: default;
-  }
-
-  :global(.bp-settle-btn.bp-settle-inert:hover) {
-    background: var(--bg-canvas);
-    border-color: var(--border-hairline);
-    color: var(--ink-secondary);
-  }
-
   :global(.bp-settle-btn.open) {
     background: var(--action-primary);
     border-color: var(--action-primary);
@@ -3769,14 +3683,6 @@
   :global(.bp-tip-row:focus-visible) {
     background: var(--bg-subtle);
     outline: none;
-  }
-
-  :global(.bp-tip-row.bp-tip-row-readonly) {
-    cursor: default;
-  }
-
-  :global(.bp-tip-row.bp-tip-row-readonly:hover) {
-    background: transparent;
   }
 
   :global(.bp-tip-row:focus-visible) {

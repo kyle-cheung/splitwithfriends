@@ -455,7 +455,9 @@ test("a menu inside the landing page's phone stays out of history", async ({ pag
   await page.goto('/');
   const phone = page.locator('.phone-screen');
   await phone.scrollIntoViewIfNeeded();
-  await phone.locator('[data-demo="qa-trigger"]').click();
+  // Tokyo has more than one currency, so its composer has a currency menu
+  await page.getByRole('radio', { name: /^Tokyo/ }).click();
+  await phone.locator('[data-demo="bar-add"]').click();
   const length = await page.evaluate(() => history.length);
   await sheet(page, 'New expense').locator('button.ps-trigger').first().click();
   await expect(menu(page)).toBeVisible();
