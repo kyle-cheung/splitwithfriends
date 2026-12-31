@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { Api, bar, drag, expect, expectBackLeaves, fakeViewport, openApp, settled, sheet, test } from './fixtures';
+import { Api, bar, drag, expect, expectBackLeaves, fakeViewport, historyDepth, openApp, settled, sheet, test } from './fixtures';
 
 /** The mobile right panel: Balances and expense detail as shared sheets. */
 
@@ -59,7 +59,7 @@ test.describe('from the list', () => {
       await expect(expense(page)).toBeHidden();
       await expect(balances(page)).toBeHidden();
       await expect(bar(page)).toBeVisible();
-      await page.waitForTimeout(200);
+      await historyDepth(page, 0);
       await expectBackLeaves(page, '/privacy');
     });
   }
@@ -71,7 +71,7 @@ test.describe('from the list', () => {
       await close(page, balances(page));
       await expect(balances(page)).toBeHidden();
       await expect(bar(page)).toBeVisible();
-      await page.waitForTimeout(200);
+      await historyDepth(page, 0);
       await expectBackLeaves(page, '/privacy');
     });
   }
@@ -118,6 +118,7 @@ test.describe('from the list', () => {
     await expect(dialogs).toHaveCount(2);
     await page.goBack();
     await expect(dialogs).toHaveCount(1);
+    await historyDepth(page, 1);
     await expect(balances(page)).toBeVisible();
     await page.goBack();
     await expect(balances(page)).toBeHidden();
@@ -131,6 +132,7 @@ test.describe('from the list', () => {
     await expect(dialogs).toHaveCount(2);
     await page.goBack();
     await expect(dialogs).toHaveCount(1);
+    await historyDepth(page, 1);
     await expect(balances(page)).toBeVisible();
     await page.goBack();
     await expect(dialogs).toHaveCount(0);
@@ -192,12 +194,12 @@ test.describe('editing', () => {
       await expect(prompt(page)).toBeVisible();
       await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
       await expect(expense(page).getByLabel('Title')).toHaveValue('Changed');
-      await page.waitForTimeout(200);
+      await historyDepth(page, 1);
       await close(page, expense(page));
       await prompt(page).getByRole('button', { name: 'Discard' }).click();
       await expect(expense(page)).toBeHidden();
       await expect(row(page, 'Groceries')).toBeVisible();
-      await page.waitForTimeout(200);
+      await historyDepth(page, 0);
       await expectBackLeaves(page, '/privacy');
     });
   }
@@ -314,7 +316,7 @@ test.describe('itemized', () => {
         await close(page, overlay(page));
         await expect(overlay(page)).toBeHidden();
         await expect(expense(page)).toBeVisible();
-        await page.waitForTimeout(200);
+        await historyDepth(page, 1);
         await page.goBack();
         await expect(expense(page)).toBeHidden();
         await expectBackLeaves(page, '/privacy');
@@ -329,7 +331,7 @@ test.describe('itemized', () => {
     await expect(expense(page)).toBeHidden();
     await expect(menu(page)).toBeHidden();
     await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
-    await page.waitForTimeout(300);
+    await historyDepth(page, 0);
     await expectBackLeaves(page, '/privacy');
   });
 
@@ -402,7 +404,7 @@ test.describe('itemized', () => {
     await page.keyboard.press('Escape');
     await expect(picker(page)).toBeHidden();
     await expect(expense(page)).toBeVisible();
-    await page.waitForTimeout(200);
+    await historyDepth(page, 1);
     await page.goBack();
     await expect(expense(page)).toBeHidden();
     await expectBackLeaves(page, '/privacy');

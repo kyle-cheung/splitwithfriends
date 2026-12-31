@@ -5,7 +5,8 @@ import { expect, expectBackLeaves, fakeViewport, openApp, historyDepth, settled,
 
 const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
 const menu = (page: Page) => page.locator('.ps-menu');
-const balances = (page: Page) => page.locator('.right-panel');
+/** A docked column on desktop, a sheet on a phone. */
+const balances = (page: Page) => page.locator('.right-panel, .rp-sheet');
 const openDrawer = (page: Page) => page.getByLabel('Open groups menu').click();
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
