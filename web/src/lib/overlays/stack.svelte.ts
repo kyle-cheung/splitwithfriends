@@ -26,6 +26,8 @@ export interface OverlayOptions {
 export interface OverlayHandle {
   /** Close the way a user would: does nothing while busy, asks first when dirty. */
   requestClose: () => void;
+  /** Whether nothing is open above it. */
+  isTop: () => boolean;
 }
 
 interface Layer {
@@ -119,7 +121,10 @@ export function useOverlay(options: () => OverlayOptions): OverlayHandle {
     history?.scheduleSync();
   });
 
-  return { requestClose: () => requestLayerClose(layer) };
+  return {
+    requestClose: () => requestLayerClose(layer),
+    isTop: () => !discarding && layers.at(-1) === layer,
+  };
 }
 
 /**

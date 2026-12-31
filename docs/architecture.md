@@ -22,6 +22,7 @@ internal/
       005_group_emoji.sql          # Optional persisted group emoji column (`groups.emoji`)
       006_oauth_identities.sql     # External OAuth/OIDC identities (user_identities) + user_id index
       007_user_default_currency.sql # users.default_currency (prefills new groups)
+      008_payment_per_expense.sql  # settlements.expense_id; drops settlement_splits, stored settled amounts, settlement mode & groups.simplify_debts
     audit.go                       # Transactional audit event writer & paginated history query
   api/                      # HTTP router, middleware, rate limiter, idempotency, handlers, OpenAPI 3.1, SPA server
 web/
@@ -75,11 +76,12 @@ Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout:
 Managed in [`internal/store/db.go`](../internal/store/db.go):
 - **Single-writer serialization & DSN-level pragmas:** `db.SetMaxOpenConns(1)` and `db.SetMaxIdleConns(1)` serialize SQLite writes cleanly inside one process. Pragmas are embedded directly as SQLite DSN query parameters (`_pragma=journal_mode(WAL)`, `_pragma=foreign_keys(1)`, `_pragma=busy_timeout(5000)`, `_pragma=synchronous(NORMAL)`) as well as executed on open so every connection re-established after a cancelled query or driver reset preserves `foreign_keys`, `WAL`, and `busy_timeout` automatically.
 - **Embedded migrations:** `//go:embed migrations/*.sql` runs pending files alphabetically inside per-file transactions, tracked in `schema_migrations(version, applied_at)`. Before applying pending migrations, the runner executes `PRAGMA foreign_keys=OFF;` outside transactions so SQLite table rebuilds (e.g., rebuilding `expenses` in `003_itemized_expenses.sql`) succeed cleanly, then immediately re-enables `PRAGMA foreign_keys=ON;` and validates `PRAGMA foreign_key_check;` (aborting startup if any violation exists).
+- **Back up before deploying `008_payment_per_expense.sql`:** it is one-way. It drops the old settlement allocations and stored paid amounts, and the previous binary cannot read the new schema, so rolling back means restoring the matching database file along with the old binary.
 - **IDs:** `store.NewID(prefix)` generates 96-bit cryptographically random URL-safe IDs (`usr_`, `tok_`, `grp_`, `mem_`, `exp_`, `stl_`, `itm_`, `rcp_`, `evt_`).
 
-## Relational Schema (18 Tables Across 7 Migrations)
+## Relational Schema (17 Tables Across 8 Migrations)
 
-Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql), [`internal/store/migrations/005_group_emoji.sql`](../internal/store/migrations/005_group_emoji.sql), [`internal/store/migrations/006_oauth_identities.sql`](../internal/store/migrations/006_oauth_identities.sql), and [`internal/store/migrations/007_user_default_currency.sql`](../internal/store/migrations/007_user_default_currency.sql) (`schema_migrations` plus 17 application tables):
+Defined in [`internal/store/migrations/001_init.sql`](../internal/store/migrations/001_init.sql), [`internal/store/migrations/002_fx_rates.sql`](../internal/store/migrations/002_fx_rates.sql), [`internal/store/migrations/003_itemized_expenses.sql`](../internal/store/migrations/003_itemized_expenses.sql), [`internal/store/migrations/004_expense_audit_events.sql`](../internal/store/migrations/004_expense_audit_events.sql), [`internal/store/migrations/005_group_emoji.sql`](../internal/store/migrations/005_group_emoji.sql), [`internal/store/migrations/006_oauth_identities.sql`](../internal/store/migrations/006_oauth_identities.sql), [`internal/store/migrations/007_user_default_currency.sql`](../internal/store/migrations/007_user_default_currency.sql), and [`internal/store/migrations/008_payment_per_expense.sql`](../internal/store/migrations/008_payment_per_expense.sql) (`schema_migrations` plus 16 application tables):
 
 ```text
 users (1) ──< user_identities (provider, provider_subject)
@@ -90,8 +92,8 @@ users (1) ──< user_identities (provider, provider_subject)
                                                                        │
                   ┌────────────────────────────────────────────────────┴────────────────────┐
                   ▼                                                                         ▼
-              expenses (nullable share_token, deleted_at)                              settlements (voided_at)
-                  ├──< expense_splits (PK: expense_id, member_id) ◄──────── settlement_splits (FK -> expense_splits)
+              expenses (nullable share_token, deleted_at) ◄─── nullable expense_id ─── settlements (voided_at)
+                  ├──< expense_splits (PK: expense_id, member_id)
                   ├──< expense_items ──< expense_item_claims (PK: item_id, unit_index, member_id)
                   ├──< expense_receipts (receipt image BLOB + extraction_json)
                   ├──< expense_share_grants (PK: expense_id, member_id)
@@ -105,25 +107,25 @@ users (1) ──< user_identities (provider, provider_subject)
 | `sessions` | Browser sessions keyed by SHA-256 `token_hash` (`user_id`, `csrf_token`, `expires_at`). |
 | `api_tokens` | Scoped personal access tokens (`id`, `user_id`, `name`, `token_prefix`, `token_hash` UNIQUE, `scopes` JSON array, `last_used_at`, `revoked_at`). |
 | `idempotency_keys` | Cached POST responses keyed by `(key, user_id)` storing `(method, path, response_code, response_body)`. |
-| `groups` | Spend groups (`id`, `name`, `emoji` optional persisted icon / `''` for auto-inferred, `default_currency`, `available_currencies` JSON array, `default_split_type`, `simplify_debts` 0/1, `invite_token` UNIQUE, `created_by`). |
+| `groups` | Spend groups (`id`, `name`, `emoji` optional persisted icon / `''` for auto-inferred, `default_currency`, `available_currencies` JSON array, `default_split_type`, `invite_token` UNIQUE, `created_by`). |
 | `group_members` | **Indirection layer for placeholder seats & scoped guests.** Every expense payer, split participant, item claimant, and settlement party references `group_members.id` — **never `users.id` directly**. Unclaimed placeholders have `user_id = NULL` and `claimed_at = NULL`; claiming a seat sets `user_id` & `claimed_at` atomically without rewriting historical records. `access_scope` (`'group'` \| `'expense_only'`) isolates share-link guests from full group access. `UNIQUE(group_id, user_id)` prevents duplicate membership while allowing multiple NULL placeholder rows. |
 | `expenses` | Expense headers (`paid_currency`, `paid_amount_minor`, `settle_currency`, `settle_amount_minor`, optional `fx_rate_micros` & `fx_source`, `paid_by_member_id`, `split_type` in `equal`/`exact`/`percentage`/`itemized`, `split_scope`, itemized columns `subtotal_minor`, `tax_minor`, `tip_minor`, `fee_minor`, `discount_minor`, nullable UNIQUE `share_token` for 1-click expense sharing, `expense_date` `YYYY-MM-DD`, `deleted_at`). |
-| `expense_splits` | Per-member allocations (`share_minor`, optional `input_value_minor` for exact/bps, `settled_minor` constrained `0 <= settled_minor <= share_minor`, `settled_at`). Always live for all split types including `itemized` (compiled immediately on creation and reconciled in place on edits). |
+| `expense_splits` | Per-member shares (`share_minor`, optional `input_value_minor` for exact/bps). Replaced as a set on every edit, for all split types including `itemized`. Holds no payment state; `paid_minor` in API responses is summed from `settlements`. |
 | `expense_items` | Itemized receipt line items (`id` `itm_`, `expense_id`, `position`, `description`, discrete integer `quantity >= 1`, optional `unit_price_minor`, `amount_minor`). |
 | `expense_item_claims` | Discrete unit-level member claims on a line item (`PK: item_id, unit_index, member_id`, with `unit_index >= 1` within `1..quantity`). |
 | `expense_receipts` | Uploaded receipt images & AI extraction snapshots (`id` `rcp_`, nullable `expense_id` & `group_id`, `uploaded_by`, `content_type`, `size_bytes`, `image_data` BLOB, `extraction_json`). Served with `Cache-Control: private, no-store`; unattached/orphaned uploads are periodically cleaned up so abandoned scans do not accumulate unbounded BLOB storage. |
 | `expense_share_grants` | Per-expense access grants for identified share-link participants (`PK: expense_id, member_id`, `granted_at`), binding `expense_only` members strictly to the granted expense. |
-| `settlements` | Recorded repayments (`from_member_id`, `to_member_id`, `currency`, `amount_minor`, `mode`, `payment_method`, `note`, `voided_at`). |
-| `settlement_splits` | Join table attributing a settlement's `amount_minor` across specific `(expense_id, member_id)` rows so voiding rolls back exact `settled_minor` values. |
+| `settlements` | Payments between members (`from_member_id`, `to_member_id`, `currency`, `amount_minor`, optional `expense_id` naming the expense it was for, `payment_method`, `note`, `voided_at`). |
 | `fx_rates` | Local historical daily FX rate cache keyed by `(rate_date, base_currency, quote_currency)` storing exact decimal string `rate_decimal`, `source`, and `fetched_at` (`002_fx_rates.sql`). |
-| `expense_audit_events` | Immutable per-expense change & settlement history (`seq INTEGER PRIMARY KEY AUTOINCREMENT`, `id TEXT NOT NULL UNIQUE`, `group_id`, `expense_id`, `actor_user_id`, `actor_member_id`, `actor_name_snapshot`, `auth_method`, `action` constrained to `created`/`updated`/`bulk_updated`/`deleted`/`restored`/`backfilled`/`split_settled`/`settlement_voided`, `changes_json`, `prev_hash`, `event_hash`, `created_at`) (`004_expense_audit_events.sql`). Foreign keys use `ON DELETE CASCADE` for `group_id`/`expense_id` and `ON DELETE SET NULL` for `actor_user_id`/`actor_member_id` so history survives actor removal via `actor_name_snapshot`. Per-expense SHA-256 hash chain (`prev_hash` → `event_hash`, verified via `VerifyExpenseAuditChain`) plus `BEFORE UPDATE` trigger `trg_expense_audit_events_no_update` enforce append-only immutability while still allowing FK `ON DELETE SET NULL` transitions on `actor_user_id`/`actor_member_id`. Written transactionally via [`internal/store/audit.go`](../internal/store/audit.go) (`WithAuditActor` + `insertAuditEventTx`). |
+| `expense_audit_events` | Immutable per-expense change & payment history (`seq INTEGER PRIMARY KEY AUTOINCREMENT`, `id TEXT NOT NULL UNIQUE`, `group_id`, `expense_id`, `actor_user_id`, `actor_member_id`, `actor_name_snapshot`, `auth_method`, `action` constrained to `created`/`updated`/`bulk_updated`/`deleted`/`restored`/`backfilled`/`split_settled`/`settlement_voided`, `changes_json`, `prev_hash`, `event_hash`, `created_at`) (`004_expense_audit_events.sql`). Foreign keys use `ON DELETE CASCADE` for `group_id`/`expense_id` and `ON DELETE SET NULL` for `actor_user_id`/`actor_member_id` so history survives actor removal via `actor_name_snapshot`. Per-expense SHA-256 hash chain (`prev_hash` → `event_hash`, verified via `VerifyExpenseAuditChain`) plus `BEFORE UPDATE` trigger `trg_expense_audit_events_no_update` enforce append-only immutability while still allowing FK `ON DELETE SET NULL` transitions on `actor_user_id`/`actor_member_id`. Written transactionally via [`internal/store/audit.go`](../internal/store/audit.go) (`WithAuditActor` + `insertAuditEventTx`). |
 
 **Indexes:**
 - `001_init.sql`: `idx_group_members_group_id`, `idx_group_members_user_id`, `idx_expenses_group_date`, `idx_expense_splits_member_id`, `idx_settlements_group_created`, `idx_sessions_user_id`.
 - `002_fx_rates.sql`: `idx_fx_rates_pair_date`.
 - `003_itemized_expenses.sql`: `idx_expense_items_expense_pos`, `idx_expense_item_claims_member_id`, `idx_expense_receipts_expense_id`, `idx_expense_receipts_group_id`, `idx_expense_share_grants_member_id`.
 - `004_expense_audit_events.sql`: `idx_expense_audit_events_expense_seq` `(expense_id, seq DESC)`, `idx_expense_audit_events_group_id` `(group_id)`.
-- `005_oauth_identities.sql`: `idx_user_identities_user_id`.
+- `006_oauth_identities.sql`: `idx_user_identities_user_id`.
+- `008_payment_per_expense.sql`: `idx_settlements_expense_id`.
 
 ## Railway Deployment & Scaling to Postgres
 

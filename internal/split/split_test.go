@@ -255,20 +255,6 @@ func TestBackfillEqualExpense(t *testing.T) {
 		t.Errorf("expected [334, 333, 333], got %+v", updated)
 	}
 
-	// Eligible when only payer's own split is marked settled; keeps settled_minor <= share_minor
-	payerSettled := baseExpense
-	payerSettled.Splits = []domain.ExpenseSplit{
-		{ExpenseID: "exp_1", MemberID: "alice", ShareMinor: 500, SettledMinor: 500, SettledAt: &now},
-		{ExpenseID: "exp_1", MemberID: "bob", ShareMinor: 500, SettledMinor: 0},
-	}
-	updated2, ok, err := BackfillEqualExpense(payerSettled, "charlie")
-	if err != nil || !ok {
-		t.Fatalf("expected eligible backfill when only payer settled, got ok=%v err=%v", ok, err)
-	}
-	if updated2[0].SettledMinor != updated2[0].ShareMinor || updated2[0].SettledMinor != 334 {
-		t.Errorf("expected payer SettledMinor to adjust to 334, got %+v", updated2[0])
-	}
-
 	// Ineligible: deleted
 	deleted := baseExpense
 	deleted.DeletedAt = &now
@@ -297,16 +283,6 @@ func TestBackfillEqualExpense(t *testing.T) {
 		t.Errorf("selected_members expense should not be eligible: ok=%v err=%v", ok, err)
 	}
 
-	// Ineligible: non-payer split partially settled
-	nonPayerSettled := baseExpense
-	nonPayerSettled.Splits = []domain.ExpenseSplit{
-		{ExpenseID: "exp_1", MemberID: "alice", ShareMinor: 500},
-		{ExpenseID: "exp_1", MemberID: "bob", ShareMinor: 500, SettledMinor: 100},
-	}
-	if _, ok, err := BackfillEqualExpense(nonPayerSettled, "charlie"); err != nil || ok {
-		t.Errorf("expense with settled non-payer should not be eligible: ok=%v err=%v", ok, err)
-	}
-
 	// Ineligible: member already in splits
 	if _, ok, err := BackfillEqualExpense(baseExpense, "bob"); err != nil || ok {
 		t.Errorf("existing participant should not be eligible: ok=%v err=%v", ok, err)
@@ -320,7 +296,7 @@ func TestBackfillEqualExpense(t *testing.T) {
 	assertValidationCode(t, err, ErrCodeInvalidParticipant)
 }
 
-func TestComputeGroupBalances_SimplifyVsDirectAndConservation(t *testing.T) {
+func TestComputeGroupBalances_TransfersAndConservation(t *testing.T) {
 	members := []domain.GroupMember{
 		{ID: "alice", DisplayName: "Alice"},
 		{ID: "bob", DisplayName: "Bob"},
@@ -392,47 +368,30 @@ func TestComputeGroupBalances_SimplifyVsDirectAndConservation(t *testing.T) {
 		},
 	}
 
-	simplified := ComputeGroupBalances(members, expenses, settlements, true)
-	direct := ComputeGroupBalances(members, expenses, settlements, false)
+	balances := ComputeGroupBalances(members, expenses, settlements)
 
 	// Should only have USD and VND (no JPY because e2 settled in USD)
-	if len(simplified) != 2 {
-		t.Fatalf("expected 2 currencies, got %d: %+v", len(simplified), simplified)
+	if len(balances) != 2 {
+		t.Fatalf("expected 2 currencies, got %d: %+v", len(balances), balances)
 	}
 
-	usdSimp := simplified["USD"]
-	if usdSimp.TotalSpendMinor != 12000 {
-		t.Errorf("USD TotalSpendMinor = %d, want 12000", usdSimp.TotalSpendMinor)
+	usd := balances["USD"]
+	if usd.TotalSpendMinor != 12000 {
+		t.Errorf("USD TotalSpendMinor = %d, want 12000", usd.TotalSpendMinor)
 	}
-	if usdSimp.NetByMember["alice"] != 6000 || usdSimp.NetByMember["bob"] != 0 || usdSimp.NetByMember["charlie"] != -6000 {
-		t.Errorf("unexpected USD net balances: %+v", usdSimp.NetByMember)
+	if usd.NetByMember["alice"] != 6000 || usd.NetByMember["bob"] != 0 || usd.NetByMember["charlie"] != -6000 {
+		t.Errorf("unexpected USD net balances: %+v", usd.NetByMember)
 	}
-	assertNetSumZero(t, usdSimp.NetByMember)
+	assertNetSumZero(t, usd.NetByMember)
 
-	// Simplified collapses chain to 1 transfer: charlie -> alice $60
-	if len(usdSimp.SimplifiedTransfers) != 1 ||
-		usdSimp.SimplifiedTransfers[0] != (Transfer{FromMemberID: "charlie", ToMemberID: "alice", Currency: "USD", AmountMinor: 6000}) {
-		t.Errorf("unexpected simplified transfers: %+v", usdSimp.SimplifiedTransfers)
-	}
-	if len(usdSimp.Transfers) != 1 || usdSimp.Transfers[0] != usdSimp.SimplifiedTransfers[0] {
-		t.Errorf("simplifyDebts=true should expose SimplifiedTransfers in Transfers")
-	}
-
-	// Direct preserves pairwise links: bob -> alice $60, charlie -> bob $60
-	usdDirect := direct["USD"]
-	if len(usdDirect.DirectTransfers) != 2 {
-		t.Fatalf("expected 2 direct transfers, got %+v", usdDirect.DirectTransfers)
-	}
-	if usdDirect.DirectTransfers[0] != (Transfer{FromMemberID: "bob", ToMemberID: "alice", Currency: "USD", AmountMinor: 6000}) ||
-		usdDirect.DirectTransfers[1] != (Transfer{FromMemberID: "charlie", ToMemberID: "bob", Currency: "USD", AmountMinor: 6000}) {
-		t.Errorf("unexpected direct transfers: %+v", usdDirect.DirectTransfers)
-	}
-	if len(usdDirect.Transfers) != 2 || usdDirect.Transfers[0] != usdDirect.DirectTransfers[0] {
-		t.Errorf("simplifyDebts=false should expose DirectTransfers in Transfers")
+	// The chain collapses to 1 transfer: charlie -> alice $60
+	if len(usd.Transfers) != 1 ||
+		usd.Transfers[0] != (Transfer{FromMemberID: "charlie", ToMemberID: "alice", Currency: "USD", AmountMinor: 6000}) {
+		t.Errorf("unexpected transfers: %+v", usd.Transfers)
 	}
 
 	// VND summary
-	vnd := simplified["VND"]
+	vnd := balances["VND"]
 	if vnd.TotalSpendMinor != 300000 {
 		t.Errorf("VND TotalSpendMinor = %d, want 300000", vnd.TotalSpendMinor)
 	}
@@ -451,19 +410,19 @@ func TestComputeGroupBalances_SimplifyVsDirectAndConservation(t *testing.T) {
 			AmountMinor:  6000,
 		},
 	}
-	afterSettle := ComputeGroupBalances(members, expenses, activeSettlements, true)["USD"]
+	afterSettle := ComputeGroupBalances(members, expenses, activeSettlements)["USD"]
 	assertNetSumZero(t, afterSettle.NetByMember)
 	for _, m := range members {
 		if afterSettle.NetByMember[m.ID] != 0 {
 			t.Errorf("expected zero balance for %s after settlement, got %d", m.ID, afterSettle.NetByMember[m.ID])
 		}
 	}
-	if len(afterSettle.SimplifiedTransfers) != 0 {
-		t.Errorf("expected 0 simplified transfers after full settlement, got %+v", afterSettle.SimplifiedTransfers)
+	if len(afterSettle.Transfers) != 0 {
+		t.Errorf("expected 0 transfers after full settlement, got %+v", afterSettle.Transfers)
 	}
 }
 
-func TestComputeGroupBalances_RandomizedConservationAndEquivalence(t *testing.T) {
+func TestComputeGroupBalances_RandomizedConservation(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 	members := []domain.GroupMember{
 		{ID: "m1"}, {ID: "m2"}, {ID: "m3"}, {ID: "m4"}, {ID: "m5"}, {ID: "m6"},
@@ -513,16 +472,15 @@ func TestComputeGroupBalances_RandomizedConservationAndEquivalence(t *testing.T)
 			})
 		}
 
-		summary := ComputeGroupBalances(members, expenses, settlements, true)["USD"]
+		summary := ComputeGroupBalances(members, expenses, settlements)["USD"]
 		assertNetSumZero(t, summary.NetByMember)
 
-		// Verify BOTH SimplifiedTransfers and DirectTransfers reconstruct NetByMember identically
-		assertTransfersMatchNet(t, "simplified", summary.SimplifiedTransfers, summary.NetByMember)
-		assertTransfersMatchNet(t, "direct", summary.DirectTransfers, summary.NetByMember)
+		// Paying every suggested transfer must settle everyone exactly.
+		assertTransfersMatchNet(t, summary.Transfers, summary.NetByMember)
 
-		// Simplified transfer count must never exceed N - 1
-		if len(summary.SimplifiedTransfers) > len(members)-1 {
-			t.Fatalf("trial %d: simplified transfers %d > N-1 (%d)", trial, len(summary.SimplifiedTransfers), len(members)-1)
+		// Transfer count must never exceed N - 1
+		if len(summary.Transfers) > len(members)-1 {
+			t.Fatalf("trial %d: transfers %d > N-1 (%d)", trial, len(summary.Transfers), len(members)-1)
 		}
 	}
 }
@@ -538,7 +496,7 @@ func assertNetSumZero(t *testing.T, net map[string]int64) {
 	}
 }
 
-func assertTransfersMatchNet(t *testing.T, label string, transfers []Transfer, net map[string]int64) {
+func assertTransfersMatchNet(t *testing.T, transfers []Transfer, net map[string]int64) {
 	t.Helper()
 	reconstructed := make(map[string]int64, len(net))
 	for k := range net {
@@ -546,146 +504,14 @@ func assertTransfersMatchNet(t *testing.T, label string, transfers []Transfer, n
 	}
 	for _, tr := range transfers {
 		if tr.AmountMinor <= 0 {
-			t.Fatalf("%s: non-positive transfer %+v", label, tr)
+			t.Fatalf("non-positive transfer %+v", tr)
 		}
 		reconstructed[tr.FromMemberID] -= tr.AmountMinor
 		reconstructed[tr.ToMemberID] += tr.AmountMinor
 	}
 	for k, want := range net {
 		if reconstructed[k] != want {
-			t.Fatalf("%s: member %s reconstructed net %d != %d (transfers=%+v)", label, k, reconstructed[k], want, transfers)
+			t.Fatalf("member %s reconstructed net %d != %d (transfers=%+v)", k, reconstructed[k], want, transfers)
 		}
-	}
-}
-
-func TestAllocatePairwiseSettlement_FIFO(t *testing.T) {
-	t1 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	t2 := time.Date(2026, 3, 1, 11, 0, 0, 0, time.UTC)
-	deletedAt := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
-
-	expenses := []domain.Expense{
-		// Same date & createdAt as exp_a, higher ID -> comes after exp_a
-		{
-			ID:             "exp_b",
-			SettleCurrency: "USD",
-			PaidByMemberID: "alice",
-			ExpenseDate:    "2026-03-01",
-			CreatedAt:      t1,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_b", MemberID: "bob", ShareMinor: 2000, SettledMinor: 0},
-			},
-		},
-		// Earliest by (date, createdAt, id) and partially settled (remaining 1500)
-		{
-			ID:             "exp_a",
-			SettleCurrency: "USD",
-			PaidByMemberID: "alice",
-			ExpenseDate:    "2026-03-01",
-			CreatedAt:      t1,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_a", MemberID: "bob", ShareMinor: 2500, SettledMinor: 1000},
-			},
-		},
-		// Later createdAt same date -> third
-		{
-			ID:             "exp_c",
-			SettleCurrency: "USD",
-			PaidByMemberID: "alice",
-			ExpenseDate:    "2026-03-01",
-			CreatedAt:      t2,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_c", MemberID: "bob", ShareMinor: 3000, SettledMinor: 0},
-			},
-		},
-		// Later date -> fourth
-		{
-			ID:             "exp_d",
-			SettleCurrency: "USD",
-			PaidByMemberID: "alice",
-			ExpenseDate:    "2026-03-05",
-			CreatedAt:      t1,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_d", MemberID: "bob", ShareMinor: 4000, SettledMinor: 0},
-			},
-		},
-		// Should be ignored: deleted
-		{
-			ID:             "exp_deleted",
-			SettleCurrency: "USD",
-			PaidByMemberID: "alice",
-			ExpenseDate:    "2026-02-01",
-			CreatedAt:      t1,
-			DeletedAt:      &deletedAt,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_deleted", MemberID: "bob", ShareMinor: 5000},
-			},
-		},
-		// Should be ignored: different currency
-		{
-			ID:             "exp_cad",
-			SettleCurrency: "CAD",
-			PaidByMemberID: "alice",
-			ExpenseDate:    "2026-02-01",
-			CreatedAt:      t1,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_cad", MemberID: "bob", ShareMinor: 5000},
-			},
-		},
-		// Should be ignored: already fully settled
-		{
-			ID:             "exp_settled",
-			SettleCurrency: "USD",
-			PaidByMemberID: "alice",
-			ExpenseDate:    "2026-02-01",
-			CreatedAt:      t1,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_settled", MemberID: "bob", ShareMinor: 5000, SettledMinor: 5000},
-			},
-		},
-		// Should be ignored: paid by someone else
-		{
-			ID:             "exp_other_payer",
-			SettleCurrency: "USD",
-			PaidByMemberID: "charlie",
-			ExpenseDate:    "2026-02-01",
-			CreatedAt:      t1,
-			Splits: []domain.ExpenseSplit{
-				{ExpenseID: "exp_other_payer", MemberID: "bob", ShareMinor: 5000},
-			},
-		},
-	}
-
-	// Partial allocation: 4500 -> exp_a (1500), exp_b (2000), exp_c (1000)
-	allocs := AllocatePairwiseSettlement(expenses, "bob", "alice", "USD", 4500)
-	want := []Allocation{
-		{ExpenseID: "exp_a", MemberID: "bob", AmountMinor: 1500},
-		{ExpenseID: "exp_b", MemberID: "bob", AmountMinor: 2000},
-		{ExpenseID: "exp_c", MemberID: "bob", AmountMinor: 1000},
-	}
-	if len(allocs) != len(want) {
-		t.Fatalf("got %d allocations (%+v), want %d", len(allocs), allocs, len(want))
-	}
-	for i := range want {
-		if allocs[i] != want[i] {
-			t.Errorf("allocation[%d] = %+v, want %+v", i, allocs[i], want[i])
-		}
-	}
-
-	// Overpayment: 50000 caps cleanly at total remaining (1500 + 2000 + 3000 + 4000 = 10500)
-	overAllocs := AllocatePairwiseSettlement(expenses, "bob", "alice", "usd", 50000)
-	var sum int64
-	for _, a := range overAllocs {
-		sum += a.AmountMinor
-	}
-	if len(overAllocs) != 4 || sum != 10500 {
-		t.Errorf("overpayment should cap at 10500 across 4 expenses, got %d across %d: %+v", sum, len(overAllocs), overAllocs)
-	}
-
-	// Edge cases: non-positive amount or self-transfer
-	if got := AllocatePairwiseSettlement(expenses, "bob", "alice", "USD", 0); len(got) != 0 {
-		t.Errorf("expected empty allocations for 0 amount, got %+v", got)
-	}
-	if got := AllocatePairwiseSettlement(expenses, "alice", "alice", "USD", 1000); len(got) != 0 {
-		t.Errorf("expected empty allocations for self transfer, got %+v", got)
 	}
 }

@@ -204,7 +204,6 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 
 	// 6. Bob settles exp1 split via Bearer token.
 	resp, raw = bobBearer.do(http.MethodPost, "/api/v1/groups/"+group1.ID+"/settlements", map[string]any{
-		"mode":           "expense_split",
 		"expense_id":     exp1.ID,
 		"from_member_id": bobMemID,
 		"amount_minor":   2000,
@@ -221,9 +220,9 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	resp, raw = alice.do(http.MethodPost, "/api/v1/settlements/"+stl1.ID+"/void", nil, nil)
 	assertStatus(t, "void stl1 via session", resp, raw, http.StatusOK)
 
-	// 8. Bob settles balance_total via Bearer token (allocates across exp1 + exp2: 4000 + 1000 = 5000).
+	// 8. Bob settles his whole balance via Bearer token. It is for no particular expense, so neither
+	// settling nor voiding it adds to an expense history.
 	resp, raw = bobBearer.do(http.MethodPost, "/api/v1/groups/"+group1.ID+"/settlements", map[string]any{
-		"mode":           "balance_total",
 		"from_member_id": bobMemID,
 		"to_member_id":   aliceMemID,
 		"currency":       "USD",
@@ -236,7 +235,6 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	}
 	mustUnmarshal(t, raw, &stlBal)
 
-	// Void balance settlement so exp1 and exp2 can be deleted.
 	resp, raw = alice.do(http.MethodDelete, "/api/v1/settlements/"+stlBal.ID, nil, nil)
 	assertStatus(t, "void balance settlement via DELETE", resp, raw, http.StatusOK)
 
@@ -250,8 +248,8 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	assertStatus(t, "get deleted expense history via bearer", resp, raw, http.StatusOK)
 	var delHist apiAuditHistoryResponse
 	mustUnmarshal(t, raw, &delHist)
-	if delHist.ExpenseID != exp1.ID || delHist.GroupID != group1.ID || delHist.Total != 10 {
-		t.Fatalf("expected 10 events on deleted exp1, got total=%d len=%d", delHist.Total, len(delHist.Events))
+	if delHist.ExpenseID != exp1.ID || delHist.GroupID != group1.ID || delHist.Total != 8 {
+		t.Fatalf("expected 8 events on deleted exp1, got total=%d len=%d", delHist.Total, len(delHist.Events))
 	}
 	if delHist.Events[0].Action != domain.AuditActionDeleted || delHist.Events[0].AuthMethod != "session" {
 		t.Fatalf("expected newest event on deleted exp1 to be deleted/session, got %+v", delHist.Events[0])
@@ -267,7 +265,7 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	}, nil)
 	assertStatus(t, "bulk delete exp2 via session", resp, raw, http.StatusOK)
 
-	// Verify full exp1 timeline (11 events, newest first) and auth_method + actor attribution.
+	// Verify full exp1 timeline (9 events, newest first) and auth_method + actor attribution.
 	resp, raw = alice.do(http.MethodGet, historyPath, nil, nil)
 	assertStatus(t, "get full exp1 history via session", resp, raw, http.StatusOK)
 	var fullHist apiAuditHistoryResponse
@@ -280,8 +278,6 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	}{
 		{domain.AuditActionRestored, "bearer", bobUserID},
 		{domain.AuditActionDeleted, "session", aliceUserID},
-		{domain.AuditActionSettlementVoided, "session", aliceUserID},
-		{domain.AuditActionSplitSettled, "bearer", bobUserID},
 		{domain.AuditActionSettlementVoided, "session", aliceUserID},
 		{domain.AuditActionSplitSettled, "bearer", bobUserID},
 		{domain.AuditActionBackfilled, "session", carolUserID},
@@ -376,13 +372,13 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 				if m["note"] == "partial via api" {
 					foundNote = true
 				}
-				if m["payment_method"] != nil && m["settlement_total_minor"] != nil {
+				if m["payment_method"] != nil {
 					foundPayMethod = true
 				}
 			}
 		}
 		if !foundNote || !foundPayMethod {
-			t.Fatalf("%s expected full settlement metadata (note & payment_method & settlement_total_minor)", clientPair.name)
+			t.Fatalf("%s expected full settlement metadata (note & payment_method)", clientPair.name)
 		}
 	}
 
@@ -413,7 +409,7 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	assertStatus(t, "paginated history", resp, raw, http.StatusOK)
 	var pageHist apiAuditHistoryResponse
 	mustUnmarshal(t, raw, &pageHist)
-	if pageHist.Total != 11 || pageHist.Limit != 3 || pageHist.Offset != 2 || len(pageHist.Events) != 3 || !pageHist.HasMore || pageHist.NextBeforeSeq == nil {
+	if pageHist.Total != 9 || pageHist.Limit != 3 || pageHist.Offset != 2 || len(pageHist.Events) != 3 || !pageHist.HasMore || pageHist.NextBeforeSeq == nil {
 		t.Fatalf("unexpected pagination response: %+v", pageHist)
 	}
 	if pageHist.Events[0].ID != fullHist.Events[2].ID || pageHist.Events[2].ID != fullHist.Events[4].ID {
@@ -421,7 +417,7 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	}
 
 	// Cursor pagination with before_seq while NEW events are inserted concurrently:
-	// Walk all 11 pre-existing events using before_seq without skips or duplicates!
+	// Walk all 9 pre-existing events using before_seq without skips or duplicates!
 	resp, raw = alice.do(http.MethodGet, historyPath+"?limit=4", nil, nil)
 	assertStatus(t, "cursor page 1", resp, raw, http.StatusOK)
 	var cursorP1 apiAuditHistoryResponse
@@ -436,7 +432,7 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	resp, raw = alice.do(http.MethodPatch, "/api/v1/expenses/"+exp1.ID, map[string]any{"title": "Concurrent Edit 2"}, nil)
 	assertStatus(t, "concurrent edit 2", resp, raw, http.StatusOK)
 
-	// Continue cursor pagination from cursorP1.NextBeforeSeq: must seamlessly walk the remaining 7 original events.
+	// Continue cursor pagination from cursorP1.NextBeforeSeq: must seamlessly walk the remaining 5 original events.
 	collectedIDs := make([]string, 0, 11)
 	for _, ev := range cursorP1.Events {
 		collectedIDs = append(collectedIDs, ev.ID)
@@ -471,7 +467,7 @@ func TestExpenseAuditHistoryAPILifecycleSecurityPaginationAndOpenAPI(t *testing.
 	assertStatus(t, "offset past end returns empty array", resp, raw, http.StatusOK)
 	var emptyPage apiAuditHistoryResponse
 	mustUnmarshal(t, raw, &emptyPage)
-	if emptyPage.Total != 13 || len(emptyPage.Events) != 0 || emptyPage.HasMore || emptyPage.NextBeforeSeq != nil {
+	if emptyPage.Total != 11 || len(emptyPage.Events) != 0 || emptyPage.HasMore || emptyPage.NextBeforeSeq != nil {
 		t.Fatalf("expected empty page with total=13 has_more=false, got %+v", emptyPage)
 	}
 

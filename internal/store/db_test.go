@@ -63,7 +63,6 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		"expenses",
 		"expense_splits",
 		"settlements",
-		"settlement_splits",
 		"fx_rates",
 		"expense_items",
 		"expense_item_claims",
@@ -96,8 +95,8 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 		t.Errorf("expected %d tables, got %d", len(expectedTables), totalUserTables)
 	}
 
-	// Verify removed v1 tables do not exist.
-	for _, removed := range []string{"expense_item_allocations", "expense_item_allocation_members", "expense_share_links"} {
+	// Verify tables dropped by later migrations do not exist.
+	for _, removed := range []string{"expense_item_allocations", "expense_item_allocation_members", "expense_share_links", "settlement_splits"} {
 		var count int
 		if err := s.DB().QueryRow(
 			`SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?`,
@@ -106,7 +105,7 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 			t.Fatalf("check removed table %s: %v", removed, err)
 		}
 		if count != 0 {
-			t.Errorf("expected v1 table %s to be removed", removed)
+			t.Errorf("expected table %s to be removed", removed)
 		}
 	}
 
@@ -157,9 +156,18 @@ func TestOpenPragmasAndMigrationsIdempotent(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migrationCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migrationCount != 7 {
-		t.Errorf("expected 7 recorded migrations, got %d", migrationCount)
+	if want := embeddedMigrationCount(t); migrationCount != want {
+		t.Errorf("expected %d recorded migrations, got %d", want, migrationCount)
 	}
+}
+
+func embeddedMigrationCount(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatalf("list migrations: %v", err)
+	}
+	return len(files)
 }
 
 func TestSchemaConstraintsAndForeignKeys(t *testing.T) {
@@ -172,7 +180,7 @@ func TestSchemaConstraintsAndForeignKeys(t *testing.T) {
 	db := s.DB()
 
 	// Insert user, group, two members (one registered, one placeholder with NULL user_id),
-	// an expense, splits, settlement, and settlement_split.
+	// an expense, splits, and settlement.
 	userID := NewID("usr")
 	groupID := NewID("grp")
 	member1ID := NewID("mem")
@@ -244,42 +252,34 @@ func TestSchemaConstraintsAndForeignKeys(t *testing.T) {
 	}
 
 	if _, err := db.Exec(
-		`INSERT INTO expense_splits (expense_id, member_id, share_minor, settled_minor) VALUES (?, ?, ?, ?)`,
-		expenseID, member2ID, 1000, 500,
+		`INSERT INTO expense_splits (expense_id, member_id, share_minor) VALUES (?, ?, ?)`,
+		expenseID, member2ID, 1000,
 	); err != nil {
 		t.Fatalf("insert expense_split: %v", err)
 	}
 
-	// settled_minor > share_minor must fail CHECK constraint.
+	// Negative shares must fail CHECK constraint.
 	if _, err := db.Exec(
-		`INSERT INTO expense_splits (expense_id, member_id, share_minor, settled_minor) VALUES (?, ?, ?, ?)`,
-		expenseID, member3ID, 1000, 1001,
+		`INSERT INTO expense_splits (expense_id, member_id, share_minor) VALUES (?, ?, ?)`,
+		expenseID, member3ID, -1,
 	); err == nil {
-		t.Fatalf("expected settled_minor > share_minor to fail CHECK constraint")
+		t.Fatalf("expected negative share_minor to fail CHECK constraint")
 	}
 
-	// Valid settlement and settlement_split.
+	// A settlement may name the expense it was for, and that expense must exist.
 	if _, err := db.Exec(
-		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, mode, created_by)
+		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, expense_id, created_by)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		settlementID, groupID, member2ID, member1ID, "USD", 500, "expense_split", userID,
+		settlementID, groupID, member2ID, member1ID, "USD", 500, expenseID, userID,
 	); err != nil {
 		t.Fatalf("insert settlement: %v", err)
 	}
-
 	if _, err := db.Exec(
-		`INSERT INTO settlement_splits (settlement_id, expense_id, member_id, amount_minor) VALUES (?, ?, ?, ?)`,
-		settlementID, expenseID, member2ID, 500,
-	); err != nil {
-		t.Fatalf("insert settlement_split: %v", err)
-	}
-
-	// Composite FK on settlement_splits must reject non-existent (expense_id, member_id).
-	if _, err := db.Exec(
-		`INSERT INTO settlement_splits (settlement_id, expense_id, member_id, amount_minor) VALUES (?, ?, ?, ?)`,
-		settlementID, expenseID, member3ID, 500,
+		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, expense_id, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		NewID("stl"), groupID, member2ID, member1ID, "USD", 500, "exp_missing", userID,
 	); err == nil {
-		t.Fatalf("expected composite foreign key violation on settlement_splits")
+		t.Fatalf("expected settlement for a missing expense to fail its foreign key")
 	}
 
 	// Verify user payment_method defaults and CHECK constraint.
@@ -306,16 +306,16 @@ func TestSchemaConstraintsAndForeignKeys(t *testing.T) {
 		t.Errorf("expected default settlement payment_method 'cash', got %q", stlPM)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, mode, payment_method, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		NewID("stl"), groupID, member2ID, member1ID, "USD", 250, "partial", "venmo", userID,
+		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, payment_method, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		NewID("stl"), groupID, member2ID, member1ID, "USD", 250, "venmo", userID,
 	); err != nil {
 		t.Fatalf("insert settlement with venmo payment_method: %v", err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, mode, payment_method, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		NewID("stl"), groupID, member2ID, member1ID, "USD", 250, "partial", "", userID,
+		`INSERT INTO settlements (id, group_id, from_member_id, to_member_id, currency, amount_minor, payment_method, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		NewID("stl"), groupID, member2ID, member1ID, "USD", 250, "", userID,
 	); err == nil {
 		t.Fatalf("expected empty settlement payment_method to fail CHECK constraint")
 	}
@@ -575,7 +575,7 @@ func TestMigration003To004OnPopulatedDB(t *testing.T) {
 		t.Fatalf("close raw db: %v", err)
 	}
 
-	// Open with Store.Open -> must apply 004_expense_audit_events.sql, 005_group_emoji.sql, and 006_oauth_identities.sql cleanly.
+	// Open with Store.Open -> must apply every migration from 004 on cleanly.
 	s, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open upgraded DB: %v", err)
@@ -586,8 +586,8 @@ func TestMigration003To004OnPopulatedDB(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations`).Scan(&migCount); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCount != 7 {
-		t.Fatalf("expected 7 migrations after upgrade, got %d", migCount)
+	if want := embeddedMigrationCount(t); migCount != want {
+		t.Fatalf("expected %d migrations after upgrade, got %d", want, migCount)
 	}
 
 	// Pre-existing expense initially has 0 audit events, and new mutations record a valid hash chain.

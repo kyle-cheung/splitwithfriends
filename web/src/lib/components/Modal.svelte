@@ -2,7 +2,7 @@
   import { tick, untrack, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import Sheet, { type SheetControls } from './Sheet.svelte';
-  import { focusInitial } from '../overlays/focus';
+  import { focusInitial, keepTabInside } from '../overlays/focus';
   import { useOverlay } from '../overlays/stack.svelte';
   import { mobileViewport } from '../overlays/viewport';
 
@@ -84,6 +84,10 @@
     };
   }
 
+  function handleKeydown(e: KeyboardEvent): void {
+    if (open && !asSheet && !portalTarget && dialogEl) keepTabInside(dialogEl, e, overlay.isTop());
+  }
+
   $effect(() => {
     if (!open || asSheet) {
       pointerDownOnBackdrop = false;
@@ -130,6 +134,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 {#if asSheet}
   <Sheet

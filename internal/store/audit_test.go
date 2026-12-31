@@ -56,7 +56,6 @@ func setupAuditFixture(t *testing.T) *auditFixture {
 		DefaultCurrency:     "USD",
 		AvailableCurrencies: []string{"USD", "CAD"},
 		DefaultSplitType:    domain.SplitTypeEqual,
-		SimplifyDebts:       true,
 	})
 	if err != nil {
 		t.Fatalf("create group: %v", err)
@@ -303,10 +302,10 @@ func TestExpenseAuditAllActionsAndDiffs(t *testing.T) {
 		t.Fatalf("unexpected placeholder_add backfill changes: %v", bfPh)
 	}
 
-	// 6. split_settled via expense_split (Bob partially settles exp1: 1000 of his 3750 share)
+	// 6. split_settled for an expense payment (Bob partially settles exp1: 1000 of his 3750 share)
 	partialAmt := int64(1000)
 	note := "venmo part 1"
-	stlSplit, _, err := f.st.CreateExpenseSplitSettlement(bobBearerCtx, CreateExpenseSplitSettlementInput{
+	stlSplit, err := f.st.CreateSettlement(bobBearerCtx, CreateSettlementInput{
 		GroupID:       f.groupID,
 		ExpenseID:     exp1.ID,
 		FromMemberID:  f.bobMemID,
@@ -316,57 +315,66 @@ func TestExpenseAuditAllActionsAndDiffs(t *testing.T) {
 		CreatedBy:     f.bobUserID,
 	})
 	if err != nil {
-		t.Fatalf("CreateExpenseSplitSettlement: %v", err)
+		t.Fatalf("CreateSettlement: %v", err)
 	}
 	events1, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp1.ID, 50, 0)
 	if events1[0].Action != domain.AuditActionSplitSettled || events1[0].AuthMethod != "bearer" || events1[0].ActorName != "Bob" {
 		t.Fatalf("expected split_settled by Bob bearer, got %+v", events1[0])
 	}
 	ssMap := decodeChangesMap(t, events1[0].Changes)
-	if ssMap["settlement_id"] != stlSplit.ID || ssMap["settlement_mode"] != "expense_split" ||
-		int64(ssMap["amount_minor"].(float64)) != 1000 || int64(ssMap["settlement_total_minor"].(float64)) != 1000 ||
+	if ssMap["settlement_id"] != stlSplit.ID || int64(ssMap["amount_minor"].(float64)) != 1000 ||
 		int64(ssMap["split_settled_before_minor"].(float64)) != 0 || int64(ssMap["split_settled_after_minor"].(float64)) != 1000 ||
-		int64(ssMap["split_share_minor"].(float64)) != 3750 || ssMap["is_fully_settled"] != false || ssMap["note"] != "venmo part 1" {
-		t.Fatalf("unexpected expense_split split_settled changes: %v", ssMap)
+		int64(ssMap["split_share_minor"].(float64)) != 3750 || ssMap["is_fully_settled"] == true || ssMap["note"] != "venmo part 1" {
+		t.Fatalf("unexpected split_settled changes: %v", ssMap)
 	}
 
-	// 7. split_settled via balance_total (Bob settles remaining balance to Alice across exp1 + exp2: 2750 + 1000 = 3750)
-	stlBal, err := f.st.CreateBalanceSettlement(bobBearerCtx, CreateBalanceSettlementInput{
+	// 7. Bob pays the rest of his exp1 share (2750), then settles up his remaining 1000 with Alice.
+	// Only the payment made for exp1 belongs to an expense history; settling up adds nothing.
+	stlRest, err := f.st.CreateSettlement(bobBearerCtx, CreateSettlementInput{
 		GroupID:       f.groupID,
+		ExpenseID:     exp1.ID,
 		FromMemberID:  f.bobMemID,
-		ToMemberID:    f.aliceMemID,
-		Currency:      "USD",
-		AmountMinor:   3750,
-		Mode:          domain.SettlementModeBalanceTotal,
 		PaymentMethod: domain.PaymentMethodETransfer,
 		CreatedBy:     f.bobUserID,
 	})
 	if err != nil {
-		t.Fatalf("CreateBalanceSettlement: %v", err)
+		t.Fatalf("CreateSettlement rest of exp1: %v", err)
 	}
-	events1, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp1.ID, 50, 0)
-	events2, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp2.ID, 50, 0)
-	balMap1 := decodeChangesMap(t, events1[0].Changes)
-	balMap2 := decodeChangesMap(t, events2[0].Changes)
-	if events1[0].Action != domain.AuditActionSplitSettled || balMap1["settlement_id"] != stlBal.ID ||
-		balMap1["settlement_mode"] != "balance_total" || int64(balMap1["settlement_total_minor"].(float64)) != 3750 ||
-		int64(balMap1["amount_minor"].(float64)) != 2750 || int64(balMap1["split_settled_before_minor"].(float64)) != 1000 ||
-		int64(balMap1["split_settled_after_minor"].(float64)) != 3750 || balMap1["is_fully_settled"] != true {
-		t.Fatalf("unexpected balance settlement audit on exp1: %v", balMap1)
+	_, exp1Total, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, exp1.ID, 50, 0)
+	_, exp2Total, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, exp2.ID, 50, 0)
+	settleUpAmt := int64(1000)
+	stlUp, err := f.st.CreateSettlement(bobBearerCtx, CreateSettlementInput{
+		GroupID:       f.groupID,
+		FromMemberID:  f.bobMemID,
+		ToMemberID:    f.aliceMemID,
+		Currency:      "USD",
+		AmountMinor:   &settleUpAmt,
+		PaymentMethod: domain.PaymentMethodETransfer,
+		CreatedBy:     f.bobUserID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSettlement settle up: %v", err)
 	}
-	if events2[0].Action != domain.AuditActionSplitSettled || balMap2["settlement_id"] != stlBal.ID ||
-		int64(balMap2["settlement_total_minor"].(float64)) != 3750 || int64(balMap2["amount_minor"].(float64)) != 1000 ||
-		int64(balMap2["split_settled_before_minor"].(float64)) != 0 || int64(balMap2["split_settled_after_minor"].(float64)) != 1000 ||
-		balMap2["is_fully_settled"] != true {
-		t.Fatalf("unexpected balance settlement audit on exp2: %v", balMap2)
+	if _, err := f.st.VoidSettlement(aliceCtx, stlUp.ID); err != nil {
+		t.Fatalf("VoidSettlement stlUp: %v", err)
+	}
+	events1, exp1After, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, exp1.ID, 50, 0)
+	_, exp2After, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, exp2.ID, 50, 0)
+	if exp1After != exp1Total || exp2After != exp2Total {
+		t.Fatalf("settling up must not add expense history: exp1 %d->%d exp2 %d->%d", exp1Total, exp1After, exp2Total, exp2After)
+	}
+	restMap1 := decodeChangesMap(t, events1[0].Changes)
+	if events1[0].Action != domain.AuditActionSplitSettled || restMap1["settlement_id"] != stlRest.ID ||
+		int64(restMap1["amount_minor"].(float64)) != 2750 || int64(restMap1["split_settled_before_minor"].(float64)) != 1000 ||
+		int64(restMap1["split_settled_after_minor"].(float64)) != 3750 || restMap1["is_fully_settled"] != true {
+		t.Fatalf("unexpected audit for the rest of exp1: %v", restMap1)
 	}
 
-	// 8. settlement_voided: Alice (NOT Bob who created stlBal!) voids stlBal
-	if _, err := f.st.VoidSettlement(aliceCtx, stlBal.ID); err != nil {
-		t.Fatalf("VoidSettlement stlBal: %v", err)
+	// 8. settlement_voided: Alice (NOT Bob who created stlRest!) voids stlRest
+	if _, err := f.st.VoidSettlement(aliceCtx, stlRest.ID); err != nil {
+		t.Fatalf("VoidSettlement stlRest: %v", err)
 	}
 	events1, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp1.ID, 50, 0)
-	events2, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp2.ID, 50, 0)
 	if events1[0].Action != domain.AuditActionSettlementVoided || events1[0].ActorName != "Alice" || events1[0].AuthMethod != "session" {
 		t.Fatalf("expected voided event by Alice (not creator Bob), got %+v", events1[0])
 	}
@@ -374,21 +382,10 @@ func TestExpenseAuditAllActionsAndDiffs(t *testing.T) {
 		t.Fatalf("expected actor_user_id=Alice, got %v", events1[0].ActorUserID)
 	}
 	vMap1 := decodeChangesMap(t, events1[0].Changes)
-	if vMap1["settlement_id"] != stlBal.ID || int64(vMap1["split_settled_before_minor"].(float64)) != 3750 ||
+	if vMap1["settlement_id"] != stlRest.ID || int64(vMap1["split_settled_before_minor"].(float64)) != 3750 ||
 		int64(vMap1["split_settled_after_minor"].(float64)) != 1000 || int64(vMap1["amount_minor"].(float64)) != 2750 {
 		t.Fatalf("unexpected voided changes on exp1: %v", vMap1)
 	}
-	vMap2 := decodeChangesMap(t, events2[0].Changes)
-	if events2[0].Action != domain.AuditActionSettlementVoided || int64(vMap2["split_settled_before_minor"].(float64)) != 1000 ||
-		int64(vMap2["split_settled_after_minor"].(float64)) != 0 || int64(vMap2["amount_minor"].(float64)) != 1000 {
-		t.Fatalf("unexpected voided changes on exp2: %v", vMap2)
-	}
-
-	// Void the remaining expense_split settlement so exp1 can be deleted
-	if _, err := f.st.VoidSettlement(aliceCtx, stlSplit.ID); err != nil {
-		t.Fatalf("VoidSettlement stlSplit: %v", err)
-	}
-
 	// 9. deleted (single -> bulk: false), restored, idempotent restore (no duplicate!)
 	if err := f.st.SoftDeleteExpense(aliceCtx, exp1.ID); err != nil {
 		t.Fatalf("SoftDeleteExpense: %v", err)
@@ -465,7 +462,7 @@ func TestExpenseAuditRollbackProducesZeroEvents(t *testing.T) {
 
 	// Settle Bob's split partially (2000 of 5000)
 	amt := int64(2000)
-	if _, _, err := f.st.CreateExpenseSplitSettlement(aliceCtx, CreateExpenseSplitSettlementInput{
+	if _, err := f.st.CreateSettlement(aliceCtx, CreateSettlementInput{
 		GroupID:       f.groupID,
 		ExpenseID:     exp.ID,
 		FromMemberID:  f.bobMemID,
@@ -473,7 +470,7 @@ func TestExpenseAuditRollbackProducesZeroEvents(t *testing.T) {
 		PaymentMethod: domain.PaymentMethodCash,
 		CreatedBy:     f.aliceUserID,
 	}); err != nil {
-		t.Fatalf("CreateExpenseSplitSettlement: %v", err)
+		t.Fatalf("CreateSettlement: %v", err)
 	}
 
 	_, countBefore, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, exp.ID, 50, 0)
@@ -481,8 +478,12 @@ func TestExpenseAuditRollbackProducesZeroEvents(t *testing.T) {
 		t.Fatalf("expected 2 events before failed mutations, got %d", countBefore)
 	}
 
-	// Failed update (changing payer on settled expense -> ErrExpenseHasSettlements)
-	_, err = f.st.UpdateExpense(aliceCtx, &domain.Expense{
+	// Failed update (a split for someone who is not in the group)
+	badSplits := []domain.ExpenseSplit{
+		{MemberID: f.aliceMemID, ShareMinor: 5000},
+		{MemberID: "mem_missing", ShareMinor: 5000},
+	}
+	if _, err = f.st.UpdateExpense(aliceCtx, &domain.Expense{
 		ID:                exp.ID,
 		GroupID:           f.groupID,
 		Title:             "Hotel Updated",
@@ -494,30 +495,23 @@ func TestExpenseAuditRollbackProducesZeroEvents(t *testing.T) {
 		SplitType:         domain.SplitTypeEqual,
 		SplitScope:        domain.SplitScopeAllGroup,
 		ExpenseDate:       "2026-12-27",
-		Splits:            exp.Splits,
-	})
-	if !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements on update, got %v", err)
+		Splits:            badSplits,
+	}); err == nil {
+		t.Fatalf("expected update with unknown member to fail")
 	}
 
-	// Failed soft delete (has active settlements)
-	if err := f.st.SoftDeleteExpense(aliceCtx, exp.ID); !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements on delete, got %v", err)
-	}
-
-	// Failed balance settlement (overpayment)
-	_, err = f.st.CreateBalanceSettlement(aliceCtx, CreateBalanceSettlementInput{
+	// Failed expense payment (3000 of the share is left)
+	tooMuch := int64(3001)
+	var over *OverpaymentError
+	if _, err = f.st.CreateSettlement(aliceCtx, CreateSettlementInput{
 		GroupID:       f.groupID,
+		ExpenseID:     exp.ID,
 		FromMemberID:  f.bobMemID,
-		ToMemberID:    f.aliceMemID,
-		Currency:      "USD",
-		AmountMinor:   999999,
-		Mode:          domain.SettlementModeBalanceTotal,
+		AmountMinor:   &tooMuch,
 		PaymentMethod: domain.PaymentMethodCash,
 		CreatedBy:     f.aliceUserID,
-	})
-	if !errors.Is(err, ErrOverpayment) {
-		t.Fatalf("expected ErrOverpayment, got %v", err)
+	}); !errors.As(err, &over) || over.MaxAllowedMinor != 3000 {
+		t.Fatalf("expected OverpaymentError with max 3000, got %v", err)
 	}
 
 	_, countAfter, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, exp.ID, 50, 0)
@@ -989,9 +983,9 @@ func TestExpenseAuditFXAndPercentageInputDiffsAndBulkRollback(t *testing.T) {
 	}
 
 	// 3. Bulk update failure on 2nd expense rolls back BOTH 1st expense mutation AND its audit event.
-	unsettledExp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
+	plainExp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
 		GroupID:           f.groupID,
-		Title:             "Unsettled Coffee",
+		Title:             "Plain Coffee",
 		PaidCurrency:      "USD",
 		PaidAmountMinor:   1000,
 		SettleCurrency:    "USD",
@@ -1007,56 +1001,42 @@ func TestExpenseAuditFXAndPercentageInputDiffsAndBulkRollback(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("CreateExpense unsettledExp: %v", err)
+		t.Fatalf("CreateExpense plainExp: %v", err)
 	}
-	settledExp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Settled Coffee",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   1000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 1000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 500},
-			{MemberID: f.bobMemID, ShareMinor: 500},
-		},
+	itemizedExp, err := f.st.CreateItemizedExpense(aliceCtx, CreateItemizedExpenseInput{
+		GroupID:        f.groupID,
+		Title:          "Itemized Coffee",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: f.aliceMemID,
+		ExpenseDate:    "2026-12-27",
+		CreatedBy:      f.aliceUserID,
+		Items:          []ExpenseItemInput{{Description: "Latte", Quantity: 1, AmountMinor: 1000}},
 	})
 	if err != nil {
-		t.Fatalf("CreateExpense settledExp: %v", err)
-	}
-	if _, _, err := f.st.CreateExpenseSplitSettlement(aliceCtx, CreateExpenseSplitSettlementInput{
-		GroupID:       f.groupID,
-		ExpenseID:     settledExp.ID,
-		FromMemberID:  f.bobMemID,
-		PaymentMethod: domain.PaymentMethodCash,
-		CreatedBy:     f.aliceUserID,
-	}); err != nil {
-		t.Fatalf("settle settledExp: %v", err)
+		t.Fatalf("CreateItemizedExpense: %v", err)
 	}
 
 	bobPayer := f.bobMemID
+	equalType := domain.SplitTypeEqual
 	_, err = f.st.BulkUpdateExpenses(aliceCtx, f.groupID, BulkUpdateExpensePatch{
-		ExpenseIDs:     []string{unsettledExp.ID, settledExp.ID},
+		ExpenseIDs:     []string{plainExp.ID, itemizedExp.Expense.ID},
 		PaidByMemberID: &bobPayer,
+		SplitType:      &equalType,
 	})
-	if !errors.Is(err, ErrExpenseHasSettlements) {
-		t.Fatalf("expected ErrExpenseHasSettlements on bulk update, got %v", err)
+	if !errors.Is(err, ErrCannotBulkConvertItemized) {
+		t.Fatalf("expected ErrCannotBulkConvertItemized on bulk update, got %v", err)
 	}
 
-	reloaded, err := f.st.GetExpense(ctx, unsettledExp.ID, false)
+	reloaded, err := f.st.GetExpense(ctx, plainExp.ID, false)
 	if err != nil {
-		t.Fatalf("reload unsettledExp: %v", err)
+		t.Fatalf("reload plainExp: %v", err)
 	}
 	if reloaded.PaidByMemberID != f.aliceMemID {
 		t.Fatalf("expected 1st expense payer rollback to Alice, got %s", reloaded.PaidByMemberID)
 	}
-	_, totalUnsettled, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, unsettledExp.ID, 50, 0)
-	if totalUnsettled != 1 {
-		t.Fatalf("expected 1st expense audit event to roll back (total=1), got %d", totalUnsettled)
+	_, totalPlain, _ := f.st.ListExpenseAuditEvents(ctx, f.groupID, plainExp.ID, 50, 0)
+	if totalPlain != 1 {
+		t.Fatalf("expected 1st expense audit event to roll back (total=1), got %d", totalPlain)
 	}
 }

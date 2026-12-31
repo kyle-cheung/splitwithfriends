@@ -36,7 +36,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 1. **IDOR Prevention & `expense_only` Scope Isolation:**
    - Every group, member, expense, expense-history, item CRUD, extra-charge edit, share-link generation, settlement, balance, and digest endpoint verifies the caller is a current **full group member** (`group_members.access_scope = 'group'`; `403 FORBIDDEN` if non-member or `expense_only`, `404 NOT_FOUND` if nonexistent). On `GET /api/v1/groups/{id}/expenses/{expenseId}/history`, full group membership (`access_scope = 'group'`) in `{id}` is verified **first** before querying the expense, and cross-group `expenseId` mismatches return `404 NOT_FOUND` so callers cannot probe expenses in other groups. Group deletion and role changes additionally require `role == 'owner'`.
    - **Scoped Shared Expenses (`expenses.share_token` & `expense_share_grants`):** Every `GroupMember` DTO exposes `access_scope` (`'group'` | `'expense_only'`). Guests joining via `POST /api/v1/shared/{token}/join` (either claiming a safe unclaimed placeholder from `claimable_member_ids` or creating a new seat) receive `access_scope = 'expense_only'` plus an `expense_share_grants(expense_id, member_id)` row binding them to that single expense. Only unclaimed placeholders without activity outside the shared expense are listed in `claimable_member_ids` (preventing a share-link guest from hijacking a multi-expense group seat); organizers can release an erroneously claimed seat via `POST /api/v1/groups/{id}/members/{memberId}/release`. Resetting a share link (`POST /api/v1/expenses/{id}/share-link` with `{ "reset": true }`) rotates `share_token` and revokes existing `expense_only` grants for that expense. `expense_only` guests are excluded from `GET /api/v1/groups` and rejected with `403 FORBIDDEN` on all full-group routes, unrelated expenses, expense history, item CRUD, extra-charge edits, and `POST /api/v1/expenses/{id}/share-link`. Via `CanUserAccessExpense`, they may only read `GET /api/v1/expenses/{id}/itemized` and `GET /api/v1/receipts/{receiptId}` for the granted expense, and call `PUT /api/v1/expenses/{id}/items/{itemId}/claims` **strictly for single-member self-claims** (`member_id` omitted or equal to their own member ID with explicit `on: boolean`; batch `member_ids`, `{ all: true }`, or targeting another member returns `403 FORBIDDEN`).
-   - **Shared Preview & Itemized Guest Payout Minimization:** `GET /api/v1/shared/{token}`, `GET /api/v1/expenses/{id}/itemized`, and `PUT /api/v1/expenses/{id}/items/{itemId}/claims` only expose `payment_method` / `payment_handle` for the **expense payer** when the viewer is an `expense_only` guest (non-payer members have their payout fields cleared; anonymous `/shared/{token}` previews clear all payout fields, omit `user_id` and `role`, and set `can_access_receipt: false`). `GET /api/v1/shared/{token}` also returns net-aware `viewer_payable_minor` and `viewer_net_settled` so settled guests are not prompted to double-pay. Unknown or reset tokens return `404 NOT_FOUND`. Existing full group members keep `access_scope = 'group'`; when an `expense_only` guest opens a full group invite (`GET /api/v1/join/{token}`), the preview returns `already_member: false` with `existing_guest_member_id`, and `POST /api/v1/join/{token}` upgrades their guest seat in place to `access_scope = 'group'` (or merges it into a chosen unclaimed placeholder, rejecting overlapping expense/claim history with `409 SEAT_MERGE_CONFLICT`).
+   - **Shared Preview & Itemized Guest Payout Minimization:** `GET /api/v1/shared/{token}`, `GET /api/v1/expenses/{id}/itemized`, and `PUT /api/v1/expenses/{id}/items/{itemId}/claims` only expose `payment_method` / `payment_handle` for the **expense payer** when the viewer is an `expense_only` guest (non-payer members have their payout fields cleared; anonymous `/shared/{token}` previews clear all payout fields, omit `user_id` and `role`, and set `can_access_receipt: false`). `GET /api/v1/shared/{token}` also returns the viewer's own `viewer_payable_minor` and `viewer_net_minor` (omitted for non-members) so settled guests are not prompted to double-pay. Unknown or reset tokens return `404 NOT_FOUND`. Existing full group members keep `access_scope = 'group'`; when an `expense_only` guest opens a full group invite (`GET /api/v1/join/{token}`), the preview returns `already_member: false` with `existing_guest_member_id`, and `POST /api/v1/join/{token}` upgrades their guest seat in place to `access_scope = 'group'` (or merges it into a chosen unclaimed placeholder, rejecting overlapping expense/claim history with `409 SEAT_MERGE_CONFLICT`).
 2. **Invite & Share Token Isolation & Log Redaction:**
    - `groupDTO` (`GET /groups`, `GET /groups/{id}`) intentionally omits `invite_token`.
    - `invite_token` is only returned by `GET /api/v1/groups/{id}/invites` and `POST /api/v1/groups/{id}/invites/rotate`, both gated by `manage:invites`.
@@ -80,7 +80,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | `GET /api/v1/groups` | `read:groups` | Lists caller's groups (includes `members` & `total_spend_by_currency`; no `invite_token`) |
 | `POST /api/v1/groups` | `manage:groups` + Idem | Creates group (with optional validated `emoji`) + owner + optional `initial_members` placeholders (`201`) |
 | `GET /api/v1/groups/{id}` | `read:groups` | Group detail DTO (member check) |
-| `PATCH /api/v1/groups/{id}` | `manage:groups` | Updates name, `emoji` (validated via `domain.ValidateGroupEmoji`; `""` resets to auto-inferred), currencies, `default_split_type`, `simplify_debts` |
+| `PATCH /api/v1/groups/{id}` | `manage:groups` | Updates name, `emoji` (validated via `domain.ValidateGroupEmoji`; `""` resets to auto-inferred), currencies, `default_split_type` |
 | `DELETE /api/v1/groups/{id}` | `manage:groups` (owner) | Deletes group (`204`) |
 | `GET /api/v1/groups/{id}/members` | `read:groups` | Lists members (`access_scope`: `'group'` \| `'expense_only'`) with joined user payout info |
 | `POST /api/v1/groups/{id}/members` | `manage:groups` + Idem | Adds unclaimed placeholder member (optional `backfill_historical` / `add_to_historical_equal_expenses`; returns member fields + `backfilled_expense_count`) (`201`) |
@@ -99,14 +99,14 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 ### Expenses & Bulk Operations (`internal/api/expenses.go`)
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
-| `GET /api/v1/groups/{id}/expenses` | `read:groups` | Filters: `member_id`, `paid_by_member_id`/`paid_by`, `currency`, `status`/`settled` (`all`/`settled`/`unsettled`), `from`/`to`, `q`, `limit`, `offset` |
+| `GET /api/v1/groups/{id}/expenses` | `read:groups` | Filters: `member_id`, `paid_by_member_id`/`paid_by`, `currency`, `from`/`to`, `q`, `limit`, `offset` |
 | `POST /api/v1/groups/{id}/expenses` | `write:expenses` + Idem | Creates expense + computed splits (also supports `split_type: 'itemized'` with `items`, extra charges, `receipt_id`) (`201`) |
-| `PATCH /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk update of currency, payer, or equal split reset (blocks converting itemized expenses; `409 CURRENCY_PRECISION_MISMATCH` for currency changes across decimal places) |
-| `DELETE /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk soft-delete (rejects if any has active settlements) |
+| `PATCH /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk update of currency, payer, or equal split reset (blocks converting itemized expenses with `409`; `409 CURRENCY_PRECISION_MISMATCH` when a kept amount would change decimal places). A change that leaves an expense's paid and settle currencies different is `400 VALIDATION_ERROR` with `expense_id`, because bulk carries no amount or rate; nothing in the batch is saved |
+| `DELETE /api/v1/groups/{id}/expenses/bulk` | `write:expenses` | Atomic bulk soft-delete; payments made for the expenses stay in the ledger |
 | `GET /api/v1/groups/{id}/expenses/{expenseId}/history` | `read:groups` | Single-tx read-only snapshot (`GetExpenseHistoryPage`) ordered `seq DESC` (full group members only); supports `before_seq` cursor pagination (`has_more`, `next_before_seq`) alongside `limit` (1–200, default 50) & `offset` (default 0); includes soft-deleted expenses; resolves actor with group-alias precedence (`gm.display_name` → `actor_name_snapshot` → `u.name` → `'Unknown'`) + `auth_method` (`session`/`bearer`). Bearer tokens with `read:groups` but without `read:balances` have `note`, `payment_method`, and `settlement_total_minor` redacted from `split_settled`/`settlement_voided` payloads. |
-| `GET /api/v1/expenses/{id}` | `read:groups` | Single active expense with splits (never exposes `share_token`) |
-| `PATCH /api/v1/expenses/{id}` | `write:expenses` | Atomic read-modify-write via `PatchExpense`; preserves `settled_minor` |
-| `DELETE /api/v1/expenses/{id}` | `write:expenses` | Soft-deletes expense (rejects if active settlements exist) (`204`) |
+| `GET /api/v1/expenses/{id}` | `read:groups` | Single active expense with splits, each with derived `paid_minor` (never exposes `share_token`) |
+| `PATCH /api/v1/expenses/{id}` | `write:expenses` | Atomic read-modify-write via `PatchExpense`. Converting to or from itemized is `400`. See [currency edits](financial-model.md#currency-edits) for when `settle_amount_minor` or `fx_rate_micros` is required |
+| `DELETE /api/v1/expenses/{id}` | `write:expenses` | Soft-deletes expense; payments made for it stay in the ledger (`204`) |
 | `POST /api/v1/expenses/{id}/restore` | `write:expenses` | Restores soft-deleted expense |
 
 ### Receipt Scanning & Receipt-First (`internal/api/receipts.go`)
@@ -124,29 +124,29 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | `PATCH /api/v1/expenses/{id}/itemized` | `write:expenses` | Full group members only; updates `title`, `expense_date`, `paid_by_member_id`, `tax_minor`, `tip_minor`, `fee_minor`, `discount_minor`, `receipt_id`, and/or replaces `items`, recompiling splits in place |
 | `POST /api/v1/expenses/{id}/items` | `write:expenses` + Idem | Full group members only; appends a line item (`quantity >= 1`, `amount_minor`, optional `member_ids`/`unit_claimants`) and recompiles live splits (`201`) |
 | `PATCH /api/v1/expenses/{id}/items/{itemId}` | `write:expenses` | Full group members only; updates `description`, `quantity` (pruning claims with `unit_index > quantity`), `unit_price_minor`/`clear_unit_price`, `amount_minor`, or `position` and recompiles live splits |
-| `DELETE /api/v1/expenses/{id}/items/{itemId}` | `write:expenses` | Full group members only; deletes line item & claims and recompiles live splits (rejects if 0 items remain or lowers a settled share) |
+| `DELETE /api/v1/expenses/{id}/items/{itemId}` | `write:expenses` | Full group members only; deletes line item & claims and recompiles live splits (rejects if 0 items remain) |
 | `PUT /api/v1/expenses/{id}/items/{itemId}/claims` | `write:expenses` | Updates claims on all units (`unit_index` omitted/`null`) or one unit (`unit_index: 1..quantity`) and recompiles live splits. Full group members can toggle a member (`member_id`, optional `on`), assign everyone atomically server-side (`{ all: true }`, resolved inside the write tx), or batch-replace (`member_ids`); `expense_only` guests are strictly scoped to toggling their own `member_id` with explicit `on: boolean` |
 
 ### Durable Share Links & Shared Expense View (`internal/api/claim_links.go`)
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
 | `POST /api/v1/expenses/{id}/share-link` | `write:expenses` + Idem | Full group members only; lazily creates/returns durable 256-bit `share_token`, `share_path` (`/e/{token}`), and `share_url`. Optional `{ "reset": true }` rotates the token, invalidates the previous link, and revokes existing `expense_only` grants for that expense (`200`) |
-| `GET /api/v1/shared/{token}` | Public / optional auth (rate-limited) | Shared expense preview (`group_id`, `group_name`, `authenticated`, `is_group_member`, `viewer_member_id`, `can_assign_others`, `claimable_member_ids`, `viewer_payable_minor`, `viewer_net_settled`, `can_access_receipt`, `expense`, `items`, `members`, `summary`, `has_receipt`, `receipt_id`); exposes payout handles for the payer only once authorized and omits `user_id`/`role` when anonymous (`404` if invalid/reset) |
+| `GET /api/v1/shared/{token}` | Public / optional auth (rate-limited) | Shared expense preview (`group_id`, `group_name`, `authenticated`, `is_group_member`, `viewer_member_id`, `can_assign_others`, `claimable_member_ids`, `viewer_payable_minor`, `viewer_net_minor`, `can_access_receipt`, `expense`, `items`, `members`, `summary`, `has_receipt`, `receipt_id`); exposes payout handles for the payer only once authorized and omits `user_id`/`role` when anonymous (`404` if invalid/reset) |
 | `POST /api/v1/shared/{token}/join` | **Session only** (rate-limited) | Claims a safe unclaimed placeholder (`member_id` in `claimable_member_ids`) or joins as a new participant (`display_name`) with `access_scope = 'expense_only'` and records `expense_share_grants` (full group members keep `access_scope = 'group'`) |
 
 ### Settlements (`internal/api/settlements.go`)
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
-| `GET /api/v1/groups/{id}/settlements` | `read:balances` | Lists settlements (`?include_voided=true` optional) |
-| `POST /api/v1/groups/{id}/settlements` | `write:settlements` + Idem | Modes: `expense_split`, `balance_total`, `partial` (`201`) |
-| `POST /api/v1/settlements/{id}/void` (alias `DELETE /api/v1/settlements/{id}`) | `write:settlements` | Atomically voids settlement and rolls back `expense_splits.settled_minor` |
+| `GET /api/v1/groups/{id}/settlements` | `read:balances` | Lists settlements, with `expense_id` when the payment was for one expense (`?include_voided=true` optional) |
+| `POST /api/v1/groups/{id}/settlements` | `write:settlements` + Idem | Records a payment (`201`). With `expense_id`: `from_member_id` is enough; recipient and currency come from the expense and `amount_minor` defaults to the share not yet paid toward it. Without: `to_member_id`, `currency`, and `amount_minor` are required. See [limits](financial-model.md#payments) |
+| `POST /api/v1/settlements/{id}/void` (alias `DELETE /api/v1/settlements/{id}`) | `write:settlements` | Undoes a payment; balances and `paid_minor` stop counting it |
 
 ### Balances, Cross-Group Search, Digest & Meta (`internal/api/balances.go`, `openapi.go`)
 | Method & Path | Auth / Scope | Notes |
 | :--- | :--- | :--- |
-| `GET /api/v1/groups/{id}/balances` | `read:balances` | Per-currency `member_balances`, active `transfers`, `simplified_transfers`, `direct_transfers`/`pairwise_transfers`, `unsettled_splits`, plus `unified_summary` (default-currency historical FX converted per-member nets, `owes`/`owed_by`, and `fx_status`) |
-| `GET /api/v1/balances/search` | `read:balances` | Cross-group search (`member`, `group_id`, `group`, `currency`, `status=unsettled\|settled\|all`) |
-| `GET /api/v1/groups/{id}/digest` | `read:balances` | Compact agent summary: balances, oldest unsettled expenses (w/ `age_days`), recent expenses/settlements, unclaimed seats |
+| `GET /api/v1/groups/{id}/balances` | `read:balances` | Per-currency `member_balances` and suggested `transfers`, plus `unified_summary` (default-currency historical FX converted per-member nets, `owes`/`owed_by`, and `fx_status`) |
+| `GET /api/v1/balances/search` | `read:balances` | Cross-group search of suggested transfers (`member`, `group_id`, `group`, `currency`). Someone who is square overall does not appear |
+| `GET /api/v1/groups/{id}/digest` | `read:balances` | Compact agent summary: balances, outstanding transfers, recent expenses/settlements, unclaimed seats |
 | `GET /api/v1/openapi.json` | Public | Cached OpenAPI 3.1.0 specification |
 | `GET /healthz` | Public | DB ping readiness probe (`200` / `503`) |
 
@@ -156,11 +156,11 @@ All API errors return `{"error": {"code": "...", "message": "...", "details": {.
 
 | HTTP | Codes |
 | :--- | :--- |
-| `400` | `INVALID_JSON`, `VALIDATION_ERROR`, `INVALID_AMOUNT`, `INVALID_IMAGE`, `UNSUPPORTED_CURRENCY`, `CURRENCY_NOT_ALLOWED`, `NO_PARTICIPANTS`, `DUPLICATE_PARTICIPANT`, `INVALID_PARTICIPANT`, `INVALID_SPLIT_TYPE`, `NOT_ITEMIZED_EXPENSE`, `NO_ITEMS`, `INVALID_ITEM`, `INVALID_QUANTITY`, `INVALID_UNIT_INDEX`, `INVALID_DISCOUNT`, `SPLIT_SUM_MISMATCH`, `PERCENTAGE_SUM_MISMATCH`, `AMOUNT_EXCEEDS_REMAINING` |
+| `400` | `INVALID_JSON`, `VALIDATION_ERROR`, `INVALID_AMOUNT`, `INVALID_IMAGE`, `UNSUPPORTED_CURRENCY`, `CURRENCY_NOT_ALLOWED`, `NO_PARTICIPANTS`, `DUPLICATE_PARTICIPANT`, `INVALID_PARTICIPANT`, `INVALID_SPLIT_TYPE`, `NOT_ITEMIZED_EXPENSE`, `NO_ITEMS`, `INVALID_ITEM`, `INVALID_QUANTITY`, `INVALID_UNIT_INDEX`, `INVALID_DISCOUNT`, `SPLIT_SUM_MISMATCH`, `PERCENTAGE_SUM_MISMATCH` |
 | `401` | `UNAUTHORIZED`, `INVALID_CREDENTIALS` |
 | `403` | `FORBIDDEN`, `CSRF_INVALID`, `INSUFFICIENT_SCOPE`, `SESSION_REQUIRED`, `PASSWORD_AUTH_DISABLED` |
 | `404` | `NOT_FOUND`, `INVITE_NOT_FOUND`, `ITEM_NOT_FOUND`, `RECEIPT_NOT_FOUND` |
-| `409` | `EMAIL_TAKEN`, `IDEMPOTENCY_CONFLICT`, `MEMBER_HAS_ACTIVITY`, `CANNOT_REMOVE_LAST_OWNER`, `ALREADY_MEMBER`, `SEAT_ALREADY_CLAIMED`, `SEAT_MERGE_CONFLICT`, `EXPENSE_HAS_SETTLEMENTS`, `RECEIPT_ALREADY_ATTACHED`, `CANNOT_BULK_CONVERT_ITEMIZED`, `ALREADY_SETTLED`, `OVERPAYMENT`, `ALREADY_VOIDED` |
+| `409` | `EMAIL_TAKEN`, `IDEMPOTENCY_CONFLICT`, `MEMBER_HAS_ACTIVITY`, `CANNOT_REMOVE_LAST_OWNER`, `ALREADY_MEMBER`, `SEAT_ALREADY_CLAIMED`, `SEAT_MERGE_CONFLICT`, `RECEIPT_ALREADY_ATTACHED`, `CANNOT_BULK_CONVERT_ITEMIZED`, `ALREADY_SETTLED`, `OVERPAYMENT`, `ALREADY_VOIDED` |
 | `413` | `BODY_TOO_LARGE` |
 | `429` | `RATE_LIMITED` (includes `Retry-After` header) |
 | `500` | `INTERNAL_ERROR` |

@@ -14,12 +14,15 @@
     FALLBACK_MEMBER_BADGE,
     type MemberBadge,
   } from '../memberBadges';
+  import { includesFutureMembers, remainingShareMinor } from '../payments';
   import { toast } from '../stores/toast.svelte';
   import type {
     DefaultSplitType,
     Expense,
+    ExpenseSplit,
     ExpenseSplitInput,
     GroupMember,
+    Settlement,
     SplitType,
     UpdateExpensePayload,
   } from '../types';
@@ -80,12 +83,11 @@
     name: string;
     initials: string;
     isYou: boolean;
-    isPayer: boolean;
     unclaimed: boolean;
     badge: MemberBadge;
     shareMinor: number;
     pctLabel: string | null;
-    isSettled: boolean;
+    paidLabel: string | null;
   }
 
   type InlineField = 'title' | 'date' | 'split' | 'amount';
@@ -105,6 +107,7 @@
   interface Props {
     expenses: Expense[];
     members: GroupMember[];
+    settlements?: Settlement[];
     currentMemberId: string | null;
     availableCurrencies?: string[];
     defaultCurrency?: string;
@@ -116,7 +119,6 @@
     emptyHint?: string;
     forceMobile?: boolean;
     highlightExpenseId?: string | null;
-    hideRowSettle?: boolean;
     hideBackfillDot?: boolean;
     onRowClick: (expense: Expense, index: number) => void;
     onToggleSelect: (id: string, shiftKey: boolean) => void;
@@ -131,6 +133,7 @@
   let {
     expenses,
     members,
+    settlements = [],
     currentMemberId,
     availableCurrencies = [],
     defaultCurrency = 'USD',
@@ -142,7 +145,6 @@
     emptyHint = 'Add your first expense above to start tracking.',
     forceMobile = false,
     highlightExpenseId = null,
-    hideRowSettle = false,
     hideBackfillDot = false,
     onRowClick,
     onToggleSelect,
@@ -358,6 +360,8 @@
       if (e.key !== 'Escape') return;
       // Let an open PopoverSelect (e.g. inline currency picker) close first
       if (document.querySelector('.ps-menu')) return;
+      // A save in flight may be waiting on a confirmation dialog, which owns Escape
+      if (editSaving) return;
       e.preventDefault();
       e.stopPropagation();
       cancelEdit();
@@ -511,10 +515,7 @@
     return list;
   }
 
-  function formatPayerTooltip(
-    payer: GroupMember | undefined,
-    hasSettledSplits: boolean,
-  ): string {
+  function formatPayerTooltip(payer: GroupMember | undefined): string {
     const label = !payer
       ? 'Unknown'
       : payer.id === currentMemberId
@@ -522,9 +523,6 @@
         : !payer.user_id
           ? `${payer.display_name} (unclaimed)`
           : payer.display_name;
-    if (hasSettledSplits) {
-      return `Paid by ${label} — locked while expense has active settlements`;
-    }
     if (payer && members.length === 1) return `Paid by ${label}`;
     return `Paid by ${label} — click or press P to change`;
   }
@@ -554,89 +552,52 @@
     return hasBackfillDot ? `${base} · All-group backfill enabled` : base;
   }
 
-  function expenseHasSettledSplits(expense: Expense): boolean {
-    return (expense.splits ?? []).some((s) => s.settled_minor > 0);
+  function isFullyPaid(split: ExpenseSplit): boolean {
+    return split.paid_minor > 0 && remainingShareMinor(split) === 0;
   }
 
-  interface SettlementProgress {
-    totalDebtors: number;
-    settledDebtors: number;
-    allSettled: boolean;
+  /** "Paid ✓", "$10.00 paid", or null when nothing was paid for this expense specifically. */
+  function formatPaidLabel(split: ExpenseSplit, currency: string): string | null {
+    if (split.paid_minor <= 0) return null;
+    return isFullyPaid(split) ? 'Paid ✓' : `${formatMinor(split.paid_minor, currency)} paid`;
   }
 
-  function getSettlementProgress(expense: Expense): SettlementProgress {
-    const debtorSplits = (expense.splits ?? []).filter(
-      (s) => s.member_id !== expense.paid_by_member_id && s.share_minor > 0,
-    );
-    const totalDebtors = debtorSplits.length;
-    if (totalDebtors === 0) {
-      return { totalDebtors: 0, settledDebtors: 0, allSettled: false };
-    }
-    const settledDebtors = debtorSplits.filter(
-      (s) => s.settled_minor >= s.share_minor,
-    ).length;
-    return {
-      totalDebtors,
-      settledDebtors,
-      allSettled: settledDebtors === totalDebtors,
-    };
+  /** Who paid their share of this expense; null until at least one share is fully paid. */
+  function formatPaidSummary(expense: Expense): string | null {
+    const paidSplits = (expense.splits ?? []).filter((s) => s.paid_minor > 0);
+    if (!paidSplits.some(isFullyPaid)) return null;
+    return paidSplits
+      .map((s) => {
+        const paid = `${memberName(s.member_id)} paid ${formatMinor(s.paid_minor, expense.settle_currency)}`;
+        return isFullyPaid(s)
+          ? paid
+          : `${paid} of ${formatMinor(s.share_minor, expense.settle_currency)}`;
+      })
+      .join(' · ');
   }
 
   interface YourShareInfo {
-    kind: 'owed' | 'owe' | 'settled' | 'none';
     minor: number;
-    canQuickSettle: boolean;
+    paidLabel: string | null;
+    isPaid: boolean;
   }
 
-  function getYourShare(expense: Expense): YourShareInfo {
-    if (!currentMemberId) {
-      return { kind: 'none', minor: 0, canQuickSettle: false };
-    }
-    const splits = expense.splits ?? [];
-    if (expense.paid_by_member_id === currentMemberId) {
-      let owedRemaining = 0;
-      let hadOtherShares = false;
-      for (const s of splits) {
-        if (s.member_id === currentMemberId) continue;
-        if (s.share_minor > 0) hadOtherShares = true;
-        const rem = Math.max(0, s.share_minor - s.settled_minor);
-        owedRemaining += rem;
-      }
-      if (owedRemaining > 0) {
-        return { kind: 'owed', minor: owedRemaining, canQuickSettle: false };
-      }
-      if (hadOtherShares) {
-        return { kind: 'settled', minor: 0, canQuickSettle: false };
-      }
-      return { kind: 'none', minor: 0, canQuickSettle: false };
-    }
-
-    const mySplit = splits.find((s) => s.member_id === currentMemberId);
-    if (!mySplit || mySplit.share_minor <= 0) {
-      return { kind: 'none', minor: 0, canQuickSettle: false };
-    }
-
-    const remaining = Math.max(0, mySplit.share_minor - mySplit.settled_minor);
-    if (remaining > 0) {
-      return { kind: 'owe', minor: remaining, canQuickSettle: true };
-    }
-    return { kind: 'settled', minor: 0, canQuickSettle: false };
+  function getYourShare(expense: Expense): YourShareInfo | null {
+    const mySplit = (expense.splits ?? []).find((s) => s.member_id === currentMemberId);
+    if (!mySplit || (mySplit.share_minor <= 0 && mySplit.paid_minor <= 0)) return null;
+    return {
+      minor: mySplit.share_minor,
+      paidLabel: formatPaidLabel(mySplit, expense.settle_currency),
+      isPaid: isFullyPaid(mySplit),
+    };
   }
 
   function getQuickSettleMemberId(expense: Expense): string | null {
-    const splits = expense.splits ?? [];
-    if (currentMemberId && expense.paid_by_member_id !== currentMemberId) {
-      const mySplit = splits.find((s) => s.member_id === currentMemberId);
-      if (mySplit && mySplit.share_minor - mySplit.settled_minor > 0) {
-        return currentMemberId;
-      }
-    }
-    const debtor = splits.find(
-      (s) =>
-        s.member_id !== expense.paid_by_member_id &&
-        s.share_minor - s.settled_minor > 0,
+    const payable = (expense.splits ?? []).filter(
+      (s) => s.member_id !== expense.paid_by_member_id && remainingShareMinor(s) > 0,
     );
-    return debtor?.member_id ?? null;
+    const target = payable.find((s) => s.member_id === currentMemberId) ?? payable[0];
+    return target?.member_id ?? null;
   }
 
   // Single source of truth for the active hotkey target row (hovered takes priority over focused)
@@ -1008,6 +969,11 @@
       editingCell?.expenseId === expense.id &&
       editingCell?.field === 'amount'
     ) {
+      // Refocusing after a click-away would ask again on the next click
+      if (options?.fromBlur) {
+        cancelEdit();
+        return;
+      }
       editCommitted = false;
       await tick();
       amountInputEl?.focus({ preventScroll: true });
@@ -1058,12 +1024,6 @@
       return true;
     }
     if (key === 'p') {
-      if (expenseHasSettledSplits(target)) {
-        toast.info(
-          'Cannot change payer while expense has active settlements — void them in the inspector first',
-        );
-        return true;
-      }
       const handle = payerRefs[target.id];
       if (handle) {
         void handle.openMenu();
@@ -1092,20 +1052,16 @@
       const isItemized = expense.split_type === 'itemized';
       const hasUnclaimed =
         isItemized && Boolean(expense.unclaimed_minor && expense.unclaimed_minor > 0);
-      const hasSettledSplits = expenseHasSettledSplits(expense);
       const hasFxDiff = expense.paid_currency !== expense.settle_currency;
       const isEditingRow = editingCell?.expenseId === expense.id;
       const isEditingAmount = isEditingRow && editingCell?.field === 'amount';
-      const hasBackfillDot =
-        !hideBackfillDot &&
-        expense.split_type === 'equal' &&
-        expense.split_scope === 'all_group';
+      const hasBackfillDot = !hideBackfillDot && includesFutureMembers(expense, settlements);
       const payerMember = memberMap.get(expense.paid_by_member_id);
       const payerUnclaimed = payerMember ? !payerMember.user_id : true;
       const payerBadge = payerMember
         ? getMemberBadge(payerMember.id)
         : FALLBACK_MEMBER_BADGE;
-      const payerTooltip = formatPayerTooltip(payerMember, hasSettledSplits);
+      const payerTooltip = formatPayerTooltip(payerMember);
       const splitParticipants = getSplitParticipants(expense);
       const splitSummary = formatSplitSummary(expense, splitParticipants, hasBackfillDot);
       return {
@@ -1121,7 +1077,6 @@
         isEditingSplit: isEditingRow && editingCell?.field === 'split',
         isEditingAmount,
         currencyOptions: isEditingAmount ? getCurrencyOptionsForExpense(expense) : [],
-        hasSettledSplits,
         hasBackfillDot,
         payerUnclaimed,
         payerBadge,
@@ -1136,7 +1091,7 @@
         splitAriaLabel: isItemized
           ? `Inspect itemized split for ${expense.title}: ${splitSummary}`
           : `Edit split for ${expense.title}: ${splitSummary}`,
-        progress: getSettlementProgress(expense),
+        paidSummary: formatPaidSummary(expense),
         share: getYourShare(expense),
         quickSettleMemberId: getQuickSettleMemberId(expense),
         hasFxDiff,
@@ -1172,15 +1127,13 @@
     })),
   );
 
-  let editingSplitSettledMap = $derived.by<Record<string, number>>(() => {
-    const map: Record<string, number> = {};
-    for (const s of editingSplitExpense?.splits ?? []) {
-      if (s.settled_minor > 0) {
-        map[s.member_id] = s.settled_minor;
-      }
-    }
-    return map;
-  });
+  let editingSplitPaidMap = $derived<Record<string, number>>(
+    Object.fromEntries(
+      (editingSplitExpense?.splits ?? [])
+        .filter((s) => s.paid_minor > 0)
+        .map((s) => [s.member_id, s.paid_minor]),
+    ),
+  );
 
   const SPLIT_HOVER_MAX_ROWS = 12;
 
@@ -1202,8 +1155,6 @@
     const participants: SplitHoverParticipant[] = (expense.splits ?? []).map((sp) => {
       const m = memberMap.get(sp.member_id);
       const name = m?.display_name ?? sp.member_name ?? 'Unknown';
-      const isPayer = sp.member_id === expense.paid_by_member_id;
-      const isSettled = !isPayer && sp.share_minor > 0 && sp.settled_minor >= sp.share_minor;
       const pctLabel =
         expense.split_type === 'percentage' && sp.input_value_minor != null
           ? formatBps(sp.input_value_minor)
@@ -1214,12 +1165,11 @@
         name,
         initials: badge.initials,
         isYou: sp.member_id === currentMemberId,
-        isPayer,
         unclaimed: m ? !m.user_id : true,
         badge,
         shareMinor: sp.share_minor,
         pctLabel,
-        isSettled,
+        paidLabel: formatPaidLabel(sp, expense.settle_currency),
       };
     });
 
@@ -1230,10 +1180,7 @@
     });
 
     const count = participants.length;
-    const hasBackfill =
-      !hideBackfillDot &&
-      expense.split_type === 'equal' &&
-      expense.split_scope === 'all_group';
+    const hasBackfill = !hideBackfillDot && includesFutureMembers(expense, settlements);
     const countLabel = count === 1 ? '1 person' : `${count} people`;
 
     return {
@@ -1246,6 +1193,22 @@
     };
   });
 </script>
+
+{#snippet yourShare(share: YourShareInfo | null, currency: string, showLabel: boolean)}
+  {#if share}
+    <span class="et-share-stack">
+      <span class="et-share-val">
+        {#if showLabel}<span class="et-share-label">Your share</span>{/if}
+        <span class="mono-num">{formatMinor(share.minor, currency)}</span>
+      </span>
+      {#if share.paidLabel}
+        <span class="et-share-paid mono-num">{share.paidLabel}</span>
+      {/if}
+    </span>
+  {:else}
+    <span class="et-share-none">—</span>
+  {/if}
+{/snippet}
 
 <div bind:this={containerEl} class="et-wrap {forceMobile ? 'et-force-mobile' : ''}">
   {#if loading && expenses.length === 0}
@@ -1428,7 +1391,7 @@
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <span
-                class="et-paid-wrap {row.payerUnclaimed ? 'is-unclaimed' : ''} {row.hasSettledSplits ? 'is-locked' : ''}"
+                class="et-paid-wrap {row.payerUnclaimed ? 'is-unclaimed' : ''}"
                 style="--avatar-bg:{row.payerBadge.bg};--avatar-ink:{row.payerBadge.fg};--avatar-ring:{row.payerBadge.ring};"
                 title={row.payerTooltip}
                 onclick={(e) => e.stopPropagation()}
@@ -1439,7 +1402,7 @@
                   value={row.expense.paid_by_member_id}
                   compact
                   placeholder="?"
-                  disabled={row.hasSettledSplits || loading}
+                  disabled={loading}
                   title={row.payerTooltip}
                   ariaLabel={row.payerTooltip}
                   minWidth={196}
@@ -1459,12 +1422,7 @@
                   }}
                 />
                 {#if payerOptions.length > 1}
-                  <kbd
-                    class="et-kbd {row.hasSettledSplits ? 'et-kbd-locked' : ''}"
-                    aria-hidden="true"
-                  >
-                    P
-                  </kbd>
+                  <kbd class="et-kbd" aria-hidden="true">P</kbd>
                 {/if}
               </span>
             </div>
@@ -1529,22 +1487,15 @@
                   title="{formatMinor(row.expense.unclaimed_minor ?? 0, row.expense.paid_currency)} unclaimed"
                 ></span>
               {/if}
-              {#if row.progress.totalDebtors > 0}
-                {#if row.progress.allSettled}
-                  <span
-                    class="et-progress-badge settled"
-                    title="All {row.progress.totalDebtors} shares settled"
-                  >
-                    ✓
-                  </span>
-                {:else if row.progress.settledDebtors > 0}
-                  <span
-                    class="et-progress-badge partial mono-num"
-                    title="{row.progress.settledDebtors} of {row.progress.totalDebtors} shares settled"
-                  >
-                    {row.progress.settledDebtors}/{row.progress.totalDebtors}
-                  </span>
-                {/if}
+              {#if row.paidSummary}
+                <span
+                  class="et-paid-badge"
+                  role="img"
+                  aria-label={row.paidSummary}
+                  title={row.paidSummary}
+                >
+                  ✓
+                </span>
               {/if}
             </div>
 
@@ -1564,10 +1515,8 @@
                 >
                   {#if !row.hasFxDiff && row.currencyOptions.length > 1}
                     <span
-                      class="et-cur-wrap {row.hasSettledSplits ? 'is-locked' : ''}"
-                      title={row.hasSettledSplits
-                        ? 'Cannot change currency — expense has active settlements'
-                        : `Currency: ${editCurrencyValue} — click to change`}
+                      class="et-cur-wrap"
+                      title={`Currency: ${editCurrencyValue} — click to change`}
                     >
                       <PopoverSelect
                         options={row.currencyOptions}
@@ -1575,13 +1524,9 @@
                         compact
                         align="right"
                         minWidth={156}
-                        disabled={row.hasSettledSplits || editSaving}
-                        title={row.hasSettledSplits
-                          ? 'Cannot change currency — expense has active settlements'
-                          : `Currency: ${editCurrencyValue} — click to change`}
-                        ariaLabel={row.hasSettledSplits
-                          ? `Currency locked for ${row.expense.title} due to active settlements`
-                          : `Change currency for ${row.expense.title} (${editCurrencyValue})`}
+                        disabled={editSaving}
+                        title={`Currency: ${editCurrencyValue} — click to change`}
+                        ariaLabel={`Change currency for ${row.expense.title} (${editCurrencyValue})`}
                         class="et-cur-select"
                         onSelect={(val) => {
                           editCurrencyValue = val;
@@ -1593,7 +1538,7 @@
                     <span
                       class="et-inline-sym mono-num"
                       title={row.hasFxDiff
-                        ? `Settled in ${editCurrencyValue}`
+                        ? `Split in ${editCurrencyValue}`
                         : editCurrencyValue}
                     >
                       {getCurrencyInfo(editCurrencyValue).symbol.trim()}
@@ -1662,64 +1607,22 @@
             <!-- Your Share + Inline Quick Settle (S) + Quiet Details Affordance -->
             <div class="et-col et-col-share" role="cell">
               <div class="et-share-cell">
-                {#if row.share.kind === 'owed'}
-                  <span class="et-share-val text-pos mono-num">
-                    +{formatMinor(row.share.minor, row.expense.settle_currency)}
-                  </span>
-                  {#if row.quickSettleMemberId}
-                    <button
-                      type="button"
-                      class="et-settle-kbd-btn"
-                      title="Settle expense (S)"
-                      aria-label="Settle {row.expense.title}"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        if (row.quickSettleMemberId) {
-                          onQuickSettleSplit(row.expense, row.quickSettleMemberId);
-                        }
-                      }}
-                    >
-                      S
-                    </button>
-                  {/if}
-                {:else if row.share.kind === 'owe'}
-                  <span class="et-share-val text-neg mono-num">
-                    -{formatMinor(row.share.minor, row.expense.settle_currency)}
-                  </span>
-                  {#if row.share.canQuickSettle && currentMemberId}
-                    <button
-                      type="button"
-                      class="et-settle-kbd-btn"
-                      title="Settle expense (S)"
-                      aria-label="Settle {row.expense.title}"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        if (currentMemberId) onQuickSettleSplit(row.expense, currentMemberId);
-                      }}
-                    >
-                      S
-                    </button>
-                  {/if}
-                {:else if row.share.kind === 'settled'}
-                  <span class="et-share-settled">Settled ✓</span>
-                {:else}
-                  <span class="et-share-none">—</span>
-                  {#if row.quickSettleMemberId}
-                    <button
-                      type="button"
-                      class="et-settle-kbd-btn"
-                      title="Settle expense (S)"
-                      aria-label="Settle {row.expense.title}"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        if (row.quickSettleMemberId) {
-                          onQuickSettleSplit(row.expense, row.quickSettleMemberId);
-                        }
-                      }}
-                    >
-                      S
-                    </button>
-                  {/if}
+                {@render yourShare(row.share, row.expense.settle_currency, false)}
+                {#if row.quickSettleMemberId}
+                  <button
+                    type="button"
+                    class="et-settle-kbd-btn"
+                    title="Pay for this expense (S)"
+                    aria-label="Pay for {row.expense.title}"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      if (row.quickSettleMemberId) {
+                        onQuickSettleSplit(row.expense, row.quickSettleMemberId);
+                      }
+                    }}
+                  >
+                    S
+                  </button>
                 {/if}
                 <button
                   type="button"
@@ -1786,8 +1689,8 @@
                 <span class="et-shc-share mono-num">
                   {formatMinor(p.shareMinor, splitHoverData.expense.settle_currency)}
                 </span>
-                {#if p.isSettled}
-                  <span class="et-shc-settled" aria-label="Settled">✓</span>
+                {#if p.paidLabel}
+                  <span class="et-shc-paid mono-num">{p.paidLabel}</span>
                 {/if}
               </div>
             </div>
@@ -1819,7 +1722,7 @@
         anchorEl={activeSplitAnchorEl}
         align="left"
         saving={editSaving}
-        settledByMember={editingSplitSettledMap}
+        paidByMember={editingSplitPaidMap}
         headerHint={activePendingAmount
           ? `Adjust exact shares to match ${formatMinor(activePendingAmount.totalMinor, activePendingAmount.currency)}`
           : undefined}
@@ -1878,41 +1781,14 @@
                   <span class="et-m-sep">·</span>
                   <span class="et-m-unclaimed">unclaimed</span>
                 {/if}
-                {#if !hideRowSettle && row.progress.allSettled && row.share.kind !== 'settled'}
+                {#if row.paidSummary && !row.share?.isPaid}
                   <span class="et-m-sep">·</span>
-                  <span class="text-pos">Settled ✓</span>
+                  <span class="et-m-paid" role="img" aria-label={row.paidSummary}>✓</span>
                 {/if}
               </div>
 
               <div class="et-m-share">
-                {#if row.share.kind === 'owed'}
-                  <span class="et-share-val text-pos mono-num">
-                    +{formatMinor(row.share.minor, row.expense.settle_currency)}
-                  </span>
-                {:else if row.share.kind === 'owe'}
-                  <span class="et-share-val text-neg mono-num">
-                    -{formatMinor(row.share.minor, row.expense.settle_currency)}
-                  </span>
-                  {#if !hideRowSettle && row.share.canQuickSettle && currentMemberId}
-                    <button
-                      type="button"
-                      data-demo="expense-settle-{row.expense.id}"
-                      class="et-m-settle-btn"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        if (currentMemberId) onQuickSettleSplit(row.expense, currentMemberId);
-                      }}
-                    >
-                      Settle
-                    </button>
-                  {/if}
-                {:else if hideRowSettle && (row.share.kind === 'settled' || row.progress.allSettled)}
-                  <span class="et-m-settled-label">Settled ✓</span>
-                {:else if row.share.kind === 'settled'}
-                  <span class="et-share-settled">Settled ✓</span>
-                {:else}
-                  <span class="et-share-none">—</span>
-                {/if}
+                {@render yourShare(row.share, row.expense.settle_currency, true)}
               </div>
             </div>
           </div>
@@ -2154,10 +2030,6 @@
     max-width: 15px;
   }
 
-  .et-row.hotkey-target .et-kbd.et-kbd-locked {
-    opacity: 0.38;
-  }
-
   /* Inline editable triggers */
   .et-inline-trigger {
     display: inline-flex;
@@ -2275,7 +2147,7 @@
     min-width: 0;
   }
 
-  .et-paid-wrap:not(.is-locked):hover .et-kbd {
+  .et-paid-wrap:hover .et-kbd {
     color: var(--ink-secondary);
     box-shadow: inset 0 0 0 1px var(--border-strong);
   }
@@ -2501,30 +2373,20 @@
     opacity: 1;
   }
 
-  .et-progress-badge {
-    font-size: 10.5px;
-    font-weight: 500;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .et-progress-badge.settled {
+  .et-paid-badge {
     width: 18px;
     height: 18px;
     border-radius: 50%;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
     background: var(--pos-bg);
     border: 1px solid var(--pos-border);
     color: var(--pos-ink);
     font-size: 10px;
     font-weight: 600;
     line-height: 1;
-  }
-
-  .et-progress-badge.partial {
-    color: var(--ink-muted);
   }
 
   .et-unclaimed-dot {
@@ -2717,19 +2579,32 @@
     max-width: 100%;
   }
 
+  .et-share-stack {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-width: 0;
+  }
+
   .et-share-val {
     font-size: 12.5px;
     font-weight: 500;
+    color: var(--ink-primary);
     white-space: nowrap;
   }
 
-  .et-share-settled {
-    font-size: 11.5px;
+  .et-share-label {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--ink-muted);
+  }
+
+  .et-share-paid {
+    margin-top: 1px;
+    font-size: 10.5px;
     font-weight: 500;
     color: var(--pos-ink);
-    background: var(--pos-bg);
-    padding: 2px 7px;
-    border-radius: var(--radius-full);
+    white-space: nowrap;
   }
 
   .et-share-none {
@@ -3053,11 +2928,12 @@
     white-space: nowrap;
   }
 
-  .et-shc-settled {
+  .et-shc-paid {
     font-size: 11px;
     font-weight: 600;
     color: var(--pos-ink);
     line-height: 1;
+    white-space: nowrap;
   }
 
   .et-shc-more {
@@ -3206,32 +3082,8 @@
     flex-shrink: 0;
   }
 
-  .et-m-settled-label {
-    font-size: 11.5px;
-    font-weight: 500;
+  .et-m-paid {
     color: var(--pos-ink);
-    white-space: nowrap;
-    text-align: right;
-  }
-
-  .et-m-settle-btn {
-    min-height: 34px;
-    padding: 0 12px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
-    font-size: 12px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
-  }
-
-  .et-m-settle-btn:active {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
   }
 
   .et-wrap.et-force-mobile .et-desktop {

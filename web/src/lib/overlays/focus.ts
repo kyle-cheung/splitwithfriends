@@ -30,3 +30,24 @@ export function revealFocused(scroller: HTMLElement): void {
     scroller.scrollTop -= box.top + margin - rect.top;
   }
 }
+
+/** Keeps Tab inside a desktop dialog. One that isn't on top still covers the popovers opened from it. */
+export function keepTabInside(dialog: HTMLElement, e: KeyboardEvent, isTop: boolean): void {
+  if (e.key !== 'Tab' || e.defaultPrevented) return;
+  const active = document.activeElement;
+  // Popovers and lightboxes opened from the dialog are portaled beside it.
+  const portaled = active?.closest('.ep-popover, .im-backfill-tooltip, [data-lightbox-open="true"]');
+  if (!isTop && !portaled) return;
+  const scope = portaled ?? dialog;
+  const stops = Array.from(
+    scope.querySelectorAll<HTMLElement>('button, [href], input, textarea, [tabindex]'),
+  ).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0);
+  if (stops.length === 0) {
+    e.preventDefault();
+    return;
+  }
+  const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+  if (active !== edge && active !== scope && scope.contains(active)) return;
+  e.preventDefault();
+  (e.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
+}

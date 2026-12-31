@@ -13,7 +13,7 @@
   import { cubicIn, cubicOut } from 'svelte/easing';
   import Icon from './Icon.svelte';
   import { startSheetDrag } from '../overlays/drag';
-  import { focusInitial, revealFocused } from '../overlays/focus';
+  import { focusInitial, keepTabInside, revealFocused } from '../overlays/focus';
   import { useOverlay } from '../overlays/stack.svelte';
   import { followVisibleArea, lockPageScroll, mobileViewport } from '../overlays/viewport';
 
@@ -173,7 +173,12 @@
     pressedBackdrop = false;
     if (closeOnBackdrop && startedThere && isBackdrop(e)) requestClose();
   }
+  function handleKeydown(e: KeyboardEvent): void {
+    if (open && asDialog && panelEl) keepTabInside(panelEl, e, overlay.isTop());
+  }
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->

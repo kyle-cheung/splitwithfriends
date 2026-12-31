@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from './lib/api/client';
   import AuthView from './lib/components/AuthView.svelte';
   import BalancesPanel from './lib/components/BalancesPanel.svelte';
@@ -28,6 +28,9 @@
   import ScanReceiptModal, {
     type ScanReceiptOpenOptions,
   } from './lib/components/ScanReceiptModal.svelte';
+  import PaymentWarningModal, {
+    type PaymentWarningAction,
+  } from './lib/components/PaymentWarningModal.svelte';
   import SettleModal, { type SettleContext } from './lib/components/SettleModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import Sheet from './lib/components/Sheet.svelte';
@@ -37,6 +40,12 @@
   import ToastHost from './lib/components/ToastHost.svelte';
   import type { EditState } from './lib/editState';
   import { hasOpenOverlay } from './lib/overlays/stack.svelte';
+  import {
+    activePaymentsFor,
+    changesShares,
+    memberNetMinor,
+    remainingShareMinor,
+  } from './lib/payments';
   import { appState, extractErrorMessage } from './lib/stores/app.svelte';
   import {
     clearPendingExpense,
@@ -116,7 +125,17 @@
   let commandPaletteOpen = $state(false);
   let shortcutsOpen = $state(false);
   let onboardingPayoutOpen = $state(false);
-  let settleContext = $state<SettleContext | null>(null);
+  let settleRequest = $state.raw<SettleContext | null>(null);
+  // The cap tracks the loaded data, so a refresh while the modal is open can lower it.
+  let settleContext = $derived<SettleContext | null>(
+    settleRequest && { ...settleRequest, amountMinor: settleCapMinor(settleRequest) },
+  );
+  interface PaymentWarning {
+    action: PaymentWarningAction;
+    payments: Settlement[];
+    resolve: (proceed: boolean) => void;
+  }
+  let paymentWarning = $state.raw<PaymentWarning | null>(null);
   let handledOAuthQuery = false;
 
   let mobileSidebarOpen = $state(false);
@@ -178,11 +197,6 @@
     mobileViewport && (mobilePanel === 'balances' || (mobilePanel === 'expense' && isInspecting)),
   );
   let expenseEditState = $derived(inspectorRef?.editState() ?? 'clean');
-  let effectiveSimplifyDebts = $derived(
-    appState.balances
-      ? appState.balances.simplify_debts
-      : (activeGroup?.simplify_debts ?? true),
-  );
 
   // `popoverOpen` covers the few popovers that aren't in the overlay stack.
   let mobileBarHidden = $derived(hasOpenOverlay() || popoverOpen);
@@ -353,7 +367,8 @@
       lastGroupId = gid;
       selectionAnchorIndex = -1;
       mobilePanel = null;
-      settleContext = null;
+      settleRequest = null;
+      untrack(() => answerPaymentWarning(false));
     }
   });
 
@@ -765,6 +780,43 @@
     return true;
   }
 
+  // Changing or deleting an expense someone already paid for is allowed, but it moves balances while
+  // the payment stays, so ask first.
+  async function confirmPaymentImpact(
+    action: 'save' | 'delete',
+    expenseIds: string[],
+  ): Promise<boolean> {
+    const groupId = appState.activeGroupId;
+    if (!groupId) return false;
+    // Someone else may have recorded a payment since this page last loaded.
+    const { settlements } = await api.settlements.list(groupId);
+    if (appState.activeGroupId !== groupId) return false;
+    const payments = expenseIds.flatMap((id) => activePaymentsFor(id, settlements));
+    return payments.length === 0 || askPaymentWarning(action, payments);
+  }
+
+  function askPaymentWarning(
+    action: PaymentWarningAction,
+    payments: Settlement[],
+  ): Promise<boolean> {
+    answerPaymentWarning(false);
+    return new Promise((resolve) => {
+      paymentWarning = { action, payments, resolve };
+    });
+  }
+
+  function answerPaymentWarning(proceed: boolean): void {
+    const pending = paymentWarning;
+    paymentWarning = null;
+    pending?.resolve(proceed);
+  }
+
+  async function confirmExpensePatch(id: string, patch: UpdateExpensePayload): Promise<boolean> {
+    const target = appState.expenses.find((e) => e.id === id);
+    if (!target || !changesShares(target, patch)) return true;
+    return confirmPaymentImpact('save', [id]);
+  }
+
   // Expense CRUD handlers
   async function handleCreateExpense(payload: CreateExpensePayload): Promise<boolean> {
     if (creatingExpense) return false;
@@ -785,6 +837,7 @@
     patch: UpdateExpensePayload,
   ): Promise<boolean> {
     try {
+      if (!(await confirmExpensePatch(id, patch))) return false;
       await appState.updateExpense(id, patch);
       return true;
     } catch (err) {
@@ -800,6 +853,7 @@
     if (savingExpense) return false;
     savingExpense = true;
     try {
+      if (!(await confirmExpensePatch(id, patch))) return false;
       await appState.updateExpense(id, patch);
       return true;
     } catch (err) {
@@ -814,6 +868,7 @@
     if (savingExpense) return;
     savingExpense = true;
     try {
+      if (!(await confirmPaymentImpact('delete', [expense.id]))) return;
       await appState.deleteExpense(expense.id);
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not delete expense'));
@@ -897,74 +952,79 @@
   }
 
   // Bulk actions
-  async function handleBulkSetCurrency(currency: string): Promise<void> {
-    if (bulkBusy || appState.selectedExpenseIds.length === 0) return;
+  // The selection can change while the warning is open, so act on the ids it was shown for.
+  async function runBulk(
+    action: 'save' | 'delete',
+    failureMessage: string,
+    run: (expenseIds: string[]) => Promise<unknown>,
+  ): Promise<void> {
+    const expenseIds = [...appState.selectedExpenseIds];
+    if (bulkBusy || expenseIds.length === 0) return;
     bulkBusy = true;
     try {
-      await appState.bulkUpdateExpenses({
-        expense_ids: [...appState.selectedExpenseIds],
+      if (await confirmPaymentImpact(action, expenseIds)) await run(expenseIds);
+    } catch (err) {
+      toast.error(extractErrorMessage(err, failureMessage));
+    } finally {
+      bulkBusy = false;
+    }
+  }
+
+  function handleBulkSetCurrency(currency: string): Promise<void> {
+    return runBulk('save', 'Could not update currency', (expense_ids) =>
+      appState.bulkUpdateExpenses({
+        expense_ids,
         paid_currency: currency,
         settle_currency: currency,
-      });
-    } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not update currency'));
-    } finally {
-      bulkBusy = false;
-    }
+      }),
+    );
   }
 
-  async function handleBulkSetPaidBy(memberId: string): Promise<void> {
-    if (bulkBusy || appState.selectedExpenseIds.length === 0) return;
-    bulkBusy = true;
-    try {
-      await appState.bulkUpdateExpenses({
-        expense_ids: [...appState.selectedExpenseIds],
-        paid_by_member_id: memberId,
-      });
-    } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not update payer'));
-    } finally {
-      bulkBusy = false;
-    }
+  function handleBulkSetPaidBy(memberId: string): Promise<void> {
+    return runBulk('save', 'Could not update payer', (expense_ids) =>
+      appState.bulkUpdateExpenses({ expense_ids, paid_by_member_id: memberId }),
+    );
   }
 
-  async function handleBulkSplitEquallyAll(): Promise<void> {
-    if (bulkBusy || appState.selectedExpenseIds.length === 0) return;
-    bulkBusy = true;
-    try {
-      await appState.bulkUpdateExpenses({
-        expense_ids: [...appState.selectedExpenseIds],
+  function handleBulkSplitEquallyAll(): Promise<void> {
+    return runBulk('save', 'Could not reset splits', (expense_ids) =>
+      appState.bulkUpdateExpenses({
+        expense_ids,
         split_type: 'equal',
         split_scope: 'all_group',
-      });
-    } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not reset splits'));
-    } finally {
-      bulkBusy = false;
-    }
+      }),
+    );
   }
 
-  async function handleBulkDelete(): Promise<void> {
-    if (bulkBusy || appState.selectedExpenseIds.length === 0) return;
-    bulkBusy = true;
-    try {
-      await appState.bulkDeleteExpenses([...appState.selectedExpenseIds]);
+  function handleBulkDelete(): Promise<void> {
+    return runBulk('delete', 'Could not delete selected expenses', async (expenseIds) => {
+      await appState.bulkDeleteExpenses(expenseIds);
       selectionAnchorIndex = -1;
-    } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not delete selected expenses'));
-    } finally {
-      bulkBusy = false;
-    }
+    });
   }
 
   // Balances & Settlements handlers
-  async function handleToggleSimplifyDebts(enabled: boolean): Promise<void> {
-    if (!activeGroup) return;
-    try {
-      await appState.updateGroup(activeGroup.id, { simplify_debts: enabled });
-    } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not update debt simplification'));
+  function settleCapMinor(request: SettleContext): number {
+    const { fromMemberId, toMemberId, currency, expense } = request;
+    if (!expense) {
+      const { balances } = appState;
+      if (!balances) return request.amountMinor;
+      const suggested = balances.currencies
+        .find((c) => c.currency === currency)
+        ?.transfers.find((t) => t.from_member_id === fromMemberId && t.to_member_id === toMemberId);
+      return Math.max(
+        0,
+        Math.min(
+          suggested?.amount_minor ?? request.amountMinor,
+          -memberNetMinor(balances, currency, fromMemberId),
+          memberNetMinor(balances, currency, toMemberId),
+        ),
+      );
     }
+    const current = appState.expenses.find((e) => e.id === expense.id);
+    if (current?.paid_by_member_id !== toMemberId || current.settle_currency !== currency) return 0;
+    const split = current.splits.find((s) => s.member_id === fromMemberId);
+    return split ? remainingShareMinor(split) : 0;
   }
 
   function handleQuickSettleSplit(
@@ -974,15 +1034,12 @@
   ): void {
     if (memberId === expense.paid_by_member_id) return;
     const sp = expense.splits.find((s) => s.member_id === memberId);
-    const remaining = sp
-      ? Math.max(0, sp.share_minor - sp.settled_minor)
-      : Math.max(0, amountMinorOverride ?? 0);
+    const remaining = sp ? remainingShareMinor(sp) : Math.max(0, amountMinorOverride ?? 0);
     if (remaining <= 0) {
-      toast.info('This share is already settled');
+      toast.info('Already paid for this expense');
       return;
     }
-    settleContext = {
-      mode: 'expense_split',
+    settleRequest = {
       fromMemberId: memberId,
       toMemberId: expense.paid_by_member_id,
       currency: expense.settle_currency,
@@ -992,8 +1049,7 @@
   }
 
   function handleOpenSettleTransfer(transfer: SuggestedTransfer): void {
-    settleContext = {
-      mode: 'balance_total',
+    settleRequest = {
       fromMemberId: transfer.from_member_id,
       toMemberId: transfer.to_member_id,
       currency: transfer.currency,
@@ -1008,17 +1064,18 @@
     submittingSettlement = true;
     try {
       await appState.createSettlement(payload);
-      settleContext = null;
+      settleRequest = null;
     } finally {
       submittingSettlement = false;
     }
   }
 
   async function handleVoidSettlement(settlement: Settlement): Promise<void> {
+    if (!(await askPaymentWarning('void', [settlement]))) return;
     try {
       await appState.voidSettlement(settlement.id);
     } catch (err) {
-      toast.error(extractErrorMessage(err, 'Could not undo settlement'));
+      toast.error(extractErrorMessage(err, 'Could not void payment'));
     }
   }
 
@@ -1065,23 +1122,21 @@
   function settleExpenseShortcut(target: Expense): void {
     if (!activeGroup) return;
 
-    // Prefer current user's own unsettled share; otherwise first unsettled debtor split
+    // Prefer the current user's own share; otherwise the first member with something left to pay
     if (currentMemberId && target.paid_by_member_id !== currentMemberId) {
       const mySplit = target.splits.find((s) => s.member_id === currentMemberId);
-      if (mySplit && mySplit.share_minor - mySplit.settled_minor > 0) {
+      if (mySplit && remainingShareMinor(mySplit) > 0) {
         handleQuickSettleSplit(target, currentMemberId);
         return;
       }
     }
     const debtor = target.splits.find(
-      (s) =>
-        s.member_id !== target.paid_by_member_id &&
-        s.share_minor - s.settled_minor > 0,
+      (s) => s.member_id !== target.paid_by_member_id && remainingShareMinor(s) > 0,
     );
     if (debtor) {
       handleQuickSettleSplit(target, debtor.member_id);
     } else {
-      toast.info('This expense is already settled');
+      toast.info('Nobody has anything left to pay for this expense');
     }
   }
 
@@ -1131,7 +1186,8 @@
       scanReceiptOpen ||
       inviteOpen ||
       settingsOpen ||
-      settleContext !== null
+      settleContext !== null ||
+      paymentWarning !== null
     );
   }
 
@@ -1696,6 +1752,7 @@
             bind:this={expenseTableRef}
             expenses={appState.expenses}
             members={appState.members}
+            settlements={appState.settlements}
             {currentMemberId}
             availableCurrencies={activeGroup.available_currencies}
             defaultCurrency={activeGroup.default_currency}
@@ -1751,7 +1808,6 @@
             members={appState.members}
             {currentMemberId}
             settlements={appState.settlements}
-            balances={appState.balances}
             saving={savingExpense}
             syncVersion={appState.lastGroupSyncAt}
             backLabel={closeSheet ? 'Expenses' : 'Balances'}
@@ -1772,7 +1828,6 @@
             loading={appState.loadingGroup}
             hidden={!closeSheet && rightPanelCollapsed}
             onClose={closeSheet ?? handleCloseBalancesPanel}
-            onOpenGroupSettings={() => void groupHeaderRef?.openGroupDefaults?.()}
             onOpenSettleTransfer={handleOpenSettleTransfer}
             onVoidSettlement={handleVoidSettlement}
           />
@@ -1870,9 +1925,9 @@
       {currentMemberId}
       balances={appState.balances}
       submitting={submittingSettlement}
-      onClose={() => (settleContext = null)}
+      onClose={() => (settleRequest = null)}
       onViewBalances={() => {
-        settleContext = null;
+        settleRequest = null;
         if (mobileViewport) {
           openMobileBalances();
         } else {
@@ -1883,6 +1938,15 @@
     />
   {/if}
 
+  <PaymentWarningModal
+    open={paymentWarning !== null}
+    action={paymentWarning?.action ?? 'save'}
+    payments={paymentWarning?.payments ?? []}
+    members={appState.members}
+    onCancel={() => answerPaymentWarning(false)}
+    onConfirm={() => answerPaymentWarning(true)}
+  />
+
   <CommandPalette
     open={commandPaletteOpen}
     groups={appState.groups}
@@ -1890,7 +1954,6 @@
     expenses={appState.expenses}
     members={appState.members}
     balancesOpen={appState.rightPanelMode !== 'hidden'}
-    simplifyDebts={effectiveSimplifyDebts}
     onClose={() => (commandPaletteOpen = false)}
     onSelectGroup={(gid) => void appState.selectGroup(gid)}
     onSelectExpense={handleSelectExpenseFromPalette}
@@ -1901,7 +1964,6 @@
     onNewGroup={() => openCreateGroup()}
     onCopyInviteLink={() => void handleCopyInviteLink()}
     onToggleBalances={handleToggleBalances}
-    onToggleSimplifyDebts={() => void handleToggleSimplifyDebts(!effectiveSimplifyDebts)}
     onOpenProfile={() => openSettings('profile')}
     onOpenShortcuts={() => (shortcutsOpen = true)}
   />

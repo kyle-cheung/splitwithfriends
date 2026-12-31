@@ -23,7 +23,7 @@
     compact?: boolean;
     disabled?: boolean;
     saving?: boolean;
-    settledByMember?: Record<string, number>;
+    paidByMember?: Record<string, number>;
     headerHint?: string;
     ariaLabel?: string;
     onChange?: (draft: SplitDraft) => void;
@@ -57,7 +57,7 @@
     disabled = false,
     saving = false,
     hideBackfill = false,
-    settledByMember,
+    paidByMember,
     headerHint,
     ariaLabel = 'Edit expense split',
     onChange,
@@ -320,6 +320,8 @@
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       if (e.key === 'Escape') {
+        // A save in flight may be waiting on a confirmation dialog, which owns Escape
+        if (mode === 'anchored' && saving) return;
         e.preventDefault();
         e.stopPropagation();
         if (mode === 'anchored') {
@@ -388,7 +390,7 @@
     editor.visibleMembers.map((member) => ({
       member,
       checked: editor.selectedSet.has(member.id),
-      settledMinor: settledByMember?.[member.id] ?? 0,
+      paidMinor: paidByMember?.[member.id] ?? 0,
     })),
   );
 
@@ -540,12 +542,9 @@
               {#if i < MAX_MEMBER_HOTKEYS}
                 {@render hint(String(i + 1))}
               {/if}
-              {#if row.settledMinor > 0}
-                <span
-                  class="sp-settled-hint mono-num"
-                  title="Already settled {formatMinor(row.settledMinor, currency)} — share cannot drop below settled amount"
-                >
-                  settled {formatMinor(row.settledMinor, currency)}
+              {#if row.paidMinor > 0}
+                <span class="sp-paid-hint mono-num" title="Already paid for this expense">
+                  {formatMinor(row.paidMinor, currency)} paid
                 </span>
               {/if}
             </label>
@@ -679,7 +678,7 @@
   <div
     {@attach portal}
     bind:this={panelEl}
-    class="sp-popover {placedAbove ? 'above' : 'below'}"
+    class="sp-popover {placedAbove ? 'above' : 'below'} {saving ? 'is-saving' : ''}"
     style={menuStyle}
     role="dialog"
     tabindex="-1"
@@ -821,6 +820,11 @@
     animation: spPopIn 115ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
+  /* Let a save confirmation dialog cover the editor */
+  :global(.sp-popover.is-saving) {
+    z-index: calc(var(--z-modal) - 1);
+  }
+
   @keyframes spPopIn {
     from {
       opacity: 0;
@@ -841,7 +845,7 @@
     border-top: 1px solid var(--border-subtle);
   }
 
-  :global(.sp-settled-hint) {
+  :global(.sp-paid-hint) {
     font-size: 10px;
     color: var(--pos-ink);
     background: var(--pos-bg);

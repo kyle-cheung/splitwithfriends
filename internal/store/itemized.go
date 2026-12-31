@@ -234,7 +234,6 @@ func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptF
 			DefaultCurrency:     defCur,
 			AvailableCurrencies: availCurs,
 			DefaultSplitType:    domain.SplitTypeEqual,
-			SimplifyDebts:       true,
 			InviteToken:         inviteToken,
 			CreatedBy:           userID,
 			CreatedAt:           now,
@@ -243,15 +242,14 @@ func (s *Store) CreateReceiptFirstExpense(ctx context.Context, in CreateReceiptF
 			ctx,
 			`INSERT INTO groups (
 				id, name, emoji, default_currency, available_currencies,
-				default_split_type, simplify_debts, invite_token, created_by, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				default_split_type, invite_token, created_by, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			group.ID,
 			group.Name,
 			group.Emoji,
 			group.DefaultCurrency,
 			string(availJSON),
 			string(group.DefaultSplitType),
-			1,
 			group.InviteToken,
 			group.CreatedBy,
 			nowStr,
@@ -587,6 +585,8 @@ func getItemizedExpenseDetailWithExec(ctx context.Context, exec queryExecutor, e
 		return nil, err
 	}
 
+	summary.Splits = exp.Splits // the stored shares, which carry paid_minor
+
 	hasReceipt := exp.ReceiptID != nil && strings.TrimSpace(*exp.ReceiptID) != ""
 	return &ItemizedExpenseDetail{
 		Expense:    exp,
@@ -599,8 +599,7 @@ func getItemizedExpenseDetailWithExec(ctx context.Context, exec queryExecutor, e
 }
 
 // UpdateItemizedExpense updates title, date, payer, extra charges, optional items replacement,
-// and/or receipt link on an itemized expense, recompiling live splits atomically while enforcing
-// active-settlement guards.
+// and/or receipt link on an itemized expense, and recompiles live splits atomically.
 func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in UpdateItemizedExpenseInput) (*ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -616,7 +615,6 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 		return nil, ErrNotItemizedExpense
 	}
 	origExp := *exp
-	origSplits := append([]domain.ExpenseSplit(nil), exp.Splits...)
 
 	if in.Title != nil {
 		trimmed := strings.TrimSpace(*in.Title)
@@ -635,13 +633,6 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 	if in.PaidByMemberID != nil {
 		newPayer := strings.TrimSpace(*in.PaidByMemberID)
 		if newPayer != exp.PaidByMemberID {
-			hasSettled, err := expenseHasSettledSplits(ctx, tx, exp.ID, exp.Splits)
-			if err != nil {
-				return nil, err
-			}
-			if hasSettled {
-				return nil, ErrExpenseHasSettlements
-			}
 			eligibleSet, err := loadActiveEligibleMemberIDSetForExpenseTx(ctx, tx, exp.GroupID, exp.ID)
 			if err != nil {
 				return nil, err
@@ -690,25 +681,9 @@ func (s *Store) UpdateItemizedExpense(ctx context.Context, expenseID string, in 
 		}
 	}
 
-	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
-		return nil, err
-	}
-
-	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
+	detail, err := applyItemizedChangeTx(ctx, tx, &origExp, exp, in.ActorUserID, now)
 	if err != nil {
 		return nil, err
-	}
-
-	memberNames, err := loadMemberNameMapTx(ctx, tx, exp.GroupID)
-	if err != nil {
-		return nil, err
-	}
-	changes, changed := computeExpenseUpdateChanges(&origExp, origSplits, detail.Expense, detail.Expense.Splits, memberNames)
-	if changed {
-		actor := auditActorForMutation(ctx, in.ActorUserID)
-		if err := insertAuditEventTx(ctx, tx, exp.GroupID, exp.ID, actor, domain.AuditActionUpdated, changes, now); err != nil {
-			return nil, err
-		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -771,11 +746,7 @@ func (s *Store) AddExpenseItem(ctx context.Context, expenseID string, in Expense
 		return nil, nil, err
 	}
 
-	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
-		return nil, nil, err
-	}
-
-	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
+	detail, err := applyItemizedChangeTx(ctx, tx, exp, exp, "", now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -912,11 +883,7 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 		}
 	}
 
-	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
-		return nil, nil, err
-	}
-
-	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
+	detail, err := applyItemizedChangeTx(ctx, tx, exp, exp, "", now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -937,7 +904,7 @@ func (s *Store) UpdateExpenseItem(ctx context.Context, expenseID, itemID string,
 }
 
 // DeleteExpenseItem removes a line item and its claims, then recompiles live splits.
-// Rejects cleanly if removing the item leaves 0 items, total <= 0, or lowers any settled member's share.
+// Rejects cleanly if removing the item leaves 0 items or total <= 0.
 func (s *Store) DeleteExpenseItem(ctx context.Context, expenseID, itemID string) (*ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -966,11 +933,7 @@ func (s *Store) DeleteExpenseItem(ctx context.Context, expenseID, itemID string)
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
-		return nil, err
-	}
-
-	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
+	detail, err := applyItemizedChangeTx(ctx, tx, exp, exp, "", now)
 	if err != nil {
 		return nil, err
 	}
@@ -1176,11 +1139,7 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
-		return nil, err
-	}
-
-	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
+	detail, err := applyItemizedChangeTx(ctx, tx, exp, exp, "", now)
 	if err != nil {
 		return nil, err
 	}
@@ -1191,8 +1150,25 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 	return detail, nil
 }
 
+// applyItemizedChangeTx recompiles live splits after exp or its items changed, records how the
+// result differs from before, and returns the refreshed detail.
+func applyItemizedChangeTx(ctx context.Context, tx *sql.Tx, before, exp *domain.Expense, actorUserID string, now time.Time) (*ItemizedExpenseDetail, error) {
+	if err := recompileItemizedSplitsTx(ctx, tx, exp, now); err != nil {
+		return nil, err
+	}
+	detail, err := getItemizedExpenseDetailWithExec(ctx, tx, exp.ID)
+	if err != nil {
+		return nil, err
+	}
+	actor := auditActorForMutation(ctx, actorUserID)
+	if err := auditExpenseUpdateTx(ctx, tx, before, before.Splits, detail.Expense, actor, domain.AuditActionUpdated, now); err != nil {
+		return nil, err
+	}
+	return detail, nil
+}
+
 // recompileItemizedSplitsTx reloads items & claims, runs split.CompileItemized,
-// reconciles expense_splits in place (enforcing active-settlement guards), and updates
+// replaces expense_splits, and updates
 // expense totals inside tx.
 func recompileItemizedSplitsTx(ctx context.Context, tx *sql.Tx, exp *domain.Expense, now time.Time) error {
 	items, err := loadExpenseItemsWithClaims(ctx, tx, exp.ID)
@@ -1226,7 +1202,7 @@ func recompileItemizedSplitsTx(ctx context.Context, tx *sql.Tx, exp *domain.Expe
 		return err
 	}
 
-	if err := reconcileItemizedSplitsTx(ctx, tx, exp.ID, summary.Splits, now); err != nil {
+	if err := replaceExpenseSplitsTx(ctx, tx, exp.ID, summary.Splits); err != nil {
 		return err
 	}
 
@@ -1262,89 +1238,6 @@ func recompileItemizedSplitsTx(ctx context.Context, tx *sql.Tx, exp *domain.Expe
 		exp.ID,
 	); err != nil {
 		return fmt.Errorf("update itemized expense totals: %w", err)
-	}
-
-	return nil
-}
-
-// reconcileItemizedSplitsTx updates expense_splits in place while strictly enforcing
-// active-settlement immutability invariants (never silently clamping settled_minor).
-func reconcileItemizedSplitsTx(ctx context.Context, tx *sql.Tx, expenseID string, newSplits []domain.ExpenseSplit, now time.Time) error {
-	existingMap, err := loadSplitsForExpenses(ctx, tx, []string{expenseID})
-	if err != nil {
-		return err
-	}
-	existingByMember := make(map[string]domain.ExpenseSplit)
-	for _, sp := range existingMap[expenseID] {
-		existingByMember[sp.MemberID] = sp
-	}
-
-	newByMember := make(map[string]domain.ExpenseSplit, len(newSplits))
-	for i := range newSplits {
-		newSplits[i].ExpenseID = expenseID
-		newByMember[newSplits[i].MemberID] = newSplits[i]
-	}
-
-	for memberID, oldSp := range existingByMember {
-		newSp, keep := newByMember[memberID]
-		if !keep {
-			if oldSp.SettledMinor > 0 {
-				return ErrExpenseHasSettlements
-			}
-		} else if newSp.ShareMinor < oldSp.SettledMinor {
-			return ErrExpenseHasSettlements
-		}
-	}
-
-	for memberID := range existingByMember {
-		if _, keep := newByMember[memberID]; !keep {
-			if _, err := tx.ExecContext(
-				ctx,
-				`DELETE FROM expense_splits WHERE expense_id = ? AND member_id = ?`,
-				expenseID,
-				memberID,
-			); err != nil {
-				return fmt.Errorf("delete removed itemized split: %w", err)
-			}
-		}
-	}
-
-	for _, sp := range newSplits {
-		if oldSp, existed := existingByMember[sp.MemberID]; existed {
-			newSettled := oldSp.SettledMinor
-			var settledAt any
-			if newSettled >= sp.ShareMinor && sp.ShareMinor > 0 && newSettled > 0 {
-				if oldSp.SettledAt != nil {
-					settledAt = formatStoreTime(*oldSp.SettledAt)
-				} else {
-					settledAt = formatStoreTime(now)
-				}
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`UPDATE expense_splits
-				 SET share_minor = ?, input_value_minor = NULL, settled_minor = ?, settled_at = ?
-				 WHERE expense_id = ? AND member_id = ?`,
-				sp.ShareMinor,
-				newSettled,
-				settledAt,
-				expenseID,
-				sp.MemberID,
-			); err != nil {
-				return fmt.Errorf("update itemized expense split: %w", err)
-			}
-		} else {
-			if _, err := tx.ExecContext(
-				ctx,
-				`INSERT INTO expense_splits (expense_id, member_id, share_minor, input_value_minor, settled_minor, settled_at)
-				 VALUES (?, ?, ?, NULL, 0, NULL)`,
-				expenseID,
-				sp.MemberID,
-				sp.ShareMinor,
-			); err != nil {
-				return fmt.Errorf("insert itemized expense split: %w", err)
-			}
-		}
 	}
 
 	return nil

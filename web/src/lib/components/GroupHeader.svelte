@@ -58,7 +58,6 @@
   let optDefaultCurrency = $state('USD');
   let optAvailableCurrencies = $state<string[]>(['USD']);
   let optSplitType = $state<DefaultSplitType>('equal');
-  let optSimplifyDebts = $state(true);
   let defaultsError = $state('');
   let saveState = $state<'idle' | 'saving' | 'saved'>('idle');
   let summaryFlashText = $state<string | null>(null);
@@ -128,8 +127,7 @@
         ? `${optDefaultCurrency} +${extraCurrencyCount}`
         : optDefaultCurrency;
     const mode = SPLIT_MODES.find((m) => m.value === optSplitType)?.label ?? 'Equal';
-    const debtMode = optSimplifyDebts ? 'Simplified' : 'Direct';
-    return `${cur} · ${mode} · ${debtMode}`;
+    return `${cur} · ${mode}`;
   });
 
   let settingsAriaSummary = $derived.by(() => {
@@ -137,8 +135,7 @@
       extraCurrencyCount > 0
         ? `${optDefaultCurrency} plus ${extraCurrencyCount} more`
         : optDefaultCurrency;
-    const simp = optSimplifyDebts ? 'Simplify debts on' : 'Simplify debts off';
-    return `${cur}, ${displayedSplitShortLabel} split, ${simp}`;
+    return `${cur}, ${displayedSplitShortLabel} split`;
   });
 
   let remainingCurrencyOptions = $derived<PopoverSelectOption[]>(
@@ -154,7 +151,6 @@
         : [group.default_currency];
     optAvailableCurrencies = Array.from(new Set([group.default_currency, ...avail]));
     optSplitType = group.default_split_type;
-    optSimplifyDebts = group.simplify_debts;
   }
 
   // Keep optimistic settings synchronized with activeGroup and cleanly reset on group switch
@@ -488,15 +484,6 @@
     });
   }
 
-  function handleSimplifyDebtsToggle(): void {
-    if (!activeGroup) return;
-    const next = !optSimplifyDebts;
-    optSimplifyDebts = next;
-    enqueueSettingsUpdate({
-      simplify_debts: next,
-    });
-  }
-
   // --- Members Popover ---
   function toggleMembersPopover(): void {
     if (!activeGroup) return;
@@ -812,24 +799,6 @@
           </button>
         {/each}
       </div>
-    </div>
-
-    <!-- Row 4: Simplify debts -->
-    <div class="gs-row">
-      <div class="gs-copy">
-        <span class="gs-label">Simplify debts</span>
-        <span class="gs-help">Reduce multi-party transfers</span>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={optSimplifyDebts}
-        aria-label="Simplify debts"
-        class="pop-switch {optSimplifyDebts ? 'on' : ''}"
-        onclick={handleSimplifyDebtsToggle}
-      >
-        <span class="pop-switch-thumb"></span>
-      </button>
     </div>
   </div>
 </PopoverSheet>
@@ -1424,41 +1393,6 @@
       var(--shadow-xs);
   }
 
-  :global(.gh-panel .pop-switch) {
-    position: relative;
-    width: 34px;
-    height: 19px;
-    border-radius: var(--radius-full);
-    background: var(--border-strong);
-    flex-shrink: 0;
-    transition: background var(--dur-fast) ease;
-  }
-
-  :global(.gh-panel .pop-switch.on) {
-    background: var(--action-primary);
-  }
-
-  :global(.gh-panel .pop-switch:focus-visible) {
-    outline: none;
-    box-shadow: 0 0 0 3px var(--focus-ring-soft);
-  }
-
-  :global(.gh-panel .pop-switch-thumb) {
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 15px;
-    height: 15px;
-    border-radius: 50%;
-    background: var(--bg-canvas);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
-    transition: transform var(--dur-fast) var(--ease-out);
-  }
-
-  :global(.gh-panel .pop-switch.on .pop-switch-thumb) {
-    transform: translateX(15px);
-  }
-
   /* Members popover */
   :global(.gh-panel .members-list) {
     max-height: 260px;
@@ -1623,12 +1557,6 @@
       height: 44px;
     }
 
-    :global(.gh-panel .pop-switch::before) {
-      content: '';
-      position: absolute;
-      inset: -13px -5px;
-    }
-
     :global(.gh-panel .members-list) {
       max-height: none;
       padding: 0;
@@ -1771,9 +1699,7 @@
     .gh-title-btn,
     .gh-tune-btn,
     .gh-tune-svg circle,
-    .gh-summary,
-    :global(.gh-panel .pop-switch),
-    :global(.gh-panel .pop-switch-thumb) {
+    .gh-summary {
       transition: none;
       animation: none;
     }

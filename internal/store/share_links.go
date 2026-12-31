@@ -27,7 +27,7 @@ type SharedExpensePreview struct {
 	Detail             *ItemizedExpenseDetail `json:"detail"`
 	ClaimableMemberIDs []string               `json:"claimable_member_ids"`
 	ViewerPayableMinor *int64                 `json:"viewer_payable_minor,omitempty"`
-	ViewerNetSettled   bool                   `json:"viewer_net_settled,omitempty"`
+	ViewerNetMinor     *int64                 `json:"viewer_net_minor,omitempty"`
 }
 
 func generateShareToken() (string, error) {
@@ -153,8 +153,8 @@ func (s *Store) GetSharedExpensePreview(ctx context.Context, token string) (*Sha
 }
 
 // GetSharedExpensePreviewForUser loads a consistent read-only snapshot of the shared expense
-// preview and, when viewerUserID has access to the expense, populates net-aware ViewerPayableMinor
-// and ViewerNetSettled fields so guests are never prompted to double-pay after simplified settlements.
+// preview and, when viewerUserID has access to the expense, populates ViewerPayableMinor and
+// ViewerNetMinor so guests who are already square are never prompted to pay again.
 func (s *Store) GetSharedExpensePreviewForUser(ctx context.Context, token, viewerUserID string) (*SharedExpensePreview, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -226,12 +226,12 @@ func (s *Store) GetSharedExpensePreviewForUser(ctx context.Context, token, viewe
 	if viewerUserID != "" {
 		viewerMember, _, accessErr := canUserAccessExpenseWithExec(ctx, tx, expenseID, groupID, viewerUserID)
 		if accessErr == nil && viewerMember != nil {
-			payable, netSettled, err := computeViewerExpensePayableWithExec(ctx, tx, groupID, detail.Expense, viewerMember.ID)
+			payable, net, err := viewerExpenseFiguresWithExec(ctx, tx, detail.Expense, viewerMember.ID)
 			if err != nil {
 				return nil, err
 			}
-			preview.ViewerPayableMinor = payable
-			preview.ViewerNetSettled = netSettled
+			preview.ViewerPayableMinor = &payable
+			preview.ViewerNetMinor = &net
 		} else if accessErr != nil && !errors.Is(accessErr, ErrForbidden) {
 			return nil, accessErr
 		}
@@ -489,11 +489,7 @@ func placeholderHasOtherGroupActivityTx(ctx context.Context, exec queryExecutor,
 				SELECT 1 FROM settlements s
 				WHERE s.group_id = ? AND s.voided_at IS NULL
 				  AND (s.from_member_id = ? OR s.to_member_id = ?)
-				  AND (
-				      s.mode != 'expense_split'
-				      OR NOT EXISTS (SELECT 1 FROM settlement_splits ss WHERE ss.settlement_id = s.id)
-				      OR EXISTS (SELECT 1 FROM settlement_splits ss WHERE ss.settlement_id = s.id AND ss.expense_id != ?)
-				  )
+				  AND (s.expense_id IS NULL OR s.expense_id != ?)
 			)
 		THEN 1 ELSE 0 END`,
 		groupID, excludeExpenseID, memberID,

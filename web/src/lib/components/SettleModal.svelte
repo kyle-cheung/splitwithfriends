@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
@@ -13,6 +13,7 @@
     parseToMinor,
     amountPlaceholder,
   } from '../currency';
+  import { memberNetMinor } from '../payments';
   import type {
     CreateSettlementPayload,
     Expense,
@@ -21,7 +22,6 @@
     GroupBalancesResponse,
     GroupMember,
     PaymentMethod,
-    SettlementMode,
   } from '../types';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
@@ -29,11 +29,12 @@
   export type RecordedPaymentMethod = Exclude<PaymentMethod, ''>;
 
   export interface SettleContext {
-    mode: SettlementMode;
     fromMemberId: string;
     toMemberId: string;
     currency: string;
+    /** The most that can be recorded: the unpaid share, or the suggested transfer. */
     amountMinor: number;
+    /** Set when paying for one expense rather than settling a balance. */
     expense?: Expense;
   }
 
@@ -80,8 +81,6 @@
   }
 
   let amountInput = $state('');
-  let amountManuallyEdited = $state(false);
-  let suggestedAmount = $state('');
   let selectedMethod = $state<RecordedPaymentMethod>('cash');
   let note = $state('');
   let copiedField = $state<string | null>(null);
@@ -136,87 +135,55 @@
   let currencyInfo = $derived(getCurrencyInfo(currency));
   let currencySymbol = $derived(currencyInfo.symbol.trim());
 
-  type ExpenseNetGuard =
-    | { kind: 'none' }
-    | { kind: 'blocked'; netFrom: number; netTo: number }
-    | { kind: 'creditor'; netFrom: number; netTo: number }
-    | { kind: 'net_zero'; netFrom: number; netTo: number }
-    | { kind: 'net_capped'; netFrom: number; netTo: number; maxPayableMinor: number };
+  // Paying for one expense is always allowed, even when it leaves the payer owed money or the
+  // recipient owing it. Say so first so nobody pays twice by accident.
+  let resultMessage = $derived.by<string | null>(() => {
+    if (!context?.expense || !balances || validMinor <= 0) return null;
+    const fromNet = memberNetMinor(balances, currency, context.fromMemberId);
+    const toNet = memberNetMinor(balances, currency, context.toMemberId);
+    const fromAfter = fromNet + validMinor;
+    const toAfter = toNet - validMinor;
+    if (fromAfter <= 0 && toAfter >= 0) return null;
 
-  // Mirror internal/store/settlements.go CreateExpenseSplitSettlement exact net-owed guard:
-  //   if netFrom >= 0 && (netTo <= 0 || unallocatedPaidFrom > 0) -> 409 ALREADY_SETTLED (ErrMemberNetSettled)
-  //   if netFrom < 0 && -netFrom < remaining -> capped at -netFrom (400 AMOUNT_EXCEEDS_REMAINING)
-  let expenseNetGuard = $derived.by<ExpenseNetGuard>(() => {
-    if (!context || context.mode !== 'expense_split' || !balances) {
-      return { kind: 'none' };
-    }
-    const curUpper = currency.trim().toUpperCase();
-    const curSection = balances.currencies?.find(
-      (c) => c.currency.trim().toUpperCase() === curUpper,
-    );
-    if (!curSection) return { kind: 'none' };
+    const money = (minor: number) => formatMinor(Math.abs(minor), currency);
+    const overpays = fromAfter > 0;
+    const member = overpays ? fromMember : toMember;
+    const net = overpays ? fromNet : toNet;
+    const you = member?.id === currentMemberId;
+    const name = you ? 'You' : (member?.display_name ?? 'This member');
+    const is = you ? "You're" : `${name} is`;
+    const now =
+      net === 0
+        ? `${is} already settled up in ${currency}.`
+        : net > 0
+          ? `${is} ${overpays ? 'already' : 'only'} owed ${money(net)} overall.`
+          : `${name} ${overpays ? 'only' : 'already'} ${you ? 'owe' : 'owes'} ${money(net)} overall.`;
 
-    const fromBal = curSection.member_balances?.find(
-      (mb) => mb.member_id === context.fromMemberId,
-    );
-    const toBal = curSection.member_balances?.find(
-      (mb) => mb.member_id === context.toMemberId,
-    );
-    const netFrom = fromBal?.net_minor ?? 0;
-    const netTo = toBal?.net_minor ?? 0;
-
-    // Backend balances response omits splits cleared by unallocated settlements from unsettled_splits.
-    const unsettledSplits = curSection.unsettled_splits;
-    const clearedByUnallocated =
-      Array.isArray(unsettledSplits) &&
-      Boolean(context.expense?.id) &&
-      !unsettledSplits.some(
-        (sp) =>
-          sp.expense_id === context.expense?.id &&
-          sp.from_member_id === context.fromMemberId,
-      );
-
-    if (netFrom >= 0 && (netTo <= 0 || clearedByUnallocated)) {
-      return { kind: 'blocked', netFrom, netTo };
-    }
-    if (netFrom > 0) {
-      return { kind: 'creditor', netFrom, netTo };
-    }
-    if (netFrom === 0) {
-      return { kind: 'net_zero', netFrom, netTo };
-    }
-    const netOwed = -netFrom;
-    if (netOwed < context.amountMinor) {
-      return { kind: 'net_capped', netFrom, netTo, maxPayableMinor: netOwed };
-    }
-    return { kind: 'none' };
-  });
-
-  let isBlockedByNetGuard = $derived(expenseNetGuard.kind === 'blocked');
-
-  let remainingCapMinor = $derived.by(() => {
-    if (!context) return 0;
-    if (expenseNetGuard.kind === 'net_capped') {
-      return expenseNetGuard.maxPayableMinor;
-    }
-    return context.amountMinor;
+    const label = (m: GroupMember | null) =>
+      m?.id === currentMemberId ? 'you' : (m?.display_name ?? 'this member');
+    const after = [
+      fromAfter > 0 ? `${label(fromMember)} will be owed ${money(fromAfter)}` : null,
+      toAfter < 0 ? `${label(toMember)} will owe ${money(toAfter)}` : null,
+    ].filter(Boolean);
+    return `${now} After this, ${after.join(' and ')} overall.`;
   });
 
   let lastContextSig = '';
+  let prefilledAmount = $state('');
 
   // `pre`, so the amount is filled in by the time the dialog mounts and selects it.
   $effect.pre(() => {
     if (!open || !context) return;
-    const sig = `${context.mode}:${context.fromMemberId}:${context.toMemberId}:${context.currency}:${context.amountMinor}:${context.expense?.id ?? ''}`;
-    if (sig !== lastContextSig) {
+    const sig = `${context.fromMemberId}:${context.toMemberId}:${context.currency}:${context.expense?.id ?? ''}`;
+    const fullAmount = minorToInputString(context.amountMinor, context.currency);
+    const isNewContext = sig !== lastContextSig;
+    // A refresh can change the cap while the modal is open: follow it unless the amount was edited.
+    if (isNewContext || untrack(() => amountInput === prefilledAmount)) {
+      amountInput = fullAmount;
+    }
+    prefilledAmount = fullAmount;
+    if (isNewContext) {
       lastContextSig = sig;
-      const defaultMinor =
-        expenseNetGuard.kind === 'net_capped'
-          ? expenseNetGuard.maxPayableMinor
-          : context.amountMinor;
-      amountInput = minorToInputString(defaultMinor, context.currency);
-      suggestedAmount = amountInput;
-      amountManuallyEdited = false;
       const pref = toMember?.payment_method;
       selectedMethod = pref ? (pref as RecordedPaymentMethod) : 'cash';
       note = '';
@@ -226,36 +193,26 @@
     }
   });
 
-  // If a late balance refresh transitions into net_capped before the user edits the amount, sync cleanly to the new cap.
-  $effect(() => {
-    if (!open || !context || amountManuallyEdited) return;
-    if (expenseNetGuard.kind === 'net_capped') {
-      const cappedStr = minorToInputString(expenseNetGuard.maxPayableMinor, context.currency);
-      if (amountInput !== cappedStr) {
-        amountInput = cappedStr;
-      }
-      suggestedAmount = cappedStr;
-    }
-  });
-
   $effect(() => {
     if (!open) {
       lastContextSig = '';
-      amountManuallyEdited = false;
       submitError = null;
       justFocusedAmount = false;
     }
   });
 
   let dirty = $derived(
-    note.trim() !== '' || (amountManuallyEdited && amountInput.trim() !== suggestedAmount),
+    note.trim() !== '' || amountInput.trim() !== prefilledAmount,
   );
 
   let parsedMinorRaw = $derived(parseToMinor(amountInput, currency));
   let parsedMinor = $derived(parsedMinorRaw ?? 0);
 
   let amountValidationError = $derived.by<string | null>(() => {
-    if (!context || isBlockedByNetGuard) return null;
+    if (!context) return null;
+    if (context.amountMinor <= 0) {
+      return `There's nothing left to ${context.expense ? 'pay for this expense' : 'settle'}.`;
+    }
 
     const raw = amountInput.trim();
     if (!raw) {
@@ -297,36 +254,18 @@
     if (parsedMinorRaw > MAX_AMOUNT_MINOR) {
       return 'Amount exceeds the maximum supported limit.';
     }
-    if (remainingCapMinor > 0 && parsedMinorRaw > remainingCapMinor) {
-      if (expenseNetGuard.kind === 'net_capped') {
-        return `Exceeds remaining net balance of ${formatMinor(remainingCapMinor, currency)} in ${currencyInfo.code}.`;
-      }
-      return `Exceeds remaining ${context.mode === 'expense_split' ? 'share' : 'balance'} of ${formatMinor(remainingCapMinor, currency)}.`;
+    if (parsedMinorRaw > context.amountMinor) {
+      return `Exceeds the ${formatMinor(context.amountMinor, currency)} left to ${context.expense ? 'pay for this expense' : 'settle'}.`;
     }
     return null;
   });
 
-  let effectiveMode = $derived.by<SettlementMode>(() => {
-    if (!context) return 'balance_total';
-    if (context.mode === 'expense_split') return 'expense_split';
-    if (parsedMinor > 0 && parsedMinor < context.amountMinor) return 'partial';
-    return context.mode;
-  });
-
-  let formattedCurrentAmount = $derived(
-    formatMinor(parsedMinor > 0 ? parsedMinor : (context?.amountMinor ?? 0), currency),
-  );
-
-  let majorAmountForDeepLink = $derived.by(() => {
-    const minor = parsedMinor > 0 ? parsedMinor : (context?.amountMinor ?? 0);
-    return minorToInputString(minor, currency);
-  });
+  // Zero until the amount can be recorded, so links and notices never use a rejected amount.
+  let validMinor = $derived(amountValidationError === null ? parsedMinor : 0);
 
   let paymentMemo = $derived.by(() => {
-    const label = context?.expense
-      ? `${group.name}: ${context.expense.title}`
-      : `${group.name} — ${formattedCurrentAmount}`;
-    return label;
+    if (context?.expense) return `${group.name}: ${context.expense.title}`;
+    return validMinor > 0 ? `${group.name} — ${formatMinor(validMinor, currency)}` : group.name;
   });
 
   function sanitizePaymentHandle(raw: string, kind: 'venmo' | 'cashapp'): string | null {
@@ -438,10 +377,9 @@
     const resolved = resolveRateToUsd(sourceCur, defCur, rates, context.expense?.expense_date);
     if (!resolved) return null;
 
-    const targetMinor = parsedMinor > 0 ? parsedMinor : context.amountMinor;
-    if (targetMinor <= 0) return null;
+    if (validMinor <= 0) return null;
 
-    const majorAmount = targetMinor / Math.pow(10, currencyInfo.decimals);
+    const majorAmount = validMinor / Math.pow(10, currencyInfo.decimals);
     const usdMinor = Math.round(majorAmount * resolved.rate * 100);
     if (!Number.isFinite(usdMinor) || usdMinor <= 0) return null;
 
@@ -460,17 +398,18 @@
   let venmoUrl = $derived.by<string | null>(() => {
     if (!safeVenmoHandle) return null;
     const base = `venmo://paycharge?txn=pay&recipients=${encodeURIComponent(safeVenmoHandle)}`;
-    const amountPart = isUsdCurrency
-      ? `&amount=${encodeURIComponent(majorAmountForDeepLink)}`
-      : '';
+    const amountPart =
+      isUsdCurrency && validMinor > 0
+        ? `&amount=${encodeURIComponent(minorToInputString(validMinor, currency))}`
+        : '';
     return `${base}${amountPart}&note=${encodeURIComponent(paymentMemo)}`;
   });
 
   let cashAppUrl = $derived.by<string | null>(() => {
     if (!safeCashTag) return null;
     const base = `https://cash.app/$${encodeURIComponent(safeCashTag)}`;
-    return isUsdCurrency
-      ? `${base}/${encodeURIComponent(majorAmountForDeepLink)}`
+    return isUsdCurrency && validMinor > 0
+      ? `${base}/${encodeURIComponent(minorToInputString(validMinor, currency))}`
       : base;
   });
 
@@ -491,14 +430,7 @@
   let canSubmit = $derived(
     Boolean(context) &&
       !submitting &&
-      !isBlockedByNetGuard &&
-      amountValidationError === null &&
-      parsedMinor > 0 &&
-      (remainingCapMinor <= 0 || parsedMinor <= remainingCapMinor),
-  );
-
-  let isFromCurrentUser = $derived(
-    Boolean(context && currentMemberId && context.fromMemberId === currentMemberId),
+      validMinor > 0,
   );
 
   function formatMemberLabel(member: GroupMember | null): string {
@@ -559,16 +491,15 @@
     if (!context || !canSubmit) return;
 
     const payload: CreateSettlementPayload = {
-      mode: effectiveMode,
       from_member_id: context.fromMemberId,
       to_member_id: context.toMemberId,
       currency: context.currency,
-      amount_minor: parsedMinor,
+      amount_minor: validMinor,
       payment_method: selectedMethod,
       note: note.trim() || undefined,
     };
 
-    if (context.mode === 'expense_split' && context.expense) {
+    if (context.expense) {
       payload.expense_id = context.expense.id;
     }
 
@@ -580,8 +511,7 @@
         const isBalanceConflict =
           err.status === 409 ||
           err.code === 'ALREADY_SETTLED' ||
-          err.code === 'OVERPAYMENT' ||
-          err.code === 'AMOUNT_EXCEEDS_REMAINING';
+          err.code === 'OVERPAYMENT';
         submitError = {
           message: err.message || 'Could not record settlement.',
           code: err.code,
@@ -612,7 +542,7 @@
   {dirty}
   busy={submitting}
   size="md"
-  title={context?.mode === 'expense_split' ? 'Settle expense share' : 'Record settlement'}
+  title={context?.expense ? 'Pay for this expense' : 'Record settlement'}
   subtitle={context?.expense ? context.expense.title : group.name}
 >
   {#if context}
@@ -632,76 +562,17 @@
           <span class="sm-person">{toLabel()}</span>
         </div>
         <span class="sm-mode-pill">
-          {context.mode === 'expense_split' ? 'Single expense' : 'Balance'}
+          {context.expense ? 'Single expense' : 'Balance'}
         </span>
       </div>
 
-      <!-- Expense-Level Net-Creditor & Offset Guard Notices -->
-      {#if expenseNetGuard.kind === 'blocked'}
-        <div id="sm-net-blocked" class="sm-guard-banner blocked" role="status">
-          <Icon name="info" size={14} class="sm-guard-ic" />
-          <div class="sm-guard-body">
-            <p class="sm-guard-title">No net balance owed in {currencyInfo.code}</p>
-            <p class="sm-guard-copy">
-              {#if isFromCurrentUser}
-                Other expenses or settlements in this group already offset this share.
-              {:else}
-                {fromMember?.display_name ?? 'This member'} has no remaining net balance owed in {currencyInfo.code} — other expenses or settlements in this group already offset this share.
-              {/if}
-            </p>
-            {#if onViewBalances}
-              <div class="sm-guard-actions">
-                <button
-                  type="button"
-                  data-autofocus
-                  class="btn btn-sm sm-guard-btn"
-                  onclick={handleViewBalances}
-                >
-                  View balances
-                </button>
-              </div>
-            {/if}
-          </div>
-        </div>
-      {:else if expenseNetGuard.kind === 'creditor'}
-        <div class="sm-guard-banner advisory" role="status">
-          <Icon name="alert-circle" size={14} class="sm-guard-ic" />
-          <div class="sm-guard-body">
-            <p class="sm-guard-copy">
-              {#if isFromCurrentUser}
-                Heads up: overall you're owed <span class="mono-num sm-guard-amt">{formatMinor(expenseNetGuard.netFrom, currency)}</span> in {currencyInfo.code} across the group — settling this individual expense increases what others owe you.
-              {:else}
-                Heads up: overall {fromMember?.display_name ?? 'this member'} is owed <span class="mono-num sm-guard-amt">{formatMinor(expenseNetGuard.netFrom, currency)}</span> in {currencyInfo.code} across the group — settling this individual expense increases what others owe them.
-              {/if}
-            </p>
-            {#if onViewBalances}
-              <button
-                type="button"
-                class="sm-guard-link"
-                onclick={handleViewBalances}
-              >
-                View balances
-              </button>
-            {/if}
-          </div>
-        </div>
-      {:else if expenseNetGuard.kind === 'net_zero'}
+      {#if resultMessage}
         <div class="sm-guard-banner advisory" role="status">
           <Icon name="info" size={14} class="sm-guard-ic" />
           <div class="sm-guard-body">
-            <p class="sm-guard-copy">
-              {#if isFromCurrentUser}
-                Heads up: overall you're net zero in {currencyInfo.code} across the group — other expenses already offset this share.
-              {:else}
-                Heads up: overall {fromMember?.display_name ?? 'this member'} is net zero in {currencyInfo.code} across the group — other expenses already offset this share.
-              {/if}
-            </p>
+            <p class="sm-guard-copy">{resultMessage}</p>
             {#if onViewBalances}
-              <button
-                type="button"
-                class="sm-guard-link"
-                onclick={handleViewBalances}
-              >
+              <button type="button" class="sm-guard-link" onclick={handleViewBalances}>
                 View balances
               </button>
             {/if}
@@ -734,35 +605,24 @@
       <div class="sm-field">
         <div class="sm-field-head">
           <label class="sm-label" for="sm-amount">Amount</label>
-          {#if !isBlockedByNetGuard && amountValidationError === null}
-            {#if context.mode !== 'expense_split' && parsedMinor > 0 && parsedMinor < context.amountMinor}
-              <span class="sm-partial-tag">Partial settlement</span>
-            {:else if context.mode === 'expense_split' && parsedMinor > 0 && parsedMinor < context.amountMinor}
-              <span class="sm-partial-tag">Partial share</span>
-            {/if}
+          {#if validMinor > 0 && validMinor < context.amountMinor}
+            <span class="sm-partial-tag">{context.expense ? 'Partial share' : 'Partial settlement'}</span>
           {/if}
         </div>
         <div class="sm-amount-row">
-          <div class="sm-amount-box {amountValidationError ? 'invalid' : ''} {isBlockedByNetGuard ? 'disabled' : ''}">
+          <div class="sm-amount-box {amountValidationError ? 'invalid' : ''}">
             <span class="sm-sym">{currencySymbol}</span>
             <input
               id="sm-amount"
-              data-autofocus={!isBlockedByNetGuard ? '' : undefined}
+              data-autofocus
               bind:value={amountInput}
               type="text"
               inputmode={currencyInfo.decimals === 0 ? 'numeric' : 'decimal'}
               class="sm-amount-input mono-num"
               placeholder={amountPlaceholder(currencyInfo.code)}
               autocomplete="off"
-              disabled={isBlockedByNetGuard}
               aria-invalid={Boolean(amountValidationError)}
-              aria-describedby={amountValidationError
-                ? 'sm-amount-error'
-                : expenseNetGuard.kind === 'net_capped'
-                  ? 'sm-amount-cap-hint'
-                  : isBlockedByNetGuard
-                    ? 'sm-net-blocked'
-                    : undefined}
+              aria-describedby={amountValidationError ? 'sm-amount-error' : undefined}
               onfocus={handleAmountFocus}
               onmouseup={handleAmountMouseUp}
               onkeydown={() => {
@@ -773,7 +633,6 @@
               }}
               oninput={() => {
                 justFocusedAmount = false;
-                amountManuallyEdited = true;
                 submitError = null;
               }}
             />
@@ -786,221 +645,215 @@
             <Icon name="alert-circle" size={12} />
             <span>{amountValidationError}</span>
           </p>
-        {:else if expenseNetGuard.kind === 'net_capped'}
-          <p id="sm-amount-cap-hint" class="sm-field-hint">
-            Capped at <span class="mono-num">{formatMinor(expenseNetGuard.maxPayableMinor, currency)}</span> — remaining net balance owed in {currencyInfo.code} (out of <span class="mono-num">{formatMinor(context.amountMinor, currency)}</span> share).
-          </p>
         {/if}
       </div>
 
-      <!-- Recipient Payment Method Helper (hidden when blocked so user does not send unrecordable funds) -->
-      {#if !isBlockedByNetGuard}
-        <div class="sm-field">
-          <span class="sm-label">Send payment to {toMember?.display_name ?? 'recipient'}</span>
+      <!-- Recipient Payment Method Helper -->
+      <div class="sm-field">
+        <span class="sm-label">Send payment to {toMember?.display_name ?? 'recipient'}</span>
 
-          {#if recipientPreferredMethod && recipientPreferredMethod !== 'cash' && recipientHandle}
-            <div class="sm-helper-card">
-              <div class="sm-helper-top">
-                <div class="sm-helper-info">
-                  <span class="sm-helper-brand">
-                    {METHOD_META[recipientPreferredMethod].label}
-                  </span>
-                  <span class="sm-helper-handle mono-num">
-                    {#if recipientPreferredMethod === 'venmo'}
-                      @{cleanVenmoHandle}
-                    {:else if recipientPreferredMethod === 'cashapp'}
-                      ${cleanCashTag}
-                    {:else}
-                      {recipientHandle}
-                    {/if}
-                  </span>
-                </div>
-
-                <div class="sm-helper-actions">
-                  {#if recipientPreferredMethod === 'venmo' && venmoUrl}
-                    {#if disableExternalLinks}
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-primary"
-                        onclick={() =>
-                          onExternalLinkBlocked?.(
-                            METHOD_META.venmo.label,
-                            `@${cleanVenmoHandle}`,
-                          )}
-                      >
-                        Open Venmo
-                      </button>
-                    {:else}
-                      <a href={venmoUrl} class="btn btn-sm btn-primary">
-                        Open Venmo
-                      </a>
-                    {/if}
-                  {:else if recipientPreferredMethod === 'cashapp' && cashAppUrl}
-                    {#if disableExternalLinks}
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-primary"
-                        onclick={() =>
-                          onExternalLinkBlocked?.(
-                            METHOD_META.cashapp.label,
-                            `$${cleanCashTag}`,
-                          )}
-                      >
-                        Open Cash App
-                      </button>
-                    {:else}
-                      <a
-                        href={cashAppUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="btn btn-sm btn-primary"
-                      >
-                        Open Cash App
-                      </a>
-                    {/if}
+        {#if recipientPreferredMethod && recipientPreferredMethod !== 'cash' && recipientHandle}
+          <div class="sm-helper-card">
+            <div class="sm-helper-top">
+              <div class="sm-helper-info">
+                <span class="sm-helper-brand">
+                  {METHOD_META[recipientPreferredMethod].label}
+                </span>
+                <span class="sm-helper-handle mono-num">
+                  {#if recipientPreferredMethod === 'venmo'}
+                    @{cleanVenmoHandle}
+                  {:else if recipientPreferredMethod === 'cashapp'}
+                    ${cleanCashTag}
+                  {:else}
+                    {recipientHandle}
                   {/if}
-
-                  <button
-                    type="button"
-                    data-demo="settle-copy"
-                    class="btn btn-sm"
-                    onclick={() =>
-                      void copyText(
-                        recipientPreferredMethod === 'venmo'
-                          ? `@${cleanVenmoHandle}`
-                          : recipientPreferredMethod === 'cashapp'
-                            ? `$${cleanCashTag}`
-                            : recipientHandle,
-                        'handle',
-                      )}
-                  >
-                    <Icon name={copiedField === 'handle' ? 'check' : 'copy'} size={12} />
-                    <span>
-                      {copiedField === 'handle'
-                        ? 'Copied'
-                        : METHOD_META[recipientPreferredMethod].copyLabel}
-                    </span>
-                  </button>
-                </div>
+                </span>
               </div>
 
-              {#if (recipientPreferredMethod === 'venmo' || recipientPreferredMethod === 'cashapp') && !isUsdCurrency}
-                <div class="sm-currency-note">
-                  <Icon name="info" size={12} />
-                  <div class="sm-currency-note-copy">
-                    <span>
-                      Currency is {currencyInfo.code} — enter the converted USD amount in {recipientPreferredMethod === 'venmo' ? 'Venmo' : 'Cash App'}.
-                    </span>
-                    {#if usdEstimate}
-                      <span class="sm-fx-estimate mono-num">
-                        Approx. {usdEstimate.formatted} USD ({usdEstimate.isStale
-                          ? 'using cached FX rate'
-                          : 'approximate FX rate'})
-                      </span>
-                    {/if}
-                  </div>
-                </div>
-              {/if}
-
-              {#if (recipientPreferredMethod === 'venmo' && !venmoUrl) || (recipientPreferredMethod === 'cashapp' && !cashAppUrl)}
-                <div class="sm-currency-note">
-                  <Icon name="alert-circle" size={12} />
-                  <span>Handle contains unsupported characters for a direct app link.</span>
-                </div>
-              {/if}
-
-              {#if recipientPreferredMethod === 'etransfer'}
-                <div class="sm-memo-row">
-                  <span class="sm-memo-label">Memo:</span>
-                  <span class="sm-memo-text">{paymentMemo}</span>
-                  <button
-                    type="button"
-                    class="sm-memo-copy"
-                    onclick={() => void copyText(paymentMemo, 'memo')}
-                  >
-                    {copiedField === 'memo' ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
-              {/if}
-            </div>
-          {:else}
-            <div class="sm-no-handle">
-              <Icon name="info" size={13} />
-              <span>No payment handle saved yet.</span>
-            </div>
-          {/if}
-        </div>
-
-        <!-- How Did You Pay? Pill Selector -->
-        <div class="sm-field">
-          <span class="sm-label">How did you pay?</span>
-          <div class="sm-method-pills" role="radiogroup" aria-label="Payment method">
-            {#if recipientPreferredMethod && recipientPreferredMethod !== 'cash'}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={selectedMethod === recipientPreferredMethod}
-                class="sm-pill {selectedMethod === recipientPreferredMethod ? 'active' : ''}"
-                onclick={() => {
-                  selectedMethod = recipientPreferredMethod;
-                  submitError = null;
-                }}
-              >
-                {#if selectedMethod === recipientPreferredMethod}
-                  <Icon name="check" size={12} strokeWidth={2.2} />
+              <div class="sm-helper-actions">
+                {#if recipientPreferredMethod === 'venmo' && venmoUrl}
+                  {#if disableExternalLinks}
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      onclick={() =>
+                        onExternalLinkBlocked?.(
+                          METHOD_META.venmo.label,
+                          `@${cleanVenmoHandle}`,
+                        )}
+                    >
+                      Open Venmo
+                    </button>
+                  {:else}
+                    <a href={venmoUrl} class="btn btn-sm btn-primary">
+                      Open Venmo
+                    </a>
+                  {/if}
+                {:else if recipientPreferredMethod === 'cashapp' && cashAppUrl}
+                  {#if disableExternalLinks}
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      onclick={() =>
+                        onExternalLinkBlocked?.(
+                          METHOD_META.cashapp.label,
+                          `$${cleanCashTag}`,
+                        )}
+                    >
+                      Open Cash App
+                    </button>
+                  {:else}
+                    <a
+                      href={cashAppUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="btn btn-sm btn-primary"
+                    >
+                      Open Cash App
+                    </a>
+                  {/if}
                 {/if}
-                <span>{METHOD_META[recipientPreferredMethod].label}</span>
-              </button>
+
+                <button
+                  type="button"
+                  data-demo="settle-copy"
+                  class="btn btn-sm"
+                  onclick={() =>
+                    void copyText(
+                      recipientPreferredMethod === 'venmo'
+                        ? `@${cleanVenmoHandle}`
+                        : recipientPreferredMethod === 'cashapp'
+                          ? `$${cleanCashTag}`
+                          : recipientHandle,
+                      'handle',
+                    )}
+                >
+                  <Icon name={copiedField === 'handle' ? 'check' : 'copy'} size={12} />
+                  <span>
+                    {copiedField === 'handle'
+                      ? 'Copied'
+                      : METHOD_META[recipientPreferredMethod].copyLabel}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {#if (recipientPreferredMethod === 'venmo' || recipientPreferredMethod === 'cashapp') && !isUsdCurrency}
+              <div class="sm-currency-note">
+                <Icon name="info" size={12} />
+                <div class="sm-currency-note-copy">
+                  <span>
+                    Currency is {currencyInfo.code} — enter the converted USD amount in {recipientPreferredMethod === 'venmo' ? 'Venmo' : 'Cash App'}.
+                  </span>
+                  {#if usdEstimate}
+                    <span class="sm-fx-estimate mono-num">
+                      Approx. {usdEstimate.formatted} USD ({usdEstimate.isStale
+                        ? 'using cached FX rate'
+                        : 'approximate FX rate'})
+                    </span>
+                  {/if}
+                </div>
+              </div>
             {/if}
 
+            {#if (recipientPreferredMethod === 'venmo' && !venmoUrl) || (recipientPreferredMethod === 'cashapp' && !cashAppUrl)}
+              <div class="sm-currency-note">
+                <Icon name="alert-circle" size={12} />
+                <span>Handle contains unsupported characters for a direct app link.</span>
+              </div>
+            {/if}
+
+            {#if recipientPreferredMethod === 'etransfer'}
+              <div class="sm-memo-row">
+                <span class="sm-memo-label">Memo:</span>
+                <span class="sm-memo-text">{paymentMemo}</span>
+                <button
+                  type="button"
+                  class="sm-memo-copy"
+                  onclick={() => void copyText(paymentMemo, 'memo')}
+                >
+                  {copiedField === 'memo' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            {/if}
+          </div>
+        {:else}
+          <div class="sm-no-handle">
+            <Icon name="info" size={13} />
+            <span>No payment handle saved yet.</span>
+          </div>
+        {/if}
+      </div>
+
+      <!-- How Did You Pay? Pill Selector -->
+      <div class="sm-field">
+        <span class="sm-label">How did you pay?</span>
+        <div class="sm-method-pills" role="radiogroup" aria-label="Payment method">
+          {#if recipientPreferredMethod && recipientPreferredMethod !== 'cash'}
             <button
               type="button"
               role="radio"
-              aria-checked={selectedMethod === 'cash'}
-              class="sm-pill {selectedMethod === 'cash' ? 'active' : ''}"
+              aria-checked={selectedMethod === recipientPreferredMethod}
+              class="sm-pill {selectedMethod === recipientPreferredMethod ? 'active' : ''}"
               onclick={() => {
-                selectedMethod = 'cash';
+                selectedMethod = recipientPreferredMethod;
                 submitError = null;
               }}
             >
-              {#if selectedMethod === 'cash'}
+              {#if selectedMethod === recipientPreferredMethod}
                 <Icon name="check" size={12} strokeWidth={2.2} />
               {/if}
-              <span>Cash</span>
+              <span>{METHOD_META[recipientPreferredMethod].label}</span>
             </button>
+          {/if}
 
-            <PopoverSelect
-              options={otherMethodOptions}
-              value={isOtherMethodSelected ? selectedMethod : ''}
-              placeholder="Other method"
-              compact
-              ariaLabel="Other payment method"
-              minWidth={168}
-              onSelect={(val) => {
-                selectedMethod = val as RecordedPaymentMethod;
-                submitError = null;
-              }}
-            />
-          </div>
-        </div>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={selectedMethod === 'cash'}
+            class="sm-pill {selectedMethod === 'cash' ? 'active' : ''}"
+            onclick={() => {
+              selectedMethod = 'cash';
+              submitError = null;
+            }}
+          >
+            {#if selectedMethod === 'cash'}
+              <Icon name="check" size={12} strokeWidth={2.2} />
+            {/if}
+            <span>Cash</span>
+          </button>
 
-        <!-- Optional Short Note -->
-        <div class="sm-field">
-          <label class="sm-label" for="sm-note">Note (optional)</label>
-          <input
-            id="sm-note"
-            bind:value={note}
-            type="text"
-            class="input"
-            placeholder="Reference #, cash handed over, etc."
-            maxlength="200"
-            autocomplete="off"
-            oninput={() => {
+          <PopoverSelect
+            options={otherMethodOptions}
+            value={isOtherMethodSelected ? selectedMethod : ''}
+            placeholder="Other method"
+            compact
+            ariaLabel="Other payment method"
+            minWidth={168}
+            onSelect={(val) => {
+              selectedMethod = val as RecordedPaymentMethod;
               submitError = null;
             }}
           />
         </div>
-      {/if}
+      </div>
+
+      <!-- Optional Short Note -->
+      <div class="sm-field">
+        <label class="sm-label" for="sm-note">Note (optional)</label>
+        <input
+          id="sm-note"
+          bind:value={note}
+          type="text"
+          class="input"
+          placeholder="Reference #, cash handed over, etc."
+          maxlength="200"
+          autocomplete="off"
+          oninput={() => {
+            submitError = null;
+          }}
+        />
+      </div>
     </form>
   {/if}
 
@@ -1067,7 +920,7 @@
     white-space: nowrap;
   }
 
-  /* Net-Creditor / Offset Guard & Submit Error Banners */
+  /* Balance Notice & Submit Error Banners */
   .sm-guard-banner,
   .sm-submit-error {
     display: flex;
@@ -1077,12 +930,6 @@
     border-radius: var(--radius-md);
     font-size: 12px;
     line-height: 1.45;
-  }
-
-  .sm-guard-banner.blocked {
-    background: var(--bg-sidebar);
-    border: 1px solid var(--border-strong);
-    color: var(--ink-secondary);
   }
 
   .sm-guard-banner.advisory {
@@ -1111,20 +958,9 @@
     flex: 1;
   }
 
-  .sm-guard-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--ink-primary);
-    line-height: 1.3;
-  }
-
   .sm-guard-copy {
     font-size: 12px;
     line-height: 1.45;
-  }
-
-  .sm-guard-amt {
-    font-weight: 600;
   }
 
   .sm-guard-actions {
@@ -1212,17 +1048,6 @@
     box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14);
   }
 
-  .sm-amount-box.disabled {
-    background: var(--bg-subtle);
-    color: var(--ink-muted);
-    cursor: not-allowed;
-  }
-
-  .sm-amount-box.disabled .sm-amount-input {
-    color: var(--ink-muted);
-    cursor: not-allowed;
-  }
-
   .sm-field-error {
     display: flex;
     align-items: flex-start;
@@ -1235,12 +1060,6 @@
   .sm-field-error :global(.ic) {
     flex-shrink: 0;
     margin-top: 2px;
-  }
-
-  .sm-field-hint {
-    font-size: 11.5px;
-    line-height: 1.35;
-    color: var(--ink-muted);
   }
 
   .sm-sym {

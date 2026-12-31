@@ -14,19 +14,16 @@ import (
 
 // Sentinel errors returned by settlement store operations.
 var (
-	ErrSettlementNotFound         = errors.New("settlement not found")
-	ErrSettlementAlreadySettled   = errors.New("expense split is already fully settled")
-	ErrAlreadySettled             = errors.New("balance is already settled")
-	ErrMemberNetSettled           = errors.New("member has no remaining net balance owed in this currency")
-	ErrOverpayment                = errors.New("settlement amount exceeds balance owed")
-	ErrSettlementAlreadyVoided    = errors.New("settlement is already voided")
-	ErrSettlementSplitNotFound    = errors.New("member split not found on expense")
-	ErrSettlementExceedsRemaining = errors.New("settlement amount exceeds remaining unsettled share")
-	ErrSettlementSelfPayment      = errors.New("cannot record a settlement from a member to themselves")
-	ErrSettlementFieldMismatch    = errors.New("settlement field does not match target expense")
+	ErrSettlementNotFound      = errors.New("settlement not found")
+	ErrAlreadySettled          = errors.New("nothing left to pay")
+	ErrOverpayment             = errors.New("settlement amount exceeds the maximum allowed")
+	ErrSettlementAlreadyVoided = errors.New("settlement is already voided")
+	ErrSettlementSplitNotFound = errors.New("member split not found on expense")
+	ErrSettlementSelfPayment   = errors.New("cannot record a settlement from a member to themselves")
+	ErrSettlementFieldMismatch = errors.New("settlement field does not match target expense")
 )
 
-// OverpaymentError reports a balance_total or partial settlement exceeding the authoritative amount owed.
+// OverpaymentError reports a settlement exceeding the authoritative maximum.
 type OverpaymentError struct {
 	MaxAllowedMinor int64
 	RequestedMinor  int64
@@ -40,33 +37,20 @@ func (e *OverpaymentError) Unwrap() error {
 	return ErrOverpayment
 }
 
-// CreateExpenseSplitSettlementInput carries validated parameters for a single-expense-split settlement.
-type CreateExpenseSplitSettlementInput struct {
+// CreateSettlementInput carries validated parameters for recording a payment.
+type CreateSettlementInput struct {
 	GroupID       string
-	ExpenseID     string
+	ExpenseID     string // optional; names the expense this payment is for
 	FromMemberID  string
-	ToMemberID    string // optional; if set, must match expense.PaidByMemberID
-	Currency      string // optional; if set, must match expense.SettleCurrency
-	AmountMinor   *int64 // optional; defaults to remaining unsettled share
+	ToMemberID    string // optional with ExpenseID, where it must match the payer
+	Currency      string // optional with ExpenseID, where it must match settle_currency
+	AmountMinor   *int64 // optional; defaults to the maximum allowed
 	PaymentMethod string
 	Note          *string
 	CreatedBy     string
 }
 
-// CreateBalanceSettlementInput carries validated parameters for a balance_total or partial settlement.
-type CreateBalanceSettlementInput struct {
-	GroupID       string
-	FromMemberID  string
-	ToMemberID    string
-	Currency      string
-	AmountMinor   int64
-	Mode          domain.SettlementMode // balance_total or partial
-	PaymentMethod string
-	Note          *string
-	CreatedBy     string
-}
-
-// ListSettlements returns settlements for groupID (excluding voided by default) with split allocations.
+// ListSettlements returns settlements for groupID (excluding voided by default).
 func (s *Store) ListSettlements(ctx context.Context, groupID string, includeVoided bool) ([]domain.Settlement, error) {
 	return listSettlementsWithExec(ctx, s.db, groupID, includeVoided)
 }
@@ -78,7 +62,7 @@ func (s *Store) ListSettlementsTx(ctx context.Context, tx *sql.Tx, groupID strin
 
 func listSettlementsWithExec(ctx context.Context, exec queryExecutor, groupID string, includeVoided bool) ([]domain.Settlement, error) {
 	query := `SELECT id, group_id, from_member_id, to_member_id, currency, amount_minor,
-	                 mode, payment_method, note, created_by, created_at, voided_at
+	                 expense_id, payment_method, note, created_by, created_at, voided_at
 	          FROM settlements
 	          WHERE group_id = ?`
 	if !includeVoided {
@@ -93,37 +77,21 @@ func listSettlementsWithExec(ctx context.Context, exec queryExecutor, groupID st
 	defer rows.Close()
 
 	settlements := make([]domain.Settlement, 0)
-	ids := make([]string, 0)
 	for rows.Next() {
 		st, err := scanSettlementRow(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan settlement: %w", err)
 		}
-		st.Splits = []domain.SettlementSplit{}
 		settlements = append(settlements, st)
-		ids = append(ids, st.ID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate settlements: %w", err)
 	}
 
-	if len(ids) == 0 {
-		return settlements, nil
-	}
-
-	allocsBySettlement, err := loadSettlementSplits(ctx, exec, ids)
-	if err != nil {
-		return nil, err
-	}
-	for i := range settlements {
-		if allocs, ok := allocsBySettlement[settlements[i].ID]; ok {
-			settlements[i].Splits = allocs
-		}
-	}
 	return settlements, nil
 }
 
-// GetSettlement fetches a single settlement and its split allocations.
+// GetSettlement fetches a single settlement.
 func (s *Store) GetSettlement(ctx context.Context, settlementID string) (*domain.Settlement, error) {
 	return getSettlementWithExec(ctx, s.db, settlementID)
 }
@@ -132,7 +100,7 @@ func getSettlementWithExec(ctx context.Context, exec queryExecutor, settlementID
 	row := exec.QueryRowContext(
 		ctx,
 		`SELECT id, group_id, from_member_id, to_member_id, currency, amount_minor,
-		        mode, payment_method, note, created_by, created_at, voided_at
+		        expense_id, payment_method, note, created_by, created_at, voided_at
 		 FROM settlements
 		 WHERE id = ?`,
 		settlementID,
@@ -145,449 +113,150 @@ func getSettlementWithExec(ctx context.Context, exec queryExecutor, settlementID
 		return nil, fmt.Errorf("get settlement: %w", err)
 	}
 
-	allocsMap, err := loadSettlementSplits(ctx, exec, []string{st.ID})
-	if err != nil {
-		return nil, err
-	}
-	if allocs, ok := allocsMap[st.ID]; ok {
-		st.Splits = allocs
-	} else {
-		st.Splits = []domain.SettlementSplit{}
-	}
 	return &st, nil
 }
 
-// CreateExpenseSplitSettlement atomically settles all or part of a single member's share of one expense.
-// On ErrSettlementExceedsRemaining, the second return value holds the remaining unsettled minor units.
-func (s *Store) CreateExpenseSplitSettlement(ctx context.Context, in CreateExpenseSplitSettlementInput) (*domain.Settlement, int64, error) {
+// CreateSettlement atomically records a payment. The payment always counts in the ledger; only the
+// limit depends on what it is for:
+//   - for an expense: the member's share minus what they already paid toward it, whatever their net;
+//   - otherwise: what the sender owes the group, up to what the recipient is owed.
+func (s *Store) CreateSettlement(ctx context.Context, in CreateSettlementInput) (*domain.Settlement, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, 0, fmt.Errorf("begin expense split settlement tx: %w", err)
+		return nil, fmt.Errorf("begin settlement tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	exp, err := getExpenseWithExec(ctx, tx, in.ExpenseID, false)
-	if err != nil {
-		return nil, 0, err
-	}
-	if exp.GroupID != in.GroupID {
-		return nil, 0, ErrExpenseNotFound
-	}
-
-	toMemberID := exp.PaidByMemberID
-	if in.ToMemberID != "" && in.ToMemberID != toMemberID {
-		return nil, 0, fmt.Errorf("%w: to_member_id must match expense payer %s", ErrSettlementFieldMismatch, toMemberID)
-	}
-	if in.FromMemberID == toMemberID {
-		return nil, 0, ErrSettlementSelfPayment
-	}
-
-	currency := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
-	if in.Currency != "" && strings.ToUpper(strings.TrimSpace(in.Currency)) != currency {
-		return nil, 0, fmt.Errorf("%w: currency must match expense settle_currency %s", ErrSettlementFieldMismatch, currency)
-	}
-
-	var shareMinor, settledMinor int64
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT share_minor, settled_minor
-		 FROM expense_splits
-		 WHERE expense_id = ? AND member_id = ?`,
-		exp.ID,
-		in.FromMemberID,
-	).Scan(&shareMinor, &settledMinor)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, 0, ErrSettlementSplitNotFound
+	in.Currency = strings.ToUpper(strings.TrimSpace(in.Currency))
+	var (
+		exp        *domain.Expense
+		paidBefore int64
+		shareMinor int64
+		maxAllowed int64
+	)
+	if in.ExpenseID != "" {
+		exp, err = getExpenseWithExec(ctx, tx, in.ExpenseID, false)
+		if err != nil {
+			return nil, err
 		}
-		return nil, 0, fmt.Errorf("query expense split for settlement: %w", err)
-	}
-
-	remaining := shareMinor - settledMinor
-	if remaining <= 0 {
-		return nil, 0, ErrSettlementAlreadySettled
-	}
-
-	// Compute authoritative group balances inside the transaction to prevent double-paying
-	// splits already cleared by simplified settlements.
-	group, err := loadGroupSummaryWithExec(ctx, tx, in.GroupID)
-	if err != nil {
-		return nil, 0, err
-	}
-	members, err := loadGroupMembersWithPayoutWithExec(ctx, tx, in.GroupID)
-	if err != nil {
-		return nil, 0, err
-	}
-	groupExpenses, err := listExpensesWithExec(ctx, tx, in.GroupID, ExpenseFilter{})
-	if err != nil {
-		return nil, 0, err
-	}
-	groupSettlements, err := listSettlementsWithExec(ctx, tx, in.GroupID, false)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	balancesByCur := split.ComputeGroupBalances(members, groupExpenses, groupSettlements, group.SimplifyDebts)
-	summary := balancesByCur[currency]
-	netFrom := summary.NetByMember[in.FromMemberID]
-	netTo := summary.NetByMember[toMemberID]
-
-	var unallocatedPaidFrom int64
-	for _, existingStl := range groupSettlements {
-		if existingStl.VoidedAt != nil || !strings.EqualFold(strings.TrimSpace(existingStl.Currency), currency) {
-			continue
+		if exp.GroupID != in.GroupID {
+			return nil, ErrExpenseNotFound
 		}
-		if existingStl.FromMemberID != in.FromMemberID {
-			continue
+		if in, err = resolveExpensePayment(in, exp); err != nil {
+			return nil, err
 		}
-		var allocated int64
-		for _, alloc := range existingStl.Splits {
-			allocated += alloc.AmountMinor
+		sp, ok := findSplit(exp.Splits, in.FromMemberID)
+		if !ok {
+			return nil, ErrSettlementSplitNotFound
 		}
-		if existingStl.AmountMinor > allocated {
-			unallocatedPaidFrom += existingStl.AmountMinor - allocated
+		shareMinor, paidBefore = sp.ShareMinor, sp.PaidMinor
+		maxAllowed = shareMinor - paidBefore
+	} else {
+		if in.FromMemberID == in.ToMemberID {
+			return nil, ErrSettlementSelfPayment
 		}
+		balances, err := loadGroupBalancesWithExec(ctx, tx, in.GroupID)
+		if err != nil {
+			return nil, err
+		}
+		nets := balances[in.Currency].NetByMember
+		maxAllowed = min(-nets[in.FromMemberID], nets[in.ToMemberID])
 	}
 
-	if netFrom >= 0 && (netTo <= 0 || unallocatedPaidFrom > 0) {
-		return nil, 0, ErrMemberNetSettled
+	if maxAllowed <= 0 {
+		return nil, ErrAlreadySettled
 	}
-
-	maxPayable := remaining
-	if netFrom < 0 {
-		netOwed := -netFrom
-		if netOwed < maxPayable {
-			maxPayable = netOwed
-		}
-	}
-
-	amountMinor := maxPayable
+	amountMinor := maxAllowed
 	if in.AmountMinor != nil {
 		amountMinor = *in.AmountMinor
 	}
-	if amountMinor > maxPayable {
-		return nil, maxPayable, ErrSettlementExceedsRemaining
+	if amountMinor > maxAllowed {
+		return nil, &OverpaymentError{MaxAllowedMinor: maxAllowed, RequestedMinor: amountMinor}
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
 	settlementID := NewID("stl")
-
-	var noteVal any
+	var expenseVal, noteVal any
+	if exp != nil {
+		expenseVal = exp.ID
+	}
 	if in.Note != nil {
 		noteVal = *in.Note
 	}
-
 	if _, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO settlements (
 			id, group_id, from_member_id, to_member_id, currency, amount_minor,
-			mode, payment_method, note, created_by, created_at
+			expense_id, payment_method, note, created_by, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		settlementID,
 		in.GroupID,
 		in.FromMemberID,
-		toMemberID,
-		currency,
+		in.ToMemberID,
+		in.Currency,
 		amountMinor,
-		string(domain.SettlementModeExpenseSplit),
+		expenseVal,
 		in.PaymentMethod,
 		noteVal,
 		in.CreatedBy,
 		formatStoreTime(now),
 	); err != nil {
-		return nil, 0, fmt.Errorf("insert settlement: %w", err)
-	}
-
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO settlement_splits (settlement_id, expense_id, member_id, amount_minor)
-		 VALUES (?, ?, ?, ?)`,
-		settlementID,
-		exp.ID,
-		in.FromMemberID,
-		amountMinor,
-	); err != nil {
-		return nil, 0, fmt.Errorf("insert settlement split: %w", err)
-	}
-
-	newSettled := settledMinor + amountMinor
-	var settledAtVal any
-	if newSettled >= shareMinor {
-		settledAtVal = formatStoreTime(now)
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE expense_splits
-		 SET settled_minor = ?, settled_at = COALESCE(?, settled_at)
-		 WHERE expense_id = ? AND member_id = ?`,
-		newSettled,
-		settledAtVal,
-		exp.ID,
-		in.FromMemberID,
-	); err != nil {
-		return nil, 0, fmt.Errorf("update expense split settled_minor: %w", err)
-	}
-
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE expenses SET updated_at = ? WHERE id = ?`,
-		formatStoreTime(now),
-		exp.ID,
-	); err != nil {
-		return nil, 0, fmt.Errorf("touch expense updated_at on split settlement: %w", err)
-	}
-
-	memberNames := make(map[string]string, len(members))
-	for _, m := range members {
-		memberNames[m.ID] = m.DisplayName
-	}
-	var noteStr string
-	if in.Note != nil {
-		noteStr = *in.Note
-	}
-	actor := auditActorForMutation(ctx, in.CreatedBy)
-	if err := insertAuditEventTx(
-		ctx,
-		tx,
-		in.GroupID,
-		exp.ID,
-		actor,
-		domain.AuditActionSplitSettled,
-		auditSplitSettledChanges{
-			SettlementID:            settlementID,
-			SettlementMode:          string(domain.SettlementModeExpenseSplit),
-			FromMemberID:            in.FromMemberID,
-			FromMemberName:          memberNames[in.FromMemberID],
-			ToMemberID:              toMemberID,
-			ToMemberName:            memberNames[toMemberID],
-			AmountMinor:             amountMinor,
-			SettlementTotalMinor:    amountMinor,
-			Currency:                currency,
-			PaymentMethod:           in.PaymentMethod,
-			Note:                    noteStr,
-			SplitSettledBeforeMinor: settledMinor,
-			SplitSettledAfterMinor:  newSettled,
-			SplitShareMinor:         shareMinor,
-			IsFullySettled:          newSettled >= shareMinor,
-		},
-		now,
-	); err != nil {
-		return nil, 0, err
+		return nil, fmt.Errorf("insert settlement: %w", err)
 	}
 
 	st, err := getSettlementWithExec(ctx, tx, settlementID)
 	if err != nil {
-		return nil, 0, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, 0, fmt.Errorf("commit expense split settlement tx: %w", err)
-	}
-
-	return st, maxPayable - amountMinor, nil
-}
-
-// CreateBalanceSettlement atomically records a balance_total or partial settlement
-// and FIFO-allocates it across unsettled pairwise expense splits in the group.
-func (s *Store) CreateBalanceSettlement(ctx context.Context, in CreateBalanceSettlementInput) (*domain.Settlement, error) {
-	if in.FromMemberID == in.ToMemberID {
-		return nil, ErrSettlementSelfPayment
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin balance settlement tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	currency := strings.ToUpper(strings.TrimSpace(in.Currency))
-
-	group, err := loadGroupSummaryWithExec(ctx, tx, in.GroupID)
-	if err != nil {
 		return nil, err
 	}
-	members, err := loadGroupMembersWithPayoutWithExec(ctx, tx, in.GroupID)
-	if err != nil {
-		return nil, err
-	}
-	groupExpenses, err := listExpensesWithExec(ctx, tx, in.GroupID, ExpenseFilter{})
-	if err != nil {
-		return nil, err
-	}
-	groupSettlements, err := listSettlementsWithExec(ctx, tx, in.GroupID, false)
-	if err != nil {
-		return nil, err
-	}
-
-	balancesByCur := split.ComputeGroupBalances(members, groupExpenses, groupSettlements, group.SimplifyDebts)
-	var maxOwed int64
-	if summary, ok := balancesByCur[currency]; ok {
-		for _, tr := range summary.DirectTransfers {
-			if tr.FromMemberID == in.FromMemberID && tr.ToMemberID == in.ToMemberID && tr.AmountMinor > maxOwed {
-				maxOwed = tr.AmountMinor
-			}
+	if exp != nil {
+		actor := auditActorForMutation(ctx, in.CreatedBy)
+		paidAfter := paidBefore + amountMinor
+		change := auditExpensePaymentChanges{
+			SplitSettledBeforeMinor: &paidBefore,
+			SplitSettledAfterMinor:  &paidAfter,
+			SplitShareMinor:         &shareMinor,
+			IsFullySettled:          paidAfter >= shareMinor,
 		}
-		if group.SimplifyDebts {
-			for _, tr := range summary.SimplifiedTransfers {
-				if tr.FromMemberID == in.FromMemberID && tr.ToMemberID == in.ToMemberID && tr.AmountMinor > maxOwed {
-					maxOwed = tr.AmountMinor
-				}
-			}
-		}
-	}
-
-	if maxOwed <= 0 {
-		return nil, ErrAlreadySettled
-	}
-	if in.AmountMinor > maxOwed {
-		return nil, &OverpaymentError{
-			MaxAllowedMinor: maxOwed,
-			RequestedMinor:  in.AmountMinor,
-		}
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	settlementID := NewID("stl")
-
-	var noteVal any
-	if in.Note != nil {
-		noteVal = *in.Note
-	}
-
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO settlements (
-			id, group_id, from_member_id, to_member_id, currency, amount_minor,
-			mode, payment_method, note, created_by, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		settlementID,
-		in.GroupID,
-		in.FromMemberID,
-		in.ToMemberID,
-		currency,
-		in.AmountMinor,
-		string(in.Mode),
-		in.PaymentMethod,
-		noteVal,
-		in.CreatedBy,
-		formatStoreTime(now),
-	); err != nil {
-		return nil, fmt.Errorf("insert balance settlement: %w", err)
-	}
-
-	allocations := split.AllocatePairwiseSettlement(
-		groupExpenses,
-		in.FromMemberID,
-		in.ToMemberID,
-		currency,
-		in.AmountMinor,
-	)
-
-	touchedExpenses := make(map[string]struct{}, len(allocations))
-	memberNames := make(map[string]string, len(members))
-	for _, m := range members {
-		memberNames[m.ID] = m.DisplayName
-	}
-	var noteStr string
-	if in.Note != nil {
-		noteStr = *in.Note
-	}
-	actor := auditActorForMutation(ctx, in.CreatedBy)
-	for _, alloc := range allocations {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO settlement_splits (settlement_id, expense_id, member_id, amount_minor)
-			 VALUES (?, ?, ?, ?)`,
-			settlementID,
-			alloc.ExpenseID,
-			alloc.MemberID,
-			alloc.AmountMinor,
-		); err != nil {
-			return nil, fmt.Errorf("insert balance settlement split: %w", err)
-		}
-
-		var shareMinor, settledMinor int64
-		if err := tx.QueryRowContext(
-			ctx,
-			`SELECT share_minor, settled_minor FROM expense_splits WHERE expense_id = ? AND member_id = ?`,
-			alloc.ExpenseID,
-			alloc.MemberID,
-		).Scan(&shareMinor, &settledMinor); err != nil {
-			return nil, fmt.Errorf("read expense split for allocation: %w", err)
-		}
-
-		newSettled := settledMinor + alloc.AmountMinor
-		if newSettled > shareMinor {
-			newSettled = shareMinor
-		}
-		var settledAtVal any
-		if newSettled >= shareMinor {
-			settledAtVal = formatStoreTime(now)
-		}
-		if _, err := tx.ExecContext(
-			ctx,
-			`UPDATE expense_splits
-			 SET settled_minor = ?, settled_at = COALESCE(?, settled_at)
-			 WHERE expense_id = ? AND member_id = ?`,
-			newSettled,
-			settledAtVal,
-			alloc.ExpenseID,
-			alloc.MemberID,
-		); err != nil {
-			return nil, fmt.Errorf("increment expense split settled_minor: %w", err)
-		}
-		touchedExpenses[alloc.ExpenseID] = struct{}{}
-
-		if err := insertAuditEventTx(
-			ctx,
-			tx,
-			in.GroupID,
-			alloc.ExpenseID,
-			actor,
-			domain.AuditActionSplitSettled,
-			auditSplitSettledChanges{
-				SettlementID:            settlementID,
-				SettlementMode:          string(in.Mode),
-				FromMemberID:            in.FromMemberID,
-				FromMemberName:          memberNames[in.FromMemberID],
-				ToMemberID:              in.ToMemberID,
-				ToMemberName:            memberNames[in.ToMemberID],
-				AmountMinor:             alloc.AmountMinor,
-				SettlementTotalMinor:    in.AmountMinor,
-				Currency:                currency,
-				PaymentMethod:           in.PaymentMethod,
-				Note:                    noteStr,
-				SplitSettledBeforeMinor: settledMinor,
-				SplitSettledAfterMinor:  newSettled,
-				SplitShareMinor:         shareMinor,
-				IsFullySettled:          newSettled >= shareMinor,
-			},
-			now,
-		); err != nil {
+		if err := recordExpensePaymentTx(ctx, tx, st, domain.AuditActionSplitSettled, change, actor, now); err != nil {
 			return nil, err
 		}
 	}
 
-	for expenseID := range touchedExpenses {
-		if _, err := tx.ExecContext(
-			ctx,
-			`UPDATE expenses SET updated_at = ? WHERE id = ?`,
-			formatStoreTime(now),
-			expenseID,
-		); err != nil {
-			return nil, fmt.Errorf("touch expense updated_at on balance settlement: %w", err)
-		}
-	}
-
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit balance settlement tx: %w", err)
+		return nil, fmt.Errorf("commit settlement tx: %w", err)
 	}
-
-	return s.GetSettlement(ctx, settlementID)
+	return st, nil
 }
 
-// VoidSettlement atomically marks a settlement as voided and reverses every
-// linked settlement_splits allocation from expense_splits.settled_minor.
+// resolveExpensePayment fills in the recipient and currency from the expense and rejects any
+// explicitly supplied value that contradicts it.
+func resolveExpensePayment(in CreateSettlementInput, exp *domain.Expense) (CreateSettlementInput, error) {
+	currency := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
+	if in.ToMemberID != "" && in.ToMemberID != exp.PaidByMemberID {
+		return in, fmt.Errorf("%w: to_member_id must match expense payer %s", ErrSettlementFieldMismatch, exp.PaidByMemberID)
+	}
+	if in.Currency != "" && in.Currency != currency {
+		return in, fmt.Errorf("%w: currency must match expense settle_currency %s", ErrSettlementFieldMismatch, currency)
+	}
+	if in.FromMemberID == exp.PaidByMemberID {
+		return in, ErrSettlementSelfPayment
+	}
+	in.ToMemberID = exp.PaidByMemberID
+	in.Currency = currency
+	return in, nil
+}
+
+func findSplit(splits []domain.ExpenseSplit, memberID string) (domain.ExpenseSplit, bool) {
+	for _, sp := range splits {
+		if sp.MemberID == memberID {
+			return sp, true
+		}
+	}
+	return domain.ExpenseSplit{}, false
+}
+
+// VoidSettlement atomically marks a settlement as voided. Balances and the amount paid toward an
+// expense both ignore voided settlements, so nothing else needs reversing.
 func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domain.Settlement, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -603,6 +272,23 @@ func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domai
 		return nil, ErrSettlementAlreadyVoided
 	}
 
+	var change auditExpensePaymentChanges
+	if st.ExpenseID != nil {
+		exp, err := getExpenseWithExec(ctx, tx, *st.ExpenseID, true)
+		if err != nil {
+			return nil, err
+		}
+		// A payment to a previous payer, or in a previous currency, doesn't count toward the split,
+		// so the split's figures have nothing to do with this void.
+		sp, ok := findSplit(exp.Splits, st.FromMemberID)
+		if ok && st.ToMemberID == exp.PaidByMemberID && st.Currency == exp.SettleCurrency {
+			paidAfter := sp.PaidMinor - st.AmountMinor
+			change.SplitSettledBeforeMinor = &sp.PaidMinor
+			change.SplitSettledAfterMinor = &paidAfter
+			change.SplitShareMinor = &sp.ShareMinor
+		}
+	}
+
 	now := time.Now().UTC().Truncate(time.Second)
 	if _, err := tx.ExecContext(
 		ctx,
@@ -612,195 +298,103 @@ func (s *Store) VoidSettlement(ctx context.Context, settlementID string) (*domai
 	); err != nil {
 		return nil, fmt.Errorf("mark settlement voided: %w", err)
 	}
-
-	touchedExpenses := make(map[string]struct{}, len(st.Splits))
-	memberNames, err := loadMemberNameMapTx(ctx, tx, st.GroupID)
-	if err != nil {
-		return nil, err
-	}
-	// Actor is the caller who voided the settlement (never fall back to st.CreatedBy).
-	actor, _ := AuditActorFromContext(ctx)
-	for _, alloc := range st.Splits {
-		var (
-			shareMinor   int64
-			settledMinor int64
-			settledAtRaw any
-		)
-		err := tx.QueryRowContext(
-			ctx,
-			`SELECT share_minor, settled_minor, settled_at
-			 FROM expense_splits
-			 WHERE expense_id = ? AND member_id = ?`,
-			alloc.ExpenseID,
-			alloc.MemberID,
-		).Scan(&shareMinor, &settledMinor, &settledAtRaw)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			return nil, fmt.Errorf("read expense split for void rollback: %w", err)
-		}
-
-		newSettled := settledMinor - alloc.AmountMinor
-		if newSettled < 0 {
-			newSettled = 0
-		}
-
-		var settledAtVal any
-		if newSettled >= shareMinor && shareMinor > 0 && settledAtRaw != nil {
-			if parsed, parseErr := parseStoreTime(settledAtRaw); parseErr == nil {
-				settledAtVal = formatStoreTime(parsed)
-			}
-		}
-
-		if _, err := tx.ExecContext(
-			ctx,
-			`UPDATE expense_splits
-			 SET settled_minor = ?, settled_at = ?
-			 WHERE expense_id = ? AND member_id = ?`,
-			newSettled,
-			settledAtVal,
-			alloc.ExpenseID,
-			alloc.MemberID,
-		); err != nil {
-			return nil, fmt.Errorf("rollback expense split settled_minor: %w", err)
-		}
-		touchedExpenses[alloc.ExpenseID] = struct{}{}
-
-		if err := insertAuditEventTx(
-			ctx,
-			tx,
-			st.GroupID,
-			alloc.ExpenseID,
-			actor,
-			domain.AuditActionSettlementVoided,
-			auditSettlementVoidedChanges{
-				SettlementID:            st.ID,
-				SettlementMode:          string(st.Mode),
-				FromMemberID:            st.FromMemberID,
-				FromMemberName:          memberNames[st.FromMemberID],
-				ToMemberID:              st.ToMemberID,
-				ToMemberName:            memberNames[st.ToMemberID],
-				AmountMinor:             alloc.AmountMinor,
-				SettlementTotalMinor:    st.AmountMinor,
-				Currency:                st.Currency,
-				PaymentMethod:           st.PaymentMethod,
-				SplitSettledBeforeMinor: settledMinor,
-				SplitSettledAfterMinor:  newSettled,
-				SplitShareMinor:         shareMinor,
-			},
-			now,
-		); err != nil {
+	if st.ExpenseID != nil {
+		// Actor is the caller who voided the settlement (never fall back to st.CreatedBy).
+		actor, _ := AuditActorFromContext(ctx)
+		if err := recordExpensePaymentTx(ctx, tx, st, domain.AuditActionSettlementVoided, change, actor, now); err != nil {
 			return nil, err
 		}
 	}
 
-	for expenseID := range touchedExpenses {
-		if _, err := tx.ExecContext(
-			ctx,
-			`UPDATE expenses SET updated_at = ? WHERE id = ?`,
-			formatStoreTime(now),
-			expenseID,
-		); err != nil {
-			return nil, fmt.Errorf("touch expense updated_at on void settlement: %w", err)
-		}
+	voided, err := getSettlementWithExec(ctx, tx, settlementID)
+	if err != nil {
+		return nil, err
 	}
-
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit void settlement tx: %w", err)
 	}
-
-	return s.GetSettlement(ctx, settlementID)
+	return voided, nil
 }
 
-// ComputeViewerExpensePayable returns the net-aware payable minor amount for viewerMemberID
-// on expenseID, capping at min(expenseRemainingMinor, max(0, -viewerNetMinor)) and marking
-// viewerNetSettled=true when the viewer's net group balance in the expense's settle currency
-// is already >= 0 despite an unsettled individual split.
-func (s *Store) ComputeViewerExpensePayable(ctx context.Context, groupID, expenseID, viewerMemberID string) (*int64, bool, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, false, fmt.Errorf("begin compute viewer payable tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
-	if err != nil {
-		return nil, false, err
-	}
-	if exp.GroupID != groupID {
-		return nil, false, ErrExpenseNotFound
-	}
-	return computeViewerExpensePayableWithExec(ctx, tx, groupID, exp, viewerMemberID)
-}
-
-func computeViewerExpensePayableWithExec(
+// recordExpensePaymentTx adds a payment made for (or undone from) an expense to that expense's
+// history and touches its updated_at. change supplies the split figures, if any.
+func recordExpensePaymentTx(
 	ctx context.Context,
-	exec queryExecutor,
-	groupID string,
-	exp *domain.Expense,
-	viewerMemberID string,
-) (*int64, bool, error) {
-	viewerMemberID = strings.TrimSpace(viewerMemberID)
-	if exp == nil || viewerMemberID == "" {
-		return nil, false, nil
-	}
-	if viewerMemberID == exp.PaidByMemberID {
-		zero := int64(0)
-		return &zero, false, nil
-	}
-
-	var remaining int64
-	for _, sp := range exp.Splits {
-		if sp.MemberID == viewerMemberID {
-			if sp.ShareMinor > sp.SettledMinor {
-				remaining = sp.ShareMinor - sp.SettledMinor
-			}
-			break
-		}
-	}
-	if remaining <= 0 {
-		zero := int64(0)
-		return &zero, false, nil
-	}
-
-	group, err := loadGroupSummaryWithExec(ctx, exec, groupID)
+	tx *sql.Tx,
+	st *domain.Settlement,
+	action string,
+	change auditExpensePaymentChanges,
+	actor domain.AuditActor,
+	now time.Time,
+) error {
+	memberNames, err := loadMemberNameMapTx(ctx, tx, st.GroupID)
 	if err != nil {
-		return nil, false, err
+		return err
 	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE expenses SET updated_at = ? WHERE id = ?`,
+		formatStoreTime(now),
+		*st.ExpenseID,
+	); err != nil {
+		return fmt.Errorf("touch expense updated_at for settlement: %w", err)
+	}
+
+	change.SettlementID = st.ID
+	change.FromMemberID = st.FromMemberID
+	change.FromMemberName = memberNames[st.FromMemberID]
+	change.ToMemberID = st.ToMemberID
+	change.ToMemberName = memberNames[st.ToMemberID]
+	change.AmountMinor = st.AmountMinor
+	change.Currency = st.Currency
+	change.PaymentMethod = st.PaymentMethod
+	if st.Note != nil {
+		change.Note = *st.Note
+	}
+	return insertAuditEventTx(ctx, tx, st.GroupID, *st.ExpenseID, actor, action, change, now)
+}
+
+// loadGroupBalancesWithExec computes the group's current balances from its expenses and payments.
+func loadGroupBalancesWithExec(ctx context.Context, exec queryExecutor, groupID string) (map[string]split.CurrencyBalanceSummary, error) {
 	members, err := loadGroupMembersWithPayoutWithExec(ctx, exec, groupID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	groupExpenses, err := listExpensesWithExec(ctx, exec, groupID, ExpenseFilter{})
+	expenses, err := listExpensesWithExec(ctx, exec, groupID, ExpenseFilter{})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	groupSettlements, err := listSettlementsWithExec(ctx, exec, groupID, false)
+	settlements, err := listSettlementsWithExec(ctx, exec, groupID, false)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
+	return split.ComputeGroupBalances(members, expenses, settlements), nil
+}
 
-	currency := strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))
-	balancesByCur := split.ComputeGroupBalances(members, groupExpenses, groupSettlements, group.SimplifyDebts)
-	viewerNetMinor := balancesByCur[currency].NetByMember[viewerMemberID]
-	if viewerNetMinor >= 0 {
-		zero := int64(0)
-		return &zero, true, nil
+// viewerExpenseFiguresWithExec returns how much to suggest viewerMemberID pays the payer of exp, and
+// the viewer's net in its settle currency (positive when the group owes them). Unlike
+// CreateSettlement's limit, a suggestion never exceeds what the viewer owes the group or what the
+// payer is owed.
+func viewerExpenseFiguresWithExec(
+	ctx context.Context,
+	exec queryExecutor,
+	exp *domain.Expense,
+	viewerMemberID string,
+) (payableMinor, netMinor int64, err error) {
+	balances, err := loadGroupBalancesWithExec(ctx, exec, exp.GroupID)
+	if err != nil {
+		return 0, 0, err
 	}
-
-	netOwed := -viewerNetMinor
-	payable := remaining
-	if netOwed < payable {
-		payable = netOwed
-	}
-	return &payable, false, nil
+	nets := balances[strings.ToUpper(strings.TrimSpace(exp.SettleCurrency))].NetByMember
+	netMinor = nets[viewerMemberID]
+	sp, _ := findSplit(exp.Splits, viewerMemberID)
+	return max(0, min(sp.ShareMinor-sp.PaidMinor, -netMinor, nets[exp.PaidByMemberID])), netMinor, nil
 }
 
 func scanSettlementRow(scanner expenseScanner) (domain.Settlement, error) {
 	var (
 		st           domain.Settlement
-		modeRaw      string
+		expenseID    sql.NullString
 		note         sql.NullString
 		createdAtRaw any
 		voidedAtRaw  any
@@ -812,7 +406,7 @@ func scanSettlementRow(scanner expenseScanner) (domain.Settlement, error) {
 		&st.ToMemberID,
 		&st.Currency,
 		&st.AmountMinor,
-		&modeRaw,
+		&expenseID,
 		&st.PaymentMethod,
 		&note,
 		&st.CreatedBy,
@@ -821,7 +415,10 @@ func scanSettlementRow(scanner expenseScanner) (domain.Settlement, error) {
 	); err != nil {
 		return domain.Settlement{}, err
 	}
-	st.Mode = domain.SettlementMode(modeRaw)
+	if expenseID.Valid {
+		v := expenseID.String
+		st.ExpenseID = &v
+	}
 	if note.Valid {
 		v := note.String
 		st.Note = &v
@@ -836,41 +433,4 @@ func scanSettlementRow(scanner expenseScanner) (domain.Settlement, error) {
 		return domain.Settlement{}, fmt.Errorf("parse settlement voided_at: %w", err)
 	}
 	return st, nil
-}
-
-func loadSettlementSplits(ctx context.Context, exec queryExecutor, settlementIDs []string) (map[string][]domain.SettlementSplit, error) {
-	result := make(map[string][]domain.SettlementSplit, len(settlementIDs))
-	if len(settlementIDs) == 0 {
-		return result, nil
-	}
-
-	placeholders := make([]string, len(settlementIDs))
-	args := make([]any, len(settlementIDs))
-	for i, id := range settlementIDs {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-
-	query := `SELECT settlement_id, expense_id, member_id, amount_minor
-	          FROM settlement_splits
-	          WHERE settlement_id IN (` + strings.Join(placeholders, ",") + `)
-	          ORDER BY settlement_id ASC, expense_id ASC, member_id ASC`
-
-	rows, err := exec.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("load settlement splits: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var sp domain.SettlementSplit
-		if err := rows.Scan(&sp.SettlementID, &sp.ExpenseID, &sp.MemberID, &sp.AmountMinor); err != nil {
-			return nil, fmt.Errorf("scan settlement split: %w", err)
-		}
-		result[sp.SettlementID] = append(result[sp.SettlementID], sp)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate settlement splits: %w", err)
-	}
-	return result, nil
 }

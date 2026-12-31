@@ -27,7 +27,6 @@
     expenses?: Expense[];
     members?: GroupMember[];
     balancesOpen?: boolean;
-    simplifyDebts?: boolean;
     onClose: () => void;
     onSelectGroup: (groupId: string) => void;
     onSelectExpense?: (expenseId: string) => void;
@@ -38,7 +37,6 @@
     onNewGroup: () => void;
     onCopyInviteLink: () => void;
     onToggleBalances: () => void;
-    onToggleSimplifyDebts: () => void;
     onOpenProfile: () => void;
     onOpenShortcuts: () => void;
   }
@@ -50,7 +48,6 @@
     expenses = [],
     members = [],
     balancesOpen = true,
-    simplifyDebts = true,
     onClose,
     onSelectGroup,
     onSelectExpense,
@@ -61,7 +58,6 @@
     onNewGroup,
     onCopyInviteLink,
     onToggleBalances,
-    onToggleSimplifyDebts,
     onOpenProfile,
     onOpenShortcuts,
   }: Props = $props();
@@ -194,7 +190,7 @@
         section: 'Actions',
         label: 'Group settings',
         sublabel: 'Open group defaults & currencies',
-        keywords: 'group settings defaults currencies rename split simplify debts',
+        keywords: 'group settings defaults currencies rename split',
         icon: 'settings',
         onSelect: () => onOpenGroupSettings(),
       });
@@ -219,15 +215,6 @@
         meta: balancesOpen ? 'Visible' : 'Hidden',
         icon: 'scale',
         onSelect: onToggleBalances,
-      },
-      {
-        id: 'action:toggle-simplify',
-        section: 'Actions',
-        label: 'Toggle Simplify Debts',
-        keywords: 'simplify debts pairwise transfers minimize',
-        meta: simplifyDebts ? 'ON' : 'OFF',
-        icon: 'arrow-left-right',
-        onSelect: onToggleSimplifyDebts,
       },
       {
         id: 'action:profile',
