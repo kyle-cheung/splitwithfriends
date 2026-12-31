@@ -36,10 +36,6 @@
     width: 118px !important;
     height: 28px !important;
   }
-
-  .ei-add-grid {
-    grid-template-columns: minmax(0, 1fr) 50px 102px !important;
-  }
 }
 
 /* Receipt line items: room for the line total. Phones stack the row instead (ScanReceiptModal). */

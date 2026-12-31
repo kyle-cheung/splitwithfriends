@@ -38,6 +38,7 @@
   } from '../types';
   import { focusInView } from '../focusInView';
   import { canShare, shareLink } from '../share';
+  import { shareWidth } from '../shareWidth';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const ARC_RADIUS = 14;
@@ -1569,7 +1570,7 @@
               aria-label="Quantity"
             />
             <div class="ei-money">
-              <span class="ei-money-pre">{currencySymbol}</span>
+              <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
               <input
                 type="text"
                 class="ei-inp mono-num"
@@ -1863,7 +1864,7 @@
               aria-label="Quantity"
             />
             <div class="ei-money">
-              <span class="ei-money-pre">{currencySymbol}</span>
+              <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
               <input
                 type="text"
                 class="ei-inp mono-num"
@@ -1930,7 +1931,7 @@
             <div class="ei-field">
               <label for="ei-tax-{detail.expense.id}">Tax</label>
               <div class="ei-money">
-                <span class="ei-money-pre">{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
                 <input
                   bind:this={taxInputEl}
                   id="ei-tax-{detail.expense.id}"
@@ -1952,7 +1953,7 @@
             <div class="ei-field">
               <label for="ei-tip-{detail.expense.id}">Tip</label>
               <div class="ei-money">
-                <span class="ei-money-pre">{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
                 <input
                   id="ei-tip-{detail.expense.id}"
                   type="text"
@@ -1973,7 +1974,7 @@
             <div class="ei-field">
               <label for="ei-fee-{detail.expense.id}">Fees</label>
               <div class="ei-money">
-                <span class="ei-money-pre">{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
                 <input
                   id="ei-fee-{detail.expense.id}"
                   type="text"
@@ -1994,7 +1995,7 @@
             <div class="ei-field">
               <label for="ei-disc-{detail.expense.id}">Discount</label>
               <div class="ei-money">
-                <span class="ei-money-pre">−{currencySymbol}</span>
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>−{currencySymbol}</span>
                 <input
                   id="ei-disc-{detail.expense.id}"
                   type="text"
@@ -3703,7 +3704,7 @@
 
   .ei-add-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 54px 96px;
+    grid-template-columns: minmax(0, 1fr) 54px minmax(96px, min-content);
     gap: 6px;
   }
 
@@ -3763,12 +3764,15 @@
     pointer-events: none;
   }
 
+  /* Clear of the symbol, whatever its length, with room for 12345.67 after it. */
   .ei-money .ei-inp {
-    padding-left: 24px;
+    --pad-left: max(var(--ei-money-pad, 24px), calc(var(--ei-symbol-width, 0px) + 13px));
+    padding-left: var(--pad-left);
+    min-width: calc(var(--pad-left) + 8ch + 10px);
   }
 
   .ei-money .ei-inp-disc {
-    padding-left: 30px;
+    --ei-money-pad: 30px;
   }
 
   /* ---------- Tax & Tip Row ---------- */
@@ -4538,7 +4542,7 @@
     }
 
     .ei-add-grid {
-      grid-template-columns: minmax(0, 1fr) 50px 88px;
+      grid-template-columns: minmax(0, 1fr) 50px minmax(88px, min-content);
     }
 
     .ei-inp {

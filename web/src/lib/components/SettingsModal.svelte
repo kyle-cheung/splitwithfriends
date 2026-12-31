@@ -608,8 +608,8 @@
   }
 
   .readonly-value {
-    height: 32px;
-    padding: 0 10px;
+    min-height: 32px;
+    padding: 4px 10px;
     display: flex;
     align-items: center;
     border-radius: var(--radius-sm);
@@ -617,6 +617,7 @@
     border: 1px solid var(--border-subtle);
     color: var(--ink-secondary);
     font-size: 12.5px;
+    overflow-wrap: anywhere;
   }
 
   .divider {
