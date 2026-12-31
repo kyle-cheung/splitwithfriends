@@ -777,6 +777,105 @@ func buildOpenAPISpec() map[string]any {
 					},
 				},
 			},
+			"/api/v1/receipt-handoffs": map[string]any{
+				"post": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Create a short-lived phone-camera handoff session (session-only)",
+					"operationId": "createReceiptHandoff",
+					"security":    []map[string]any{{"sessionCookie": []string{}}},
+					"responses": map[string]any{
+						"201": map[string]any{"description": "Phone handoff session created"},
+						"403": errorResponse("Session required"),
+						"429": errorResponse("Rate limited"),
+					},
+				},
+			},
+			"/api/v1/receipt-handoffs/{id}": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Check phone-camera handoff session status (session-only)",
+					"operationId": "getReceiptHandoff",
+					"security":    []map[string]any{{"sessionCookie": []string{}}},
+					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Handoff session status"},
+						"403": errorResponse("Forbidden or session required"),
+						"404": errorResponse("Handoff session not found"),
+					},
+				},
+				"delete": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Cancel and revoke a phone-camera handoff session (session-only)",
+					"operationId": "cancelReceiptHandoff",
+					"security":    []map[string]any{{"sessionCookie": []string{}}},
+					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"responses": map[string]any{
+						"204": map[string]any{"description": "Handoff session cancelled"},
+						"403": errorResponse("Forbidden or session required"),
+						"404": errorResponse("Handoff session not found"),
+					},
+				},
+			},
+			"/api/v1/receipt-handoffs/{id}/image": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Download the temporary photo uploaded to a handoff session (session-only)",
+					"operationId": "getReceiptHandoffImage",
+					"security":    []map[string]any{{"sessionCookie": []string{}}},
+					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Uploaded receipt image bytes"},
+						"403": errorResponse("Forbidden or session required"),
+						"404": errorResponse("Handoff session or image not found"),
+						"410": errorResponse("Handoff session expired"),
+					},
+				},
+			},
+			"/api/v1/scan-handoff/{token}": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Check whether a phone-camera handoff link is active and notify desktop that phone connected",
+					"operationId": "getPublicScanHandoff",
+					"parameters":  []map[string]any{{"name": "token", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Active handoff status"},
+						"404": errorResponse("Handoff link not found"),
+						"410": errorResponse("Handoff link expired"),
+						"429": errorResponse("Rate limited"),
+					},
+				},
+			},
+			"/api/v1/scan-handoff/{token}/upload": map[string]any{
+				"post": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Upload a single receipt image from phone to the waiting desktop handoff session",
+					"operationId": "uploadPublicScanHandoff",
+					"parameters":  []map[string]any{{"name": "token", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"multipart/form-data": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"image"},
+									"properties": map[string]any{
+										"image": map[string]any{"type": "string", "format": "binary", "description": "JPEG, PNG, or WebP receipt image (max 5 MB)"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Receipt photo uploaded to desktop session"},
+						"400": errorResponse("Invalid image or multipart request"),
+						"404": errorResponse("Handoff link not found"),
+						"409": errorResponse("Handoff link already used"),
+						"410": errorResponse("Handoff link expired"),
+						"413": errorResponse("Receipt image exceeds maximum upload size"),
+						"429": errorResponse("Rate limited"),
+					},
+				},
+			},
 			"/api/v1/receipts/{receiptId}": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"Receipts"},

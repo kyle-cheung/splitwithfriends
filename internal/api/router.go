@@ -291,7 +291,11 @@ func routeRateLimitMiddlewareFull(authLimiter, joinLimiter, scanLimiter, general
 			r.URL.Path == "/api/v1/auth/google/start" ||
 			r.URL.Path == "/api/v1/auth/google/callback":
 			limiter = authLimiter
-		case strings.HasPrefix(r.URL.Path, "/api/v1/join/") || strings.HasPrefix(r.URL.Path, "/api/v1/claim/") || strings.HasPrefix(r.URL.Path, "/api/v1/shared/"):
+		case strings.HasPrefix(r.URL.Path, "/api/v1/join/") ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/claim/") ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/shared/") ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/scan-handoff/") ||
+			r.URL.Path == "/api/v1/receipt-handoffs":
 			limiter = joinLimiter
 		case r.URL.Path == "/api/v1/receipts/scan":
 			limiter = scanLimiter
@@ -400,9 +404,9 @@ func isPublicIP(ip net.IP) bool {
 }
 
 // redactLogPath normalizes the path and replaces any secret token segment following
-// /join/, /api/v1/join/, /claim/, /api/v1/claim/, /shared/, /api/v1/shared/, or /e/
-// (matched case-insensitively) with [redacted] so invite and share-link tokens are
-// never written to access or panic logs.
+// /join/, /api/v1/join/, /claim/, /api/v1/claim/, /shared/, /api/v1/shared/, /e/,
+// /scan/, or /api/v1/scan-handoff/ (matched case-insensitively) with [redacted] so
+// invite, share-link, and phone-handoff tokens are never written to access or panic logs.
 func redactLogPath(rawPath string) string {
 	if rawPath == "" {
 		return ""
@@ -414,7 +418,17 @@ func redactLogPath(rawPath string) string {
 	}
 	lower := strings.ToLower(clean)
 
-	for _, prefix := range []string{"/api/v1/join/", "/join/", "/api/v1/claim/", "/claim/", "/api/v1/shared/", "/shared/", "/e/"} {
+	for _, prefix := range []string{
+		"/api/v1/join/",
+		"/join/",
+		"/api/v1/claim/",
+		"/claim/",
+		"/api/v1/shared/",
+		"/shared/",
+		"/e/",
+		"/api/v1/scan-handoff/",
+		"/scan/",
+	} {
 		if strings.HasPrefix(lower, prefix) {
 			rest := strings.TrimLeft(clean[len(prefix):], "/")
 			if rest == "" {

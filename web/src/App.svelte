@@ -25,6 +25,7 @@
   import MobileActionBar from './lib/components/MobileActionBar.svelte';
   import OnboardingPayoutModal from './lib/components/OnboardingPayoutModal.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
+  import ScanHandoffView from './lib/components/ScanHandoffView.svelte';
   import ScanReceiptModal, {
     type ScanReceiptOpenOptions,
   } from './lib/components/ScanReceiptModal.svelte';
@@ -80,9 +81,19 @@
     return match ? (match[1] as 'terms' | 'privacy') : null;
   });
 
+  let scanHandoffToken = $derived.by<string | null>(() => {
+    const match = pathname.match(/^\/scan\/([^/?#]+)\/?$/);
+    if (!match) return null;
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  });
+
   let onHowItWorks = $derived(pathname.replace(/\/+$/, '') === HOW_IT_WORKS_PATH);
-  // Static pages that render without waiting for the session
-  let onPublicPage = $derived(legalPage !== null || onHowItWorks);
+  // Static pages (and token-only phone scan handoff) that render without waiting for the session
+  let onPublicPage = $derived(legalPage !== null || onHowItWorks || scanHandoffToken !== null);
 
   let joinToken = $derived.by<string | null>(() => {
     const match = pathname.match(/^\/join\/([^/?#]+)\/?$/);
@@ -1605,6 +1616,8 @@
   />
 {:else if onHowItWorks}
   <HowItWorksPage onNavigateHome={handleNavigateHome} onStartAuth={handleStartAuth} />
+{:else if scanHandoffToken !== null}
+  <ScanHandoffView token={scanHandoffToken} onGoHome={handleNavigateHome} />
 {:else if !appState.authChecked}
   <div class="boot-shell" role="status" aria-label="Loading workspace">
     <div class="boot-card">

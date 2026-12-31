@@ -782,3 +782,33 @@ export interface JoinSharedExpenseInput {
   member_id?: string;
   display_name?: string;
 }
+
+export type ReceiptHandoffStatus =
+  | 'waiting'
+  | 'connected'
+  | 'uploaded'
+  | 'expired';
+
+export interface CreateReceiptHandoffResponse {
+  id: string;
+  handoff_path: string;
+  handoff_url: string;
+  status: ReceiptHandoffStatus;
+  expires_at: string;
+  ttl_seconds: number;
+}
+
+export interface ReceiptHandoffSnapshot {
+  id: string;
+  status: ReceiptHandoffStatus;
+  expires_at: string;
+  ttl_seconds: number;
+  content_type?: string;
+  byte_size?: number;
+}
+
+export interface PublicScanHandoffStatus {
+  status: ReceiptHandoffStatus;
+  expires_at: string;
+  ttl_seconds: number;
+}
