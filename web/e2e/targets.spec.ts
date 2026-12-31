@@ -296,6 +296,40 @@ test.describe('700px wide', () => {
   });
 });
 
+test('double-tap zoom is disabled while deliberate pinch-zoom stays enabled', async ({ page, api, group }) => {
+  await api.addItemizedExpense(group, 'Night market');
+  await openApp(page);
+  await row(page, 'Night market').click();
+  await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
+
+  const viewport = await page.locator('meta[name="viewport"]').getAttribute('content');
+  expect(viewport ?? '').not.toMatch(/maximum-scale|user-scalable\s*=\s*no/i);
+
+  const styles = await page.evaluate(() => {
+    const pick = (el: Element | null) => {
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return {
+        touchAction: cs.touchAction,
+        userSelect: cs.userSelect || cs.webkitUserSelect,
+      };
+    };
+    return {
+      html: pick(document.documentElement),
+      body: pick(document.body),
+      avatar: pick(document.querySelector('button.ei-av')),
+      pill: pick(document.querySelector('button.ei-pill')),
+      dragHeader: pick(document.querySelector('[data-sheet-drag]')),
+    };
+  });
+
+  expect(styles.html?.touchAction).toBe('manipulation');
+  expect(styles.body?.touchAction).toBe('manipulation');
+  expect(styles.avatar).toEqual({ touchAction: 'manipulation', userSelect: 'none' });
+  expect(styles.pill).toEqual({ touchAction: 'manipulation', userSelect: 'none' });
+  expect(styles.dragHeader?.touchAction).toBe('pinch-zoom');
+});
+
 /** Debts both ways in two currencies, and a settlement to undo. */
 async function seedDebts(api: Api, group: SeededGroup): Promise<void> {
   await api.addExpense(group, 'Villa', 90000, 1);

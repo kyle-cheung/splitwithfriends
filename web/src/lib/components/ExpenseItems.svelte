@@ -3009,6 +3009,8 @@
     font-weight: 600;
     letter-spacing: 0.01em;
     line-height: 1;
+    user-select: none;
+    -webkit-user-select: none;
     transition:
       background var(--dur-normal) var(--ease-out),
       border-color var(--dur-normal) var(--ease-out),
@@ -3172,6 +3174,8 @@
     gap: 5px;
     white-space: nowrap;
     flex-shrink: 0;
+    user-select: none;
+    -webkit-user-select: none;
     transition:
       background var(--dur-fast) var(--ease-out),
       border-color var(--dur-fast) var(--ease-out),
@@ -3266,6 +3270,7 @@
     border-radius: 0;
     cursor: pointer;
     user-select: none;
+    -webkit-user-select: none;
     border-bottom: 1px solid var(--border-subtle);
     -webkit-tap-highlight-color: transparent;
   }
@@ -3392,6 +3397,7 @@
   .ei-item-brushable {
     cursor: pointer;
     user-select: none;
+    -webkit-user-select: none;
   }
 
   .ei-item-brushable .ei-strip,
@@ -3622,6 +3628,8 @@
     border-radius: 0;
     gap: 10px;
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -3645,6 +3653,8 @@
 
   .ei-unit-brushable {
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .ei-unit-brushable:hover {
@@ -3946,6 +3956,7 @@
   .ei-person-brushable {
     cursor: pointer;
     user-select: none;
+    -webkit-user-select: none;
   }
 
   .ei-person-brushable:hover {
