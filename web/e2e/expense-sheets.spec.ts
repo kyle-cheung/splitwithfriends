@@ -492,12 +492,19 @@ test.describe('itemized', () => {
   });
 
   test('switching to edit and back keeps the history and items without refetching', async ({ page }) => {
+    const historyToggle = expense(page).getByRole('button', { name: /Change History/ });
+    await historyToggle.click();
+    await expect(historyToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(expense(page).getByText(/created this expense/i)).toBeVisible();
+
     const requests: string[] = [];
     await page.waitForLoadState('networkidle');
     page.on('request', (r) => requests.push(r.url()));
     await startEdit(page);
     await headerCancel(page).click();
     await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
+    await expect(historyToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(expense(page).getByText(/created this expense/i)).toBeVisible();
     expect(requests.filter((url) => url.includes('/api/'))).toEqual([]);
   });
 
@@ -579,7 +586,7 @@ test('the receipt photo on the public page closes on Back', async ({ api, group,
 test.describe('desktop', () => {
   test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
 
-  test('the docked panel still goes from an expense to Balances', async ({ page, group }) => {
+  test('the docked panel closes directly from an expense', async ({ page, group }) => {
     void group;
     await openApp(page);
     const length = await page.evaluate(() => history.length);
@@ -588,8 +595,9 @@ test.describe('desktop', () => {
     await page.getByRole('button', { name: 'Open details for Groceries' }).click();
     await expect(panel.getByRole('heading', { name: 'Groceries' })).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Edit', exact: true })).toBeHidden();
-    await panel.getByRole('button', { name: 'Balances' }).click();
-    await expect(panel.getByText('Balances', { exact: true })).toBeVisible();
+    await panel.getByRole('button', { name: 'Expenses' }).click();
+    await expect(panel).toHaveClass(/collapsed/);
+    await expect(panel).toHaveAttribute('aria-hidden', 'true');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(await page.evaluate(() => history.length)).toBe(length);
   });

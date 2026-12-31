@@ -10,7 +10,7 @@ export interface MemberBadge {
   style: string;
 }
 
-interface BadgeColor {
+export interface BadgeColor {
   bg: string;
   fg: string;
   ring: string;
@@ -38,9 +38,8 @@ export const MEMBER_BADGE_PALETTE: readonly BadgeColor[] = [
   { bg: '#fafaf9', fg: '#57534e', ring: '#d6d3d1', dot: '#78716c' }, // warm stone
 ];
 
-function makeStyle(c: BadgeColor, unclaimed = false): string {
-  const border = unclaimed ? 'dashed' : 'solid';
-  return `--av-bg:${c.bg};--av-ink:${c.fg};--av-ring:${c.ring};--av-dot:${c.dot};--av-border:${border};`;
+function makeStyle(c: BadgeColor): string {
+  return `--av-bg:${c.bg};--av-ink:${c.fg};--av-ring:${c.ring};--av-dot:${c.dot};--av-border:solid;`;
 }
 
 const FALLBACK_COLOR: BadgeColor = {
@@ -50,8 +49,12 @@ const FALLBACK_COLOR: BadgeColor = {
   dot: '#9ca3af',
 };
 
-/** Placeholder seats nobody has claimed: gray fill, muted ink, dashed ring. */
-const UNCLAIMED_COLOR: BadgeColor = {
+/**
+ * Muted gray for unclaimed seats on invite surfaces only (header avatar stack,
+ * members popover), paired there with a dashed ring. Everywhere else, unclaimed
+ * members use their palette color.
+ */
+export const UNCLAIMED_BADGE_COLOR: BadgeColor = {
   bg: '#f3f4f6',
   fg: '#4b5563',
   ring: '#9ca3af',
@@ -95,8 +98,9 @@ function normalizedLetters(name: string): string[] {
  * Builds a deterministic per-group badge map with:
  * - Guaranteed unique colors for every member in groups up to 12 people
  *   (sorted by joined_at, id and assigned sequentially mod 12).
- * - Neutral, dashed styling for unclaimed seats. They still hold their palette
- *   slot, so claiming a seat never changes anyone else's color.
+ * - Unclaimed seats get their palette color and a solid ring like anyone else, so
+ *   claiming a seat never changes a color. `unclaimed` is still set on the badge;
+ *   invite surfaces opt into the gray look with `UNCLAIMED_BADGE_COLOR`.
  * - Automatic 2-character initials disambiguation on collisions
  *   (e.g., Jacqueleine -> JA, Jay -> JY; identical "Sam"s -> S1, S2).
  */
@@ -234,9 +238,7 @@ export function buildMemberBadgeMap(members: GroupMember[]): Map<string, MemberB
   const map = new Map<string, MemberBadge>();
   sorted.forEach((member, idx) => {
     const unclaimed = !(member.is_claimed ?? member.user_id);
-    const color = unclaimed
-      ? UNCLAIMED_COLOR
-      : MEMBER_BADGE_PALETTE[idx % MEMBER_BADGE_PALETTE.length];
+    const color = MEMBER_BADGE_PALETTE[idx % MEMBER_BADGE_PALETTE.length];
     map.set(member.id, {
       initials: assignedInitials.get(member.id) ?? baseInitials(member.display_name || ''),
       bg: color.bg,
@@ -244,7 +246,7 @@ export function buildMemberBadgeMap(members: GroupMember[]): Map<string, MemberB
       ring: color.ring,
       dot: color.dot,
       unclaimed,
-      style: makeStyle(color, unclaimed),
+      style: makeStyle(color),
     });
   });
 

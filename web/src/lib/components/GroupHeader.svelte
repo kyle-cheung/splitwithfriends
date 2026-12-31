@@ -6,7 +6,12 @@
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { CURRENCY_OPTIONS } from '../currency';
   import { inferGroupEmoji, resolveGroupEmoji } from '../groupEmoji';
-  import { buildMemberBadgeMap, FALLBACK_MEMBER_BADGE } from '../memberBadges';
+  import {
+    buildMemberBadgeMap,
+    FALLBACK_MEMBER_BADGE,
+    UNCLAIMED_BADGE_COLOR,
+    type BadgeColor,
+  } from '../memberBadges';
   import {
     appState,
     extractErrorMessage,
@@ -222,15 +227,20 @@
     return memberBadgeMap.get(memberId) ?? FALLBACK_MEMBER_BADGE;
   }
 
+  /** Header surfaces invite people, so unclaimed seats stay gray here. */
+  function avatarColor(member: GroupMember): BadgeColor {
+    return member.user_id ? badgeFor(member.id) : UNCLAIMED_BADGE_COLOR;
+  }
+
   function stackAvatarStyle(member: GroupMember): string {
-    const b = badgeFor(member.id);
+    const b = avatarColor(member);
     return member.user_id
       ? `background: ${b.bg}; color: ${b.fg}; box-shadow: 0 0 0 1px ${b.ring};`
       : `background: ${b.bg}; color: ${b.fg}; border-color: ${b.ring};`;
   }
 
   function memberAvatarStyle(member: GroupMember): string {
-    const b = badgeFor(member.id);
+    const b = avatarColor(member);
     return `background: ${b.bg}; color: ${b.fg}; border-color: ${b.ring};`;
   }
 

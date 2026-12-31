@@ -24,6 +24,9 @@
   } from '../types';
 
   const PAGE_SIZE = 20;
+  // An edit bumps expense.updated_at, then syncVersion shortly after; wait out
+  // the pair so it costs one background refetch.
+  const REFETCH_COALESCE_MS = 80;
 
   interface Props {
     groupId: string;
@@ -41,6 +44,11 @@
     syncVersion = 0,
   }: Props = $props();
 
+  const uid = $props.id();
+  const panelId = `ech-panel-${uid}`;
+
+  let expanded = $state(false);
+  let hasLoaded = $state(false);
   let events = $state<ExpenseAuditEvent[]>([]);
   let total = $state(0);
   let hasMore = $state(false);
@@ -54,11 +62,38 @@
 
   let initialSeq = 0;
   let expenseEpoch = 0;
-  let loadedExpenseKey = '';
+  // Inputs behind the last successful head fetch; '' until one succeeds.
+  let loadedVersion = '';
   let loadMoreController: AbortController | null = null;
 
-  // Keep relative timestamps ("just now", "2m ago") fresh while inspector stays open.
+  let expenseKey = $derived(`${groupId}:${expense.id}`);
+
+  // Every expense starts collapsed. A pre-effect, so the reset lands before the
+  // fetch effect or the DOM can see the previous expense's state.
+  $effect.pre(() => {
+    void expenseKey;
+    untrack(() => {
+      expenseEpoch += 1;
+      loadedVersion = '';
+      loadMoreController?.abort();
+      loadMoreController = null;
+      expanded = false;
+      hasLoaded = false;
+      events = [];
+      total = 0;
+      hasMore = false;
+      nextBeforeSeq = null;
+      loading = true;
+      loadingMore = false;
+      error = null;
+      loadMoreError = null;
+    });
+  });
+
+  // Keep relative timestamps ("just now", "2m ago") fresh while history is visible.
   $effect(() => {
+    if (!expanded) return;
+    nowTick = Date.now();
     const timer = window.setInterval(() => {
       nowTick = Date.now();
     }, 60_000);
@@ -73,35 +108,23 @@
     };
   });
 
+  // Fetches only while expanded. Collapsing cancels a pending or in-flight head
+  // fetch. The first load and Retry start at once; refreshes are coalesced.
   $effect(() => {
+    if (!expanded) return;
+
     const gid = groupId;
     const eid = expense.id;
-    const _sync = syncVersion;
-    const _retry = retryNonce;
-    void _sync;
-    void _retry;
-
     if (!gid || !eid) return;
 
-    const expenseKey = `${gid}:${eid}`;
-    const isNewExpense = expenseKey !== loadedExpenseKey;
-    const prevCount = untrack(() => events.length);
-    const hadError = untrack(() => error !== null);
+    const version = `${expenseKey}|${syncVersion}|${expense.updated_at}|${retryNonce}`;
+    if (version === loadedVersion) return;
 
-    if (isNewExpense) {
-      loadedExpenseKey = expenseKey;
-      expenseEpoch += 1;
-      loadMoreController?.abort();
-      loadMoreController = null;
-      events = [];
-      total = 0;
-      hasMore = false;
-      nextBeforeSeq = null;
-      loading = true;
-      loadingMore = false;
-      error = null;
-      loadMoreError = null;
-    } else if (prevCount === 0 && hadError) {
+    const delayMs = untrack(() => hasLoaded && error === null)
+      ? REFETCH_COALESCE_MS
+      : 0;
+
+    if (untrack(() => events.length === 0 && error !== null)) {
       loading = true;
       error = null;
     }
@@ -110,7 +133,7 @@
     const seq = ++initialSeq;
     const epoch = expenseEpoch;
 
-    void (async () => {
+    const fetchHead = async () => {
       try {
         const res = await api.expenses.history(
           gid,
@@ -143,7 +166,7 @@
         const curEvents = untrack(() => events);
         const curTotal = untrack(() => total);
 
-        if (isNewExpense || curEvents.length === 0) {
+        if (curEvents.length === 0) {
           events = incoming;
           total = nextTotal;
           hasMore = incomingHasMore;
@@ -160,6 +183,7 @@
             incoming[0]?.seq === curEvents[0]?.seq &&
             incoming[0]?.id === curEvents[0]?.id
           ) {
+            loadedVersion = version;
             error = null;
             loading = false;
             return;
@@ -195,6 +219,8 @@
           }
         }
 
+        loadedVersion = version;
+        hasLoaded = true;
         error = null;
         loading = false;
       } catch (err) {
@@ -206,14 +232,22 @@
         ) {
           return;
         }
-        if (isNewExpense || untrack(() => events.length) === 0) {
+        if (untrack(() => events.length) === 0) {
           error = extractErrorMessage(err, 'Could not load change history');
           loading = false;
         }
       }
-    })();
+    };
+
+    let timer: number | undefined;
+    if (delayMs === 0) {
+      void fetchHead();
+    } else {
+      timer = window.setTimeout(() => void fetchHead(), delayMs);
+    }
 
     return () => {
+      window.clearTimeout(timer);
       controller.abort();
     };
   });
@@ -1414,18 +1448,27 @@
 </script>
 
 <section class="ech-section" aria-label="Change History">
-  <div class="ech-section-head">
+  <button
+    type="button"
+    class="ech-toggle"
+    aria-expanded={expanded}
+    aria-controls={panelId}
+    onclick={() => (expanded = !expanded)}
+  >
     <span class="ech-section-title">
       <Icon name="clock" size={12} class="ech-head-ic" />
       <span>Change History</span>
     </span>
-    {#if !loading && !error && total > 0}
+    <Icon name="chevron-right" size={13} class="ech-chevron" />
+    {#if expanded && !loading && !error && hasLoaded && total > 0}
       <span class="ech-section-sub mono-num">{total}</span>
     {/if}
-  </div>
+  </button>
 
-  <div class="ech-card">
-    {#if loading}
+  <div class="ech-card" id={panelId} hidden={!expanded}>
+    {#if !expanded}
+      <!-- Nothing rendered while collapsed. -->
+    {:else if loading}
       <div
         class="ech-skeleton-list"
         role="status"
@@ -1614,11 +1657,50 @@
     gap: 8px;
   }
 
-  .ech-section-head {
+  .ech-toggle {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 5px;
+    width: calc(100% + 12px);
+    min-height: 28px;
+    margin: 0 -6px;
+    padding: 0 6px;
+    border-radius: var(--radius-xs);
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--dur-fast) ease;
+  }
+
+  .ech-toggle:hover {
+    background: var(--bg-hover);
+  }
+
+  .ech-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -1px;
+  }
+
+  .ech-toggle :global(.ech-chevron) {
+    flex-shrink: 0;
+    color: var(--ink-muted);
+    transition:
+      transform var(--dur-fast) ease,
+      color var(--dur-fast) ease;
+  }
+
+  .ech-toggle:hover :global(.ech-chevron),
+  .ech-toggle:focus-visible :global(.ech-chevron) {
+    color: var(--ink-primary);
+  }
+
+  .ech-toggle[aria-expanded='true'] :global(.ech-chevron) {
+    transform: rotate(90deg);
+  }
+
+  @media (max-width: 767px) {
+    .ech-toggle {
+      min-height: 44px;
+    }
   }
 
   .ech-section-title {
@@ -1647,6 +1729,10 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .ech-card[hidden] {
+    display: none;
   }
 
   /* Timeline */
@@ -1950,6 +2036,11 @@
   @media (prefers-reduced-motion: reduce) {
     .ech-skeleton-bar {
       animation: none;
+    }
+
+    .ech-toggle,
+    .ech-toggle :global(.ech-chevron) {
+      transition: none;
     }
   }
 

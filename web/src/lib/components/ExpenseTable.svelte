@@ -75,7 +75,6 @@
     id: string;
     name: string;
     initials: string;
-    unclaimed: boolean;
     badge: MemberBadge;
   }
 
@@ -503,7 +502,6 @@
         id: split.member_id,
         name,
         initials: badge.initials,
-        unclaimed: m ? !m.user_id : true,
         badge,
       });
     }
@@ -1029,7 +1027,6 @@
       const isEditingAmount = isEditingRow && editingCell?.field === 'amount';
       const hasBackfillDot = includesFutureMembers(expense, settlements);
       const payerMember = memberMap.get(expense.paid_by_member_id);
-      const payerUnclaimed = payerMember ? !payerMember.user_id : true;
       const payerBadge = payerMember
         ? getMemberBadge(payerMember.id)
         : FALLBACK_MEMBER_BADGE;
@@ -1050,7 +1047,6 @@
         isEditingAmount,
         currencyOptions: isEditingAmount ? getCurrencyOptionsForExpense(expense) : [],
         hasBackfillDot,
-        payerUnclaimed,
         payerBadge,
         payerFullName: payerMember?.display_name ?? 'Someone',
         payerName: rowNames.get(expense.paid_by_member_id) ?? 'Someone',
@@ -1350,7 +1346,7 @@
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <span
-                class="et-paid-wrap {row.payerUnclaimed ? 'is-unclaimed' : ''}"
+                class="et-paid-wrap"
                 style="--avatar-bg:{row.payerBadge.bg};--avatar-ink:{row.payerBadge.fg};--avatar-ring:{row.payerBadge.ring};"
                 title={row.payerTooltip}
                 onclick={(e) => e.stopPropagation()}
@@ -1423,7 +1419,7 @@
                   <span class="et-mini-stack" aria-hidden="true">
                     {#each row.visibleParticipants as p (p.id)}
                       <span
-                        class="et-mini-avatar {p.unclaimed ? 'unclaimed' : ''}"
+                        class="et-mini-avatar"
                         style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
                       >
                         {p.initials}
@@ -1641,7 +1637,7 @@
             <div class="et-shc-row">
               <div class="et-shc-member">
                 <span
-                  class="et-shc-avatar {p.unclaimed ? 'unclaimed' : ''}"
+                  class="et-shc-avatar"
                   style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
                 >
                   {p.initials}
@@ -2152,11 +2148,6 @@
     transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
   }
 
-  .et-paid-wrap.is-unclaimed :global(.ps-trigger.et-payer-select .ps-trigger-badge),
-  .et-paid-wrap.is-unclaimed :global(.ps-trigger.et-payer-select .ps-placeholder) {
-    border-style: dashed;
-  }
-
   /* Split column (Internal Backfill Dot + Split Mode + Mini Avatar Stack) */
   .et-col-split {
     display: flex;
@@ -2262,10 +2253,6 @@
 
   .et-mini-avatar:first-child {
     margin-left: 0;
-  }
-
-  .et-mini-avatar.unclaimed {
-    border-style: dashed;
   }
 
   .et-mini-avatar.overflow {
@@ -2829,10 +2816,6 @@
     color: var(--ma-ink, var(--ink-primary));
     border: 1px solid var(--ma-ring, var(--border-hairline));
     flex-shrink: 0;
-  }
-
-  .et-shc-avatar.unclaimed {
-    border-style: dashed;
   }
 
   .et-shc-name-wrap {
