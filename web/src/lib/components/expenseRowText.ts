@@ -11,7 +11,7 @@ export interface ExpenseRowText {
   name: string;
   after: string;
   amountMinor: number | null;
-  tone: 'lent' | 'borrowed' | 'paid-back';
+  tone: 'lent' | 'borrowed' | 'neutral';
   /** The viewer's side of the expense is settled: their share, or everyone else's if they paid. */
   paid: boolean;
   /** Paid so far toward the viewer's share, when that isn't all of it. */
@@ -52,10 +52,9 @@ export function expenseRowText(expense: Expense, viewerId: string | null, payerN
   };
   if (viewerId === null) return { ...nothing, before: 'Paid by', name: payerName };
 
-  const shares = (expense.splits ?? []).filter((s) => s.share_minor > 0);
-
+  const splits = expense.splits ?? [];
   if (viewerId === expense.paid_by_member_id) {
-    const others = shares.filter((s) => s.member_id !== viewerId);
+    const others = splits.filter((s) => s.member_id !== viewerId && s.share_minor > 0);
     if (others.length === 0) {
       return { ...nothing, before: hasUnclaimedItems(expense) ? ITEMS_UNCLAIMED : 'You paid for yourself' };
     }
@@ -64,15 +63,17 @@ export function expenseRowText(expense: Expense, viewerId: string | null, payerN
       ...nothing,
       before: 'You lent',
       amountMinor: others.reduce((sum, s) => sum + s.share_minor, 0),
-      tone: paid ? 'paid-back' : 'lent',
+      tone: paid ? 'neutral' : 'lent',
       paid,
     };
   }
 
-  const mine = shares.find((s) => s.member_id === viewerId);
-  if (!mine) {
+  const mine = splits.find((s) => s.member_id === viewerId);
+  if (!mine || mine.share_minor === 0) {
     // While items are left, the viewer may still pick theirs.
-    return { ...nothing, before: hasUnclaimedItems(expense) ? ITEMS_UNCLAIMED : 'You weren’t in this split' };
+    if (hasUnclaimedItems(expense)) return { ...nothing, before: ITEMS_UNCLAIMED };
+    if (!mine) return { ...nothing, before: 'You weren’t in this split' };
+    return { ...nothing, before: 'Your part was', amountMinor: 0, tone: 'neutral' };
   }
   const paid = isFullyPaid(mine);
   return {
@@ -80,7 +81,7 @@ export function expenseRowText(expense: Expense, viewerId: string | null, payerN
     name: payerName,
     after: 'lent you',
     amountMinor: mine.share_minor,
-    tone: paid ? 'paid-back' : 'borrowed',
+    tone: paid ? 'neutral' : 'borrowed',
     paid,
     partlyPaidMinor: !paid && mine.paid_minor > 0 ? mine.paid_minor : null,
   };

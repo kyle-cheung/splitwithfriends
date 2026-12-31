@@ -341,7 +341,7 @@
   /** Whether an item or the charges are half-edited here, or on their way to the server. */
   export function editState(): EditState {
     if (submittingAddItem || submittingEditItem || savingCharges) return 'saving';
-    const adding = addingItem && (addDesc.trim() !== '' || addAmount.trim() !== '');
+    const adding = addingItem && (addDesc.trim() !== '' || addAmount.trim() !== '' || addQty.trim() !== '1');
     const chargesChanged = extrasOpen && canAssignOthers && Boolean(onUpdateCharges) && chargesDirty;
     return adding || chargesChanged || itemEditDirty ? 'dirty' : 'clean';
   }

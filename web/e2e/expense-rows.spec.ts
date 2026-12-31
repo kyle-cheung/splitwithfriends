@@ -105,6 +105,7 @@ test('says who lent what, with the payer, the total and the date', async ({ page
   await trip.add({ title: 'Massage', payer: 'Mai', currency: 'USD', shares: { Alex: 1200, Mai: 4800 } });
   await trip.add({ title: 'Museum', payer: 'Eric', shares: { Mai: 1000, Eric: 1000 } });
   await trip.add({ title: 'Souvenir', shares: { Alex: 950 } });
+  await trip.add({ title: 'Parking', payer: 'Eric', shares: { Alex: 0, Eric: 800 } });
   await open(page, 'Dinner');
 
   await expect(row(page, 'Dinner')).toContainText('You lent CA$96.80');
@@ -120,6 +121,8 @@ test('says who lent what, with the payer, the total and the date', async ({ page
 
   await expect(row(page, 'Museum')).toContainText('You weren’t in this split');
   await expect(row(page, 'Souvenir')).toContainText('You paid for yourself');
+  await expect(row(page, 'Parking')).toContainText('Your part was CA$0.00');
+  expect(await colour(row(page, 'Parking').getByText('CA$0.00'))).toBe('grey');
 
   await expect(
     page.getByRole('button', { name: 'Massage $60.00 Mai lent you $12.00 Dec 28 Paid by Mai Nguyen', exact: true }),

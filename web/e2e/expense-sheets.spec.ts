@@ -453,6 +453,13 @@ test.describe('itemized', () => {
     await expect(page.getByRole('dialog')).toHaveCount(1);
   });
 
+  test('a new item with only its quantity changed asks too', async ({ page }) => {
+    await expense(page).getByRole('button', { name: 'Add item' }).click();
+    await expense(page).getByLabel('Quantity').fill('3');
+    await page.goBack();
+    await expect(prompt(page)).toBeVisible();
+  });
+
   test('a half-typed person asks before the menu closes', async ({ page }) => {
     await nested['overflow menu'].open(page);
     await menu(page).getByRole('menuitem', { name: 'Add person' }).click();
