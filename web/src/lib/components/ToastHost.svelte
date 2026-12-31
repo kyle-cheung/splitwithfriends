@@ -376,8 +376,21 @@
       bottom: auto;
     }
 
-    .toast-item {
+    .toast-item,
+    .toast-item.has-progress {
+      padding: 0 0 0 12px;
+      gap: 0;
       animation: toastInTop 150ms var(--ease-out);
+    }
+
+    .toast-msg {
+      padding: 8px 6px 8px 9px;
+    }
+
+    .toast-action,
+    .toast-close {
+      min-width: 44px;
+      min-height: 44px;
     }
 
     .toast-item.is-exiting {

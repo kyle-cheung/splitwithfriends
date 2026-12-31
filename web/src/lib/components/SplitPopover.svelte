@@ -1216,4 +1216,48 @@
   :global(.sp-helper-btn:hover) {
     background: #ffffff;
   }
+
+  @media (max-width: 767px) {
+    :global(.sp-tab),
+    :global(.sp-link-btn) {
+      min-width: 44px;
+      height: 44px;
+    }
+
+    :global(.sp-subbar) {
+      margin: -8px 0;
+    }
+
+    /* "Clear" is centred in its 44px, which already spaces it from the dot */
+    :global(.sp-select-actions) {
+      gap: 0;
+    }
+
+    :global(.sp-sep) {
+      margin-left: 7px;
+    }
+
+    :global(.sp-member-row) {
+      padding: 0 6px;
+    }
+
+    :global(.sp-member-check),
+    :global(.sp-backfill-toggle),
+    :global(.sp-status) {
+      min-height: 44px;
+    }
+
+    :global(.sp-num-box) {
+      height: 46px;
+    }
+
+    :global(.sp-num-input) {
+      height: 44px;
+    }
+
+    /* The sheet scrolls, so the list inside it doesn't have to */
+    :global(.sp-inline-card .sp-members) {
+      max-height: none;
+    }
+  }
 </style>

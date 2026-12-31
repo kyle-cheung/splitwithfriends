@@ -4256,7 +4256,9 @@
 
   :global(.ei-picker.ei-picker-sheet) .ei-pk-link {
     font-size: 13.5px;
-    min-height: 36px;
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
     padding: 0 6px;
     display: inline-flex;
     align-items: center;
@@ -4404,7 +4406,7 @@
     object-fit: contain;
   }
 
-  @media (max-width: 639px) {
+  @media (max-width: 767px) {
     .ei-head {
       padding: 14px 16px 12px;
     }
@@ -4453,6 +4455,57 @@
       opacity: 0.78;
     }
 
+    /* 32px circles and buttons, 12px apart, so each has 44px to itself */
+    .ei-strip,
+    .ei-unit-avs,
+    .ei-item-avs,
+    .ei-item-avs-right,
+    .ei-item-actions {
+      gap: 12px;
+    }
+
+    /* Room above the faces for the quantity button */
+    .ei-item-top:has(.ei-qty) {
+      min-height: 40px;
+      margin-top: -4px;
+    }
+
+    .ei-item-top .ei-qty {
+      height: 28px;
+      padding: 0 6px 0 8px;
+    }
+
+    .ei-units {
+      gap: 0;
+      margin-left: 2px;
+      padding-left: 6px;
+    }
+
+    .ei-units-self {
+      margin-left: 0;
+      padding-left: 0;
+    }
+
+    .ei-unit {
+      min-height: 44px;
+      padding-block: 6px;
+    }
+
+    .ei-people-head {
+      min-height: 44px;
+      padding-bottom: 0;
+    }
+
+    .ei-menu-item,
+    .ei-pk-row {
+      min-height: 44px;
+    }
+
+    .ei-pk-link {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
     .ei-add-btn {
       min-height: 44px;
       font-size: 13.5px;
@@ -4479,6 +4532,10 @@
       font-size: 9.5px;
     }
 
+    .ei-unit .ei-av-sm {
+      --size: 32px;
+    }
+
     .ei-av-xs {
       --size: 20px;
       font-size: 7.5px;
@@ -4501,7 +4558,6 @@
     }
 
     .ei-inp {
-      height: 38px;
       font-size: 14px;
     }
   }

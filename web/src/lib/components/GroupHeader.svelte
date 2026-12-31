@@ -1619,7 +1619,7 @@
     }
 
     :global(.gh-panel .pop-chip-x) {
-      width: 40px;
+      width: 44px;
       height: 44px;
     }
 
@@ -1657,15 +1657,16 @@
   }
 
   @media (max-width: 767px) {
+    /* The buttons touch, so their 44px holds the space between the icons */
     .group-header {
-      padding: 0 10px;
-      gap: 6px;
+      padding: 0 4px;
+      gap: 0;
     }
 
     .mobile-menu-btn {
       display: inline-flex;
-      width: 42px;
-      height: 42px;
+      width: 44px;
+      height: 44px;
     }
 
     .gh-summary,
@@ -1674,21 +1675,26 @@
       display: none;
     }
 
-    .gh-left {
-      gap: 4px;
+    .gh-left,
+    .gh-identity {
+      gap: 0;
     }
 
     .gh-emoji-btn,
     .gh-tune-btn {
-      width: 34px;
-      height: 36px;
+      width: 44px;
+      height: 44px;
       margin-left: 0;
+    }
+
+    .gh-title-btn {
+      min-width: 44px;
     }
 
     .gh-title-btn,
     .gh-title-mirror,
     .gh-title-input {
-      height: 36px;
+      height: 44px;
     }
 
     .gh-title-editor {
@@ -1696,7 +1702,7 @@
     }
 
     .avatar-stack-btn {
-      height: 42px;
+      height: 44px;
       padding: 0 4px;
     }
 
@@ -1706,30 +1712,20 @@
     }
 
     .gh-action-btn {
-      min-width: 42px;
-      height: 42px;
+      min-width: 44px;
+      height: 44px;
       padding: 0 10px;
     }
   }
 
   @media (max-width: 639px) {
-    .group-header {
-      padding: 0 8px;
-      gap: 6px;
-    }
-
-    .gh-left {
-      gap: 2px;
-    }
-
     .gh-identity {
       flex: 0 1 auto;
-      gap: 2px;
       min-width: 0;
     }
 
     .gh-title-btn {
-      padding: 0 5px;
+      padding: 0 1px;
     }
 
     .gh-title {
@@ -1744,22 +1740,11 @@
     .gh-title-mirror,
     .gh-title-input {
       font-size: 14px;
-      padding: 0 5px;
+      padding: 0 1px;
     }
 
     .avatar-stack-btn {
       display: none;
-    }
-
-    .mobile-menu-btn {
-      width: 40px;
-      height: 40px;
-    }
-
-    .gh-emoji-btn,
-    .gh-tune-btn {
-      width: 34px;
-      height: 38px;
     }
 
     .gh-right {
@@ -1767,9 +1752,7 @@
     }
 
     .gh-action-btn {
-      min-width: 40px;
-      width: 40px;
-      height: 40px;
+      width: 44px;
       padding: 0;
       justify-content: center;
     }

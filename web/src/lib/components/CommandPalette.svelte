@@ -728,4 +728,15 @@
     align-items: center;
     gap: 4px;
   }
+
+  @media (max-width: 767px) {
+    :global(.cp-input-row) {
+      padding: 4px 14px;
+    }
+
+    :global(.cp-input),
+    :global(.cp-row) {
+      min-height: 44px;
+    }
+  }
 </style>

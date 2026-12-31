@@ -4342,7 +4342,7 @@
     }
 
     .bp-total-spend-btn {
-      min-height: 30px;
+      min-height: 44px;
       padding: 3px 8px;
     }
 
@@ -4363,7 +4363,7 @@
     }
 
     :global(.bp-amt-trigger) {
-      min-height: 36px;
+      min-height: 44px;
       padding: 4px 6px;
     }
 
@@ -4381,12 +4381,12 @@
     }
 
     .bp-routing-btn {
-      min-height: 32px;
+      min-height: 44px;
       padding: 5px 8px;
     }
 
     .bp-recent-toggle {
-      min-height: 36px;
+      min-height: 44px;
     }
 
     .bp-void-btn {

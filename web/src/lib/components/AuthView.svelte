@@ -695,6 +695,11 @@
       left: 12px;
     }
 
+    .payout-toggle {
+      min-height: 44px;
+      margin: -10px 0;
+    }
+
     .email-choice-btn,
     .auth-submit-pill {
       height: 46px;

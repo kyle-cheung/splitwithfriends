@@ -36,6 +36,7 @@
   let searchInputEl = $state<HTMLInputElement | null>(null);
 
   const POPOVER_WIDTH = 288;
+  const PHONE_POPOVER_WIDTH = 340; // Seven 44px columns
   const VIEWPORT_MARGIN = 12;
   const ANCHOR_GAP = 6;
 
@@ -117,7 +118,8 @@
   function updatePosition(): void {
     if (!anchorEl || !open) return;
     const rect = anchorEl.getBoundingClientRect();
-    const width = Math.min(POPOVER_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2);
+    const fullWidth = window.innerWidth < 768 ? PHONE_POPOVER_WIDTH : POPOVER_WIDTH;
+    const width = Math.min(fullWidth, window.innerWidth - VIEWPORT_MARGIN * 2);
     // The picker may still be cut short from when there was less room, so add back what its list hides.
     const wantedHeight = popoverEl
       ? popoverEl.offsetHeight + (bodyEl ? bodyEl.scrollHeight - bodyEl.clientHeight : 0)
@@ -646,6 +648,41 @@
   :global(.ep-empty-hint) {
     font-size: 11.5px;
     color: var(--ink-muted, #9ca3af);
+  }
+
+  @media (max-width: 767px) {
+    :global(.ep-search-wrap) {
+      height: 46px;
+      padding-right: 0;
+    }
+
+    :global(.ep-search-input),
+    :global(.ep-custom-use) {
+      min-height: 44px;
+    }
+
+    :global(.ep-clear-btn) {
+      width: 44px;
+      height: 44px;
+    }
+
+    :global(.ep-status-row) {
+      min-height: 36px;
+    }
+
+    :global(.ep-grid) {
+      grid-template-columns: repeat(auto-fill, 44px);
+      row-gap: 0;
+    }
+
+    :global(.ep-cell) {
+      width: 44px;
+      height: 44px;
+    }
+
+    :global(.ep-cell-glyph) {
+      font-size: 22px;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

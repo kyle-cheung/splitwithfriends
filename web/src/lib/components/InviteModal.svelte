@@ -1523,18 +1523,44 @@
       height: 44px;
     }
 
+    .link-url {
+      height: 44px;
+    }
+
     .chip-box {
       min-height: 48px;
-      padding: 4px 4px 4px 10px;
+      padding: 1px 4px 1px 10px;
     }
 
     .chip-inline-input {
-      height: 36px;
+      height: 44px;
       font-size: 16px;
+    }
+
+    .chip-flow {
+      row-gap: 0;
+    }
+
+    .name-chip {
+      height: 34px;
+      margin: 5px 0;
+      padding-right: 0;
+      gap: 0;
+    }
+
+    .name-chip-remove {
+      width: 44px;
+      height: 44px;
+    }
+
+    .inv-backfill-check-label,
+    .im-backfill-trigger {
+      min-height: 44px;
     }
 
     .box-action {
       height: 40px;
+      margin-bottom: 2px;
       padding: 0 12px;
     }
 
