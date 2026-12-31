@@ -401,6 +401,19 @@ test.describe('in the app', () => {
     await expect(page.locator('.toast-msg')).toBeVisible();
   });
 
+  test('invite and settings open without raising the keyboard', async ({ page }) => {
+    for (const name of ['invite', 'settings']) {
+      await dialogs[name].open(page);
+      const dialog = sheet(page, dialogs[name].title);
+      await settled(dialog);
+      await expect(dialog.locator('input:focus, textarea:focus')).toHaveCount(0);
+      expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      await page.goBack();
+      await expect(dialog).toBeHidden();
+      await historyDepth(page, 0);
+    }
+  });
+
   test('invite stays open while its link is being reset', async ({ page }) => {
     let respond = () => {};
     const held = new Promise<void>((resolve) => (respond = resolve));

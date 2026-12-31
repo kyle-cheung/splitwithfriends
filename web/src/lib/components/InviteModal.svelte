@@ -16,6 +16,7 @@
   import { canShare, shareLink } from '../share';
   import { keepSheetOpen, onPlacementChange, placePopover } from '../overlays/popover';
   import { useOverlay } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
 
   interface Props {
     open: boolean;
@@ -702,7 +703,7 @@
           <input
             bind:this={placeholderInputEl}
             id="inv-placeholder-input"
-            data-autofocus
+            data-autofocus={mobileViewport.current ? undefined : ''}
             class="chip-inline-input"
             type="text"
             bind:value={placeholderName}

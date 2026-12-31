@@ -111,7 +111,8 @@
   }
 
   .mab-circle {
-    --glass-fill: 0.5;
+    /* White enough that rows scrolling behind don't tangle with the icon */
+    --glass-fill: 0.84;
     flex-shrink: 0;
     width: var(--mobile-bar-height);
     transition: transform 150ms var(--ease-out);
