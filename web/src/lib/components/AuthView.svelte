@@ -13,15 +13,9 @@
   import { attachPaperGrain } from '../landing/grain';
   import { readPendingSignup } from '../pendingSignup';
   import { signupErrorMessage } from '../signupErrors';
-  import {
-    appState,
-    AUTH_PAYMENT_METHOD_OPTIONS,
-    extractErrorMessage,
-    getPaymentHandleLabel,
-    getPaymentHandlePlaceholder,
-  } from '../stores/app.svelte';
+  import { appState, extractErrorMessage } from '../stores/app.svelte';
   import { TurnstileError } from '../turnstile';
-  import type { PaymentMethod, PendingSignup } from '../types';
+  import type { PendingSignup } from '../types';
 
   interface Props {
     initialMode?: 'login' | 'register';
@@ -61,8 +55,6 @@
   let name = $state('');
   let email = $state('');
   let password = $state('');
-  let paymentMethod = $state<PaymentMethod>('');
-  let paymentHandle = $state('');
   let defaultCurrency = $state(detectHomeCurrency());
   let submitting = $state(false);
   let errorMessage = $state('');
@@ -109,13 +101,6 @@
     errorMessage = reason;
   }
 
-  function handlePaymentMethodSelect(val: string): void {
-    paymentMethod = val as PaymentMethod;
-    if (!val) {
-      paymentHandle = '';
-    }
-  }
-
   async function handleSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     if (submitting) return;
@@ -141,13 +126,6 @@
       return;
     }
 
-    const trimmedHandle = paymentHandle.trim();
-    const effectivePaymentMethod: PaymentMethod =
-      mode === 'register' && paymentMethod && trimmedHandle ? paymentMethod : '';
-    if (mode === 'register' && paymentMethod && !trimmedHandle) {
-      paymentMethod = '';
-    }
-
     const submittedMode = mode;
     submitting = true;
     try {
@@ -165,12 +143,6 @@
           email: trimmedEmail,
           password,
           default_currency: defaultCurrency,
-          ...(effectivePaymentMethod
-            ? {
-                payment_method: effectivePaymentMethod,
-                payment_handle: trimmedHandle,
-              }
-            : {}),
           ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
         });
         if (pending) {
@@ -370,44 +342,22 @@
               <span class="adv-summary">{defaultCurrency}</span>
             </button>
           {:else}
-            <div class="payment-section">
-              <div class="adv-row">
+            <!-- Payout methods wait for settlement providers; until then they're set in Settings -->
+            <div class="adv-row">
+              <div class="adv-copy">
                 <span class="adv-label">Default currency</span>
-                <PopoverSelect
-                  options={CURRENCY_OPTIONS}
-                  value={defaultCurrency}
-                  onSelect={(code) => (defaultCurrency = code)}
-                  searchable
-                  align="right"
-                  ariaLabel="Default currency"
-                  disabled={submitting}
-                  minWidth={232}
-                />
+                <span class="adv-help">Used for new groups you create.</span>
               </div>
-
-              <div class="adv-row">
-                <span class="adv-label">Payout method <span class="adv-opt">(optional)</span></span>
-                <PopoverSelect
-                  options={AUTH_PAYMENT_METHOD_OPTIONS}
-                  value={paymentMethod}
-                  onSelect={handlePaymentMethodSelect}
-                  align="right"
-                  ariaLabel="Default payment method"
-                  disabled={submitting}
-                />
-              </div>
-
-              {#if paymentMethod}
-                <input
-                  id="auth-payment-handle"
-                  class="input auth-input"
-                  type="text"
-                  bind:value={paymentHandle}
-                  placeholder={getPaymentHandlePlaceholder(paymentMethod)}
-                  aria-label={getPaymentHandleLabel(paymentMethod)}
-                  disabled={submitting}
-                />
-              {/if}
+              <PopoverSelect
+                options={CURRENCY_OPTIONS}
+                value={defaultCurrency}
+                onSelect={(code) => (defaultCurrency = code)}
+                searchable
+                align="right"
+                ariaLabel="Default currency"
+                disabled={submitting}
+                minWidth={232}
+              />
             </div>
           {/if}
         {/if}
@@ -709,19 +659,27 @@
     min-height: 42px;
   }
 
+  .adv-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
   .adv-label {
     font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  .adv-help {
+    font-size: 12px;
+    line-height: 1.4;
     color: var(--ink-secondary);
   }
 
-  .adv-opt {
-    color: var(--ink-muted);
-  }
-
-  .payment-section {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+  .adv-row :global(.ps-trigger) {
+    flex-shrink: 0;
   }
 
   .auth-submit {

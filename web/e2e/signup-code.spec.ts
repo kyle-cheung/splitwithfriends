@@ -180,6 +180,29 @@ test('a wrong code, then the right one pasted with a space, creates the account'
   expect(await stored(page)).toBeNull();
 });
 
+test('the default currency picked at signup is saved, and signup asks for no payout method', async ({ page }) => {
+  const email = newEmail();
+  await page.goto('/signup');
+  await fillForm(page, email);
+  await page.getByRole('button', { name: /Advanced settings/ }).click();
+  await expect(page.getByText('Used for new groups you create.')).toBeVisible();
+  await expect(page.getByText(/Payout method/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Default payment method' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Default currency' }).click();
+  await page.getByLabel('Filter options').fill('EUR');
+  await page.getByRole('option', { name: /EUR/ }).click();
+  await expect(page.getByRole('button', { name: 'Default currency' })).toContainText('EUR');
+  expect(await badTargets(page.locator('form'))).toEqual([]);
+
+  await submit(page);
+  await expect(codeHeading(page)).toBeVisible();
+  await enterCode(page, await lastCode(page.request, email));
+  await expect(page).toHaveURL(`${codesURL}/`);
+  const { user } = await (await page.request.get('/api/v1/auth/me')).json();
+  expect(user.default_currency).toBe('EUR');
+});
+
 test('a reload keeps the code step, and no password is stored', async ({ page, scriptLoads }) => {
   const email = newEmail();
   await reachCodeStep(page, email);
