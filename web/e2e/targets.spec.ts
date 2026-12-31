@@ -220,6 +220,15 @@ for (const width of [393, 360]) {
       await check('settle', settle);
     });
 
+    test('settling more than someone needs to', async ({ page, api, group }) => {
+      await api.addExpense(group, 'Villa', 90000, 1);
+      await openApp(page);
+      await row(page, 'Groceries').click();
+      await expense(page).getByRole('button', { name: /^Record payment/ }).first().click();
+      await expect(page.getByRole('button', { name: 'View balances' })).toBeVisible();
+      await check('settle, heads-up', page.getByRole('dialog').last());
+    });
+
     test('itemized expense', async ({ page, api, group }) => {
       const { id } = await api.addItemizedExpense(group, 'Night market');
       await api.call('POST', `/expenses/${id}/items`, { description: 'Bia hoi', quantity: 3, amount_minor: 600 });

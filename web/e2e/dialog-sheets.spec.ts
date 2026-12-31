@@ -485,6 +485,18 @@ test.describe('desktop', () => {
     await expect(prompt(page)).toBeHidden();
   });
 
+  test('Tab stays inside Invite while its tooltip is pinned', async ({ page }) => {
+    await page.getByRole('button', { name: /^Invite/ }).first().click();
+    const dialog = page.getByRole('dialog').filter({ has: page.locator('.im-backfill-trigger') });
+    await dialog.locator('.im-backfill-trigger').click();
+    await expect(page.locator('.im-backfill-tooltip')).toBeVisible();
+    for (let i = 0; i < 25; i++) {
+      // Safari's plain Tab skips buttons. This is the one that visits everything.
+      await page.keyboard.press('Alt+Tab');
+      expect(await dialog.evaluate((el) => el.contains(document.activeElement)), `after ${i + 1} tabs`).toBe(true);
+    }
+  });
+
   test('group settings and members stay popovers under their buttons', async ({ page }) => {
     for (const [trigger, title, width] of [
       [/^Group settings/, 'Group settings', 344],

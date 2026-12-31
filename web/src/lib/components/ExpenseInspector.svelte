@@ -771,7 +771,7 @@
   <div class="ei-scroll" data-sheet-scroll>
     {#if mobileEditing}
       <!-- Mobile-Only Edit Form (< 768px) -->
-      <section class="ei-mobile-form" aria-label="Edit expense">
+      <section class="ei-mobile-form" aria-label="Edit expense" inert={saving}>
         <div class="ei-field">
           <label class="ei-label" for="ei-m-title">Title</label>
           <input

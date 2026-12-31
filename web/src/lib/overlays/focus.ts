@@ -31,13 +31,13 @@ export function revealFocused(scroller: HTMLElement): void {
   }
 }
 
-/** Keeps Tab inside a desktop dialog. One that isn't on top still covers the popovers opened from it. */
+/** Keeps Tab inside a desktop dialog. One that isn't on top still does so while focus is in it or its popovers. */
 export function keepTabInside(dialog: HTMLElement, e: KeyboardEvent, isTop: boolean): void {
   if (e.key !== 'Tab' || e.defaultPrevented) return;
   const active = document.activeElement;
   // Popovers and lightboxes opened from the dialog are portaled beside it.
   const portaled = active?.closest('.ep-popover, .im-backfill-tooltip, [data-lightbox-open="true"]');
-  if (!isTop && !portaled) return;
+  if (!isTop && !portaled && !dialog.contains(active)) return;
   const scope = portaled ?? dialog;
   const stops = Array.from(
     scope.querySelectorAll<HTMLElement>('button, [href], input, textarea, [tabindex]'),

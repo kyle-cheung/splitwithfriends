@@ -1925,6 +1925,7 @@
       {currentMemberId}
       balances={appState.balances}
       submitting={submittingSettlement}
+      unsavedBehind={expenseEditState !== 'clean'}
       onClose={() => (settleRequest = null)}
       onViewBalances={() => {
         settleRequest = null;

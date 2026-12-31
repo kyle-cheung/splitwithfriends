@@ -289,6 +289,8 @@ test.describe('editing', () => {
     await expense(page).getByRole('button', { name: 'Save changes' }).click();
     await expect(expense(page).getByText('Saving...')).toBeVisible();
     await expect(headerCancel(page)).toBeDisabled();
+    // Typing now would be lost: what's being saved was already read.
+    await expect(expense(page).locator('.ei-mobile-form')).toHaveAttribute('inert');
     await page.goBack();
     await page.waitForTimeout(150);
     await page.keyboard.press('Escape');
@@ -391,6 +393,64 @@ test.describe('itemized', () => {
     await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
     await historyDepth(page, 0);
     await expectBackLeaves(page, '/privacy');
+  });
+
+  test('a paid one can still be deleted from the menu', async ({ page, api, group }) => {
+    await expense(page).getByRole('button', { name: /^Jay · tap to add/ }).first().click();
+    await expect(expense(page).getByRole('button', { name: 'Pay', exact: true })).toBeVisible();
+    const { expenses } = await api.call<{ expenses: { id: string; title: string }[] }>(
+      'GET',
+      `/groups/${group.id}/expenses`,
+    );
+    const [alex, jay] = ['Alex', 'Jay'].map((n) => group.members.find((m) => m.display_name.startsWith(n))!);
+    await api.call('POST', `/groups/${group.id}/settlements`, {
+      from_member_id: jay.id,
+      to_member_id: alex.id,
+      currency: 'CAD',
+      amount_minor: 500,
+      payment_method: 'cash',
+      expense_id: expenses.find((e) => e.title === 'Night market')!.id,
+    });
+    const warning = sheet(page, 'Delete a paid expense?');
+    const askToDelete = async () => {
+      await nested['overflow menu'].open(page);
+      await menu(page).getByRole('menuitem', { name: 'Delete expense' }).click();
+      await menu(page).getByRole('menuitem', { name: 'Confirm delete expense?' }).click();
+      await expect(warning).toBeVisible();
+    };
+
+    await askToDelete();
+    await warning.getByRole('button', { name: 'Cancel' }).click({ timeout: 3000 });
+    await expect(warning).toBeHidden();
+    await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
+    await historyDepth(page, 1);
+
+    await askToDelete();
+    await warning.getByRole('button', { name: 'Delete anyway' }).click({ timeout: 3000 });
+    await expect(expense(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+    await historyDepth(page, 0);
+    await expectBackLeaves(page, '/privacy');
+  });
+
+  test('"View balances" asks before dropping a half-typed item', async ({ page, api, group }) => {
+    // Jay is owed money overall, so paying for one expense comes with a heads-up.
+    await api.addExpense(group, 'Villa', 90000, 1);
+    await page.reload();
+    await openExpense(page, 'Night market');
+    await expense(page).getByRole('button', { name: /^Jay · tap to add/ }).first().click();
+    await expense(page).getByRole('button', { name: 'Add item' }).click();
+    const name = expense(page).getByPlaceholder(/item/i).first();
+    await name.fill('Mango juice');
+    await expense(page).getByRole('button', { name: 'Pay', exact: true }).click();
+    const viewBalances = page.getByRole('button', { name: /view balances/i });
+    await viewBalances.click();
+    await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+    await expect(name).toHaveValue('Mango juice');
+    await viewBalances.click();
+    await prompt(page).getByRole('button', { name: 'Discard' }).click();
+    await expect(balances(page)).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
   });
 
   test('a half-typed person asks before the menu closes', async ({ page }) => {

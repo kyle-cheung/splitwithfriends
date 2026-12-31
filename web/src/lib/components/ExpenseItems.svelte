@@ -680,14 +680,10 @@
       return;
     }
     deletingExpense = true;
+    // The menu would cover the question asked about a paid expense.
+    closeMenu();
     try {
-      const ok = await runMutation(async () => {
-        await onDeleteExpense();
-        return true;
-      }, 'Could not delete expense.');
-      if (ok) {
-        closeMenu();
-      }
+      await runMutation(() => onDeleteExpense(), 'Could not delete expense.');
     } finally {
       deletingExpense = false;
     }

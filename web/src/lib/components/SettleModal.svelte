@@ -46,6 +46,8 @@
     currentMemberId?: string | null;
     balances?: GroupBalancesResponse | null;
     submitting?: boolean;
+    /** Whether the panel this opened over has edits that "View balances" would drop. */
+    unsavedBehind?: boolean;
     portalTarget?: HTMLElement | null;
     variant?: 'dialog' | 'sheet';
     autoFocus?: boolean;
@@ -64,6 +66,7 @@
     currentMemberId = null,
     balances = null,
     submitting = false,
+    unsavedBehind = false,
     portalTarget = null,
     variant = 'dialog',
     autoFocus = true,
@@ -469,7 +472,7 @@
 
   function handleViewBalances(): void {
     if (submitting || !onViewBalances) return;
-    if (dirty && mobileViewport.current) withdrawQuestion = confirmDiscard(onViewBalances);
+    if ((dirty || unsavedBehind) && mobileViewport.current) withdrawQuestion = confirmDiscard(onViewBalances);
     else onViewBalances();
   }
 
