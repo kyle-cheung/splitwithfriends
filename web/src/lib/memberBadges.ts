@@ -18,23 +18,24 @@ interface BadgeColor {
 }
 
 /**
- * 12-color distinct Linear Light pastel palette (amber, blue, emerald, violet,
- * rose, cyan, orange, indigo, pink, teal, lime, slate). High-contrast dark ink
- * on soft pastel fill with a crisp border ring.
+ * 12-color muted "Calm Linear" pastel palette (blue, teal, violet, amber,
+ * blush pink, sky, indigo, peach, sage, slate, cyan, warm stone).
+ * Excludes harsh red/rose and neon hues so rose financial amounts stay distinct.
+ * High-contrast dark ink on soft pastel fill with a crisp border ring.
  */
 export const MEMBER_BADGE_PALETTE: readonly BadgeColor[] = [
-  { bg: '#fffbeb', fg: '#b45309', ring: '#fde68a', dot: '#d97706' }, // amber
-  { bg: '#eff6ff', fg: '#1d4ed8', ring: '#bfdbfe', dot: '#2563eb' }, // blue
-  { bg: '#ecfdf5', fg: '#047857', ring: '#a7f3d0', dot: '#059669' }, // emerald
-  { bg: '#f5f3ff', fg: '#6d28d9', ring: '#ddd6fe', dot: '#7c3aed' }, // violet
-  { bg: '#fff1f2', fg: '#be123c', ring: '#fecdd3', dot: '#e11d48' }, // rose
-  { bg: '#ecfeff', fg: '#0e7490', ring: '#a5f3fc', dot: '#0891b2' }, // cyan
-  { bg: '#fff7ed', fg: '#c2410c', ring: '#fed7aa', dot: '#ea580c' }, // orange
-  { bg: '#eef2ff', fg: '#4338ca', ring: '#c7d2fe', dot: '#4f46e5' }, // indigo
-  { bg: '#fdf2f8', fg: '#be185d', ring: '#fbcfe8', dot: '#db2777' }, // pink
-  { bg: '#f0fdfa', fg: '#0f766e', ring: '#99f6e4', dot: '#0d9488' }, // teal
-  { bg: '#f7fee7', fg: '#4d7c0f', ring: '#d9f99d', dot: '#65a30d' }, // lime
+  { bg: '#eff6ff', fg: '#1e40af', ring: '#bfdbfe', dot: '#3b82f6' }, // blue
+  { bg: '#f0fdfa', fg: '#115e59', ring: '#99f6e4', dot: '#14b8a6' }, // teal
+  { bg: '#f5f3ff', fg: '#5b21b6', ring: '#ddd6fe', dot: '#8b5cf6' }, // violet
+  { bg: '#fffbeb', fg: '#92400e', ring: '#fde68a', dot: '#d97706' }, // amber
+  { bg: '#fdf2f8', fg: '#9d174d', ring: '#fbcfe8', dot: '#ec4899' }, // blush pink
+  { bg: '#f0f9ff', fg: '#075985', ring: '#bae6fd', dot: '#0284c7' }, // sky
+  { bg: '#eef2ff', fg: '#3730a3', ring: '#c7d2fe', dot: '#6366f1' }, // indigo
+  { bg: '#fff7ed', fg: '#9a3412', ring: '#fed7aa', dot: '#ea580c' }, // peach
+  { bg: '#f0fdf4', fg: '#166534', ring: '#bbf7d0', dot: '#22c55e' }, // sage
   { bg: '#f1f5f9', fg: '#334155', ring: '#cbd5e1', dot: '#64748b' }, // slate
+  { bg: '#ecfeff', fg: '#155e75', ring: '#a5f3fc', dot: '#06b6d4' }, // cyan
+  { bg: '#fafaf9', fg: '#57534e', ring: '#d6d3d1', dot: '#78716c' }, // warm stone
 ];
 
 function makeStyle(c: BadgeColor, unclaimed = false): string {
