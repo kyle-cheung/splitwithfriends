@@ -717,6 +717,14 @@
   ): void {
     const opts: ScanReceiptOpenOptions =
       typeof input === 'string' ? { initialTab: input } : (input ?? {});
+    leaveInspector(() => {
+      // A completed scan replaces the inspector. Discard the old draft only after confirmation.
+      if (expenseEditState === 'dirty') handleCloseInspector();
+      startScanReceipt(opts);
+    });
+  }
+
+  function startScanReceipt(opts: ScanReceiptOpenOptions): void {
     scanReceiptInitialTab = opts.initialTab ?? 'scan';
     scanReceiptInitialTitle = opts.title?.trim() ?? '';
     scanReceiptInitialCurrency = opts.currency?.trim() || undefined;
@@ -1861,23 +1869,25 @@
     {#if activeGroup}
       {#snippet rightPanelContent(closeSheet?: () => void)}
         {#if isInspecting && appState.inspectedExpense}
-          <ExpenseInspector
-            bind:this={inspectorRef}
-            expense={appState.inspectedExpense}
-            group={activeGroup}
-            members={appState.members}
-            {currentMemberId}
-            settlements={appState.settlements}
-            saving={savingExpense}
-            syncVersion={appState.lastGroupSyncAt}
-            backLabel="Expenses"
-            onClose={closeSheet ?? (() => leaveInspector(handleCloseInspector))}
-            onUpdateExpense={handleUpdateExpense}
-            onDeleteExpense={handleDeleteExpense}
-            onSettleSplit={handleQuickSettleSplit}
-            onVoidSettlement={handleVoidSettlement}
-            onRefreshGroup={() => appState.refreshActiveGroup({ silent: true })}
-          />
+          {#key appState.inspectedExpense.id}
+            <ExpenseInspector
+              bind:this={inspectorRef}
+              expense={appState.inspectedExpense}
+              group={activeGroup}
+              members={appState.members}
+              {currentMemberId}
+              settlements={appState.settlements}
+              saving={savingExpense}
+              syncVersion={appState.lastGroupSyncAt}
+              backLabel="Expenses"
+              onClose={closeSheet ?? (() => leaveInspector(handleCloseInspector))}
+              onUpdateExpense={handleUpdateExpense}
+              onDeleteExpense={handleDeleteExpense}
+              onSettleSplit={handleQuickSettleSplit}
+              onVoidSettlement={handleVoidSettlement}
+              onRefreshGroup={() => appState.refreshActiveGroup({ silent: true })}
+            />
+          {/key}
         {:else}
           <BalancesPanel
             group={activeGroup}

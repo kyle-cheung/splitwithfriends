@@ -904,6 +904,35 @@ test('item removal requires touch confirmation and both Undo actions restore the
   await expectRestored();
 });
 
+test('Undo keeps remaining per-unit claims if a claimant left after removal', async ({ page, api, group }) => {
+  const former = await api.call<{ id: string }>('POST', `/groups/${group.id}/members`, { display_name: 'Former' });
+  const remaining = group.members[1].id;
+  const { expense: receipt } = await api.call<ItemizedExpenseDetail>('POST', `/groups/${group.id}/expenses/itemized`, {
+    title: 'Night market',
+    paid_currency: 'CAD',
+    paid_by_member_id: group.members[0].id,
+    expense_date: '2026-12-28',
+    items: [
+      { description: 'Tea', quantity: 2, amount_minor: 600, unit_claimants: { 1: [former.id], 2: [former.id, remaining] } },
+      { description: 'Coffee', amount_minor: 200 },
+    ],
+  });
+  await openApp(page);
+  await openExpense(page, 'Night market');
+  const details = expense(page);
+  await details.getByRole('button', { name: 'Remove Tea' }).click();
+  await details.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(page.getByText('Item removed')).toBeVisible();
+  await api.call('DELETE', `/groups/${group.id}/members/${former.id}`);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+
+  await expect(page.getByText('Item restored without claims from former members.')).toBeVisible();
+  await expect(itemRow(details, 'Tea').getByRole('img', { name: 'Unclaimed · 1 of 2 left' })).toBeVisible();
+  const { items } = await api.call<ItemizedExpenseDetail>('GET', `/expenses/${receipt.id}/itemized`);
+  expect(items.map((item) => item.description)).toEqual(['Tea', 'Coffee']);
+  expect(items[0].claims).toMatchObject([{ unit_index: 2, member_id: remaining }]);
+});
+
 test('a free item is flagged and can be restored after closing the sheet', async ({ page, api, group }) => {
   const detail = await api.call<ItemizedExpenseDetail>('POST', `/groups/${group.id}/expenses/itemized`, {
     title: 'Free snack',
@@ -958,6 +987,76 @@ test('the receipt photo on the public page closes on Back', async ({ api, group,
 
 test.describe('desktop', () => {
   test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
+
+  async function inspectReceipt(page: Page, title: string): Promise<void> {
+    const row = page.getByRole('row', { name: new RegExp(title) });
+    await row.hover();
+    await row.getByRole('button', { name: `Open details for ${title}` }).click();
+  }
+
+  test('switching receipts replaces the inspector after clean and discarded edits', async ({ page, api, group }) => {
+    await api.addItemizedExpense(group, 'Night market');
+    await api.addItemizedExpense(group, 'Lunch');
+    await openApp(page);
+    const panel = page.locator('aside.right-panel');
+    await inspectReceipt(page, 'Night market');
+    await expect(panel.locator('.ei-title')).toHaveText('Night market');
+    await inspectReceipt(page, 'Lunch');
+    await expect(panel.locator('.ei-title')).toHaveText('Lunch');
+    await itemRow(panel, 'Pho bo tai').getByRole('button', { name: /^Jay · tap to add/ }).click();
+    await inspectReceipt(page, 'Night market');
+    await prompt(page).getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(panel.locator('.ei-title')).toHaveText('Night market');
+    await expect(saveBar(panel)).toBeHidden();
+    await expect(itemRow(panel, 'Pho bo tai').getByRole('button', { name: /^Jay · tap to add/ })).toBeVisible();
+  });
+
+  test('starting a receipt asks before discarding pending claims', async ({ page, api, group }) => {
+    await api.addItemizedExpense(group, 'Night market');
+    await openApp(page);
+    await inspectReceipt(page, 'Night market');
+    const panel = page.locator('aside.right-panel');
+    await itemRow(panel, 'Pho bo tai').getByRole('button', { name: /^Jay · tap to add/ }).click();
+    const scan = page.getByRole('dialog', { name: 'Add items' });
+    await page.keyboard.press('Meta+k');
+    await page.getByText('Scan receipt / itemize', { exact: true }).click();
+    await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+    await expect(scan).toBeHidden();
+    await expect(saveBar(panel)).toHaveText(/1 unsaved change/);
+
+    await page.keyboard.press('r');
+    await prompt(page).getByRole('button', { name: 'Discard', exact: true }).click();
+    await scan.getByRole('tab', { name: 'Enter manually' }).click();
+    await scan.getByPlaceholder('e.g. Izakaya Dinner').fill('Lunch');
+    await scan.getByLabel('Item 1 description').fill('Soup');
+    await scan.getByLabel('Item 1 total price').fill('7');
+    await scan.getByRole('button', { name: 'Save expense' }).click();
+    await expect(panel.locator('.ei-title')).toHaveText('Lunch');
+    await expect(saveBar(panel)).toBeHidden();
+    await expect(itemRow(panel, 'Soup')).toBeVisible();
+  });
+
+  test('reloading asks only while claims are unsaved', async ({ page, api, group }) => {
+    await api.addItemizedExpense(group, 'Night market');
+    await openApp(page);
+    const dialogs: string[] = [];
+    page.on('dialog', async (dialog) => {
+      dialogs.push(dialog.type());
+      await dialog.accept();
+    });
+    const panel = page.locator('aside.right-panel');
+    for (const discard of [false, true]) {
+      await inspectReceipt(page, 'Night market');
+      await itemRow(panel, 'Pho bo tai').getByRole('button', { name: /^Jay · tap to add/ }).click();
+      await expect(saveBar(panel)).toBeVisible();
+      if (discard) {
+        await saveBar(panel).getByRole('button', { name: 'Discard' }).click();
+        await expect(saveBar(panel)).toBeHidden();
+      }
+      await page.reload();
+      expect(dialogs).toEqual(['beforeunload']);
+    }
+  });
 
   test('the docked panel closes directly from an expense', async ({ page, group }) => {
     void group;

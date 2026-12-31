@@ -6,7 +6,7 @@
   import ExpenseChangeHistory from './ExpenseChangeHistory.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
-  import { api } from '../api/client';
+  import { APIError, api } from '../api/client';
   import {
     formatMinor,
     getCurrencyInfo,
@@ -324,7 +324,33 @@
     const id = expense.id;
     const item = itemizedDetail?.items.find((it) => it.id === itemId);
     if (!item) return;
-    const unit_claimants = Object.fromEntries(getUnitClaimants(item));
+    const original = {
+      description: item.description,
+      quantity: item.quantity,
+      unit_price_minor: item.unit_price_minor,
+      amount_minor: item.amount_minor,
+      position: item.position,
+      unit_claimants: Object.fromEntries(getUnitClaimants(item)),
+    };
+    const restore = async () => {
+      try {
+        return await api.itemized.addItem(id, original);
+      } catch (err) {
+        // Only retry a rejected assignment. A network failure could mean the item was already added.
+        if (!(err instanceof APIError) || err.status !== 400 || err.code !== 'INVALID_PARTICIPANT') throw err;
+        const current = await api.itemized.get(id);
+        const eligible = new Set(current.members.map((member) => member.id));
+        const claims = item.claims ?? [];
+        const remaining = claims.filter((claim) => eligible.has(claim.member_id));
+        if (remaining.length === claims.length) throw err;
+
+        const unit_claimants = Object.fromEntries(getUnitClaimants({ quantity: item.quantity, claims: remaining }));
+        const restored = await api.itemized.addItem(id, { ...original, unit_claimants });
+        toast.warning('Item restored without claims from former members.');
+        return restored;
+      }
+    };
+
     await applyItemizedMutation(() => api.itemized.deleteItem(id, itemId));
     toast.success('Item removed', {
       action: {
@@ -333,14 +359,6 @@
         shortcut: 'Z',
         onClick: async () => {
           // The toast can outlive this inspector or a switch to a different expense.
-          const restore = () => api.itemized.addItem(id, {
-            description: item.description,
-            quantity: item.quantity,
-            unit_price_minor: item.unit_price_minor,
-            amount_minor: item.amount_minor,
-            position: item.position,
-            unit_claimants,
-          });
           if (expense?.id === id) {
             await applyItemizedMutation(restore).catch(() => {}); // already reported
           } else {

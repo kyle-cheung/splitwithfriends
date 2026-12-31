@@ -243,6 +243,18 @@
   let payer = $derived(memberById.get(detail.expense.paid_by_member_id) ?? null);
   let stagedClaims = $state.raw(new Map<string, ClaimEdit[]>());
   let savingClaims = $state(false);
+
+  // Both the inspector and shared receipts can have unsaved assignments.
+  $effect(() => {
+    if (!stagedClaims.size) return;
+    const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  });
+
   let claimPreview = $derived(
     detail.items.map((item) => {
       const edits = stagedClaims.get(item.id);
