@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { APIError } from '../api/client';
+  import { confirmDiscard } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
   import {
     formatMinor,
     getCurrencyInfo,
@@ -529,8 +532,13 @@
     }
   }
 
+  let withdrawQuestion = () => {};
+  onDestroy(() => withdrawQuestion());
+
   function handleViewBalances(): void {
-    onViewBalances?.();
+    if (submitting || !onViewBalances) return;
+    if (dirty && mobileViewport.current) withdrawQuestion = confirmDiscard(onViewBalances);
+    else onViewBalances();
   }
 
   async function copyText(text: string, key: string): Promise<void> {

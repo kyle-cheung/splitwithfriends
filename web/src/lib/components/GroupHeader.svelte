@@ -410,7 +410,9 @@
         } catch (err) {
           if (epoch !== settingsEpoch) return;
           pendingSettingsOps = Math.max(0, pendingSettingsOps - 1);
-          defaultsError = extractErrorMessage(err, 'Could not save group settings.');
+          const message = extractErrorMessage(err, 'Could not save group settings.');
+          if (defaultsOpen) defaultsError = message;
+          else toast.error(message);
           if (pendingSettingsOps === 0) {
             saveState = 'idle';
             syncOptimisticFromGroup(appState.activeGroup);

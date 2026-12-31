@@ -41,7 +41,7 @@
 
 <Sheet open={first} onClose={() => (first = false)} title="First sheet" dirty={text !== ''} busy={saving}>
   {#snippet children({ close })}
-    <input class="input" aria-label="First field" bind:value={text} />
+    <input class="input" aria-label="First field" data-autofocus bind:value={text} />
     <button type="button" class="btn" onclick={() => (second = true)}>Open second</button>
     <button
       type="button"

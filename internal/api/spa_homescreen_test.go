@@ -13,7 +13,7 @@ import (
 // The home screen files are served exactly as committed in web/public (Vite
 // copies them into dist unchanged).
 func TestSPAHandlerServesHomeScreenFiles(t *testing.T) {
-	h := NewSPAHandler(os.DirFS("../../web/public"))
+	h := NewSPAHandler(os.DirFS("../../web/public"), "https://app.example.com")
 	get := func(target string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))

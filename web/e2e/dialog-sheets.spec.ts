@@ -383,6 +383,56 @@ test.describe('in the app', () => {
     await expectBackLeaves(page, '/privacy');
   });
 
+  test('a group setting that fails to save says so after the sheet has closed', async ({ page }) => {
+    let respond = () => {};
+    const held = new Promise<void>((resolve) => (respond = resolve));
+    await page.route('**/api/v1/groups/*', async (route) => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      await held;
+      await route.abort();
+    });
+    await page.getByLabel(/^Group settings/).click();
+    const dialog = sheet(page, 'Group settings');
+    await dialog.getByRole('radio', { name: 'Exact' }).click();
+    await historyDepth(page, 1);
+    await page.goBack();
+    await expect(dialog).toBeHidden();
+    respond();
+    await expect(page.locator('.toast-msg')).toBeVisible();
+  });
+
+  test('invite and settings open without raising the keyboard', async ({ page }) => {
+    for (const name of ['invite', 'settings']) {
+      await dialogs[name].open(page);
+      const dialog = sheet(page, dialogs[name].title);
+      await settled(dialog);
+      await expect(dialog.locator('input:focus, textarea:focus')).toHaveCount(0);
+      expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      await page.goBack();
+      await expect(dialog).toBeHidden();
+      await historyDepth(page, 0);
+    }
+  });
+
+  test('invite stays open while its link is being reset', async ({ page }) => {
+    let respond = () => {};
+    const held = new Promise<void>((resolve) => (respond = resolve));
+    await page.route('**/api/v1/groups/*/invites/rotate', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.getByLabel('Invite members').click();
+    const dialog = sheet(page, 'Invite to Lisbon trip');
+    await dialog.getByRole('button', { name: 'Rotate link' }).click();
+    await dialog.getByRole('button', { name: 'Confirm rotate?' }).click();
+    await expect(dialog.getByRole('button', { name: 'Done' })).toBeDisabled();
+    await page.goBack();
+    await page.waitForTimeout(300);
+    await expect(dialog).toBeVisible();
+    respond();
+    await expect(dialog.getByRole('button', { name: 'Done' })).toBeEnabled();
+  });
+
   test('members is a sheet that keeps a typed name until told to drop it', async ({ page }) => {
     await page.setViewportSize({ width: 700, height: 800 });
     await page.getByLabel(/^Group members/).click();

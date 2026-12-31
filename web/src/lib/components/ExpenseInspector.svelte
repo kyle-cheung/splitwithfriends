@@ -463,6 +463,11 @@
     else leave();
   }
 
+  /** While true, `expense` should hold still: the split editor would pick up a refreshed split. */
+  export function isEditing(): boolean {
+    return mobileEditing;
+  }
+
   /** For the sheet around this, which asks before closing or refuses to. */
   export function editState(): EditState {
     const items = itemsRef?.editState() ?? 'clean';
@@ -667,15 +672,19 @@
   let parsedEditMinor = $derived(parseToMinor(editAmountInput, editCurrency) ?? 0);
   let editAmountError = $derived(getAmountValidationError(editAmountInput, editCurrency));
 
+  let detailsPatch = $derived.by<UpdateExpensePayload>(() => ({
+    ...(editTitle.trim() !== editBaseline.title && { title: editTitle.trim() }),
+    ...(editDate !== editBaseline.date && { expense_date: editDate.trim() }),
+    ...(editPaidByMemberId !== editBaseline.payer && { paid_by_member_id: editPaidByMemberId }),
+  }));
+  let moneyChanged = $derived(
+    !isItemized &&
+      (editCurrency !== editBaseline.currency ||
+        parseToMinor(editAmountInput, editCurrency) !== editBaseline.amountMinor ||
+        (splitBaseline !== null && splitSignature(editSplitDraft) !== splitBaseline)),
+  );
   let mobileFormDirty = $derived(
-    mobileEditing &&
-      (editTitle.trim() !== editBaseline.title ||
-        editDate !== editBaseline.date ||
-        editPaidByMemberId !== editBaseline.payer ||
-        (!isItemized &&
-          (editCurrency !== editBaseline.currency ||
-            parseToMinor(editAmountInput, editCurrency) !== editBaseline.amountMinor ||
-            (splitBaseline !== null && splitSignature(editSplitDraft) !== splitBaseline)))),
+    mobileEditing && (Object.keys(detailsPatch).length > 0 || moneyChanged),
   );
 
   let canSaveMobileEdit = $derived(
@@ -709,47 +718,43 @@
     return micros > 0 ? micros : null;
   }
 
-  async function handleSaveMobileEdit(): Promise<void> {
-    if (!canSaveMobileEdit) return;
-    if (isItemized) {
-      const res = await onUpdateExpense(expense.id, {
-        title: editTitle.trim(),
-        expense_date: editDate.trim(),
-        paid_by_member_id: editPaidByMemberId,
-      });
-      if (res !== false) {
-        mobileEditing = false;
-      }
-      return;
-    }
-    const patch: UpdateExpensePayload = {
-      title: editTitle.trim(),
-      expense_date: editDate.trim(),
-      paid_by_member_id: editPaidByMemberId,
+  function moneyPatch(): UpdateExpensePayload {
+    const split = {
       split_type: editSplitDraft.split_type,
       split_scope: editSplitDraft.split_scope,
       splits: editSplitDraft.splits,
     };
-
-    if (hasFxDiff) {
-      patch.settle_amount_minor = parsedEditMinor;
-      patch.fx_source = 'manual';
-      const fxMicros = computeFxRateMicros(
-        expense.paid_amount_minor,
-        expense.paid_currency,
-        parsedEditMinor,
-        expense.settle_currency,
-      );
-      if (fxMicros !== null) {
-        patch.fx_rate_micros = fxMicros;
-      }
-    } else {
-      patch.paid_currency = editCurrency;
-      patch.settle_currency = editCurrency;
-      patch.paid_amount_minor = parsedEditMinor;
-      patch.settle_amount_minor = parsedEditMinor;
+    if (!hasFxDiff) {
+      return {
+        ...split,
+        paid_currency: editCurrency,
+        settle_currency: editCurrency,
+        paid_amount_minor: parsedEditMinor,
+        settle_amount_minor: parsedEditMinor,
+      };
     }
+    const fxMicros = computeFxRateMicros(
+      expense.paid_amount_minor,
+      expense.paid_currency,
+      parsedEditMinor,
+      expense.settle_currency,
+    );
+    return {
+      ...split,
+      settle_amount_minor: parsedEditMinor,
+      fx_source: 'manual',
+      ...(fxMicros !== null && { fx_rate_micros: fxMicros }),
+    };
+  }
 
+  /** Sends only what was changed, so someone else's edit to the rest of the expense isn't undone. */
+  async function handleSaveMobileEdit(): Promise<void> {
+    if (!canSaveMobileEdit) return;
+    if (!mobileFormDirty) {
+      mobileEditing = false;
+      return;
+    }
+    const patch = { ...detailsPatch, ...(moneyChanged && moneyPatch()) };
     const res = await onUpdateExpense(expense.id, patch);
     if (res !== false) {
       mobileEditing = false;

@@ -146,7 +146,7 @@
     isEditingInline: () => boolean;
   } | null>(null);
   let rightPanelEl = $state<HTMLElement | null>(null);
-  let inspectorRef = $state<{ editState: () => EditState } | null>(null);
+  let inspectorRef = $state<{ editState: () => EditState; isEditing: () => boolean } | null>(null);
   let focusPane = $state<'expenses' | 'sidebar'>('expenses');
   let sidebarPreviewGroupId = $state<string | null>(null);
   let sidebarSwitchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -757,7 +757,8 @@
     if (
       hasOpenModal() ||
       hasOpenPopover() ||
-      expenseTableRef?.isEditingInline()
+      expenseTableRef?.isEditingInline() ||
+      inspectorRef?.isEditing()
     ) {
       return false;
     }

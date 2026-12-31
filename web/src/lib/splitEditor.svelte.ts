@@ -304,16 +304,19 @@ export class SplitEditor {
     if (remainingBps === 0) return;
     this.#touched = true;
 
-    const zeroMembers =
-      remainingBps > 0 ? this.selectedIds.filter((id) => (bpsMap.get(id) ?? 0) === 0) : [];
-    if (zeroMembers.length === 0) {
+    if (remainingBps < 0) {
       this.pctInputs = distributeEvenBps(this.selectedIds);
       return;
     }
 
-    const shares = computeEqualShares(remainingBps, zeroMembers);
+    // Same rule as Exact: whoever has nothing yet comes first, otherwise it's added on top of what was typed.
+    const zeroMembers = this.selectedIds.filter((id) => (bpsMap.get(id) ?? 0) === 0);
+    const targets = zeroMembers.length > 0 ? zeroMembers : this.selectedIds;
+    const shares = computeEqualShares(remainingBps, targets);
     const next = { ...this.pctInputs };
-    for (const id of zeroMembers) next[id] = formatBpsToPercentString(shares.get(id) ?? 0);
+    for (const id of targets) {
+      next[id] = formatBpsToPercentString((bpsMap.get(id) ?? 0) + (shares.get(id) ?? 0));
+    }
     this.pctInputs = next;
   }
 

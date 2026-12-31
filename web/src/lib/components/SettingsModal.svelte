@@ -198,8 +198,12 @@
       el.style.opacity = '0';
       document.body.appendChild(el);
       el.select();
-      document.execCommand('copy');
+      const copied = document.execCommand('copy');
       document.body.removeChild(el);
+      if (!copied) {
+        toast.error('Could not copy the token. Select it and copy it yourself.');
+        return;
+      }
     }
     copiedToken = true;
     tokenSaved = true;

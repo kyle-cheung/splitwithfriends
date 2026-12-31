@@ -16,6 +16,7 @@
   import { canShare, shareLink } from '../share';
   import { keepSheetOpen, onPlacementChange, placePopover } from '../overlays/popover';
   import { useOverlay } from '../overlays/stack.svelte';
+  import { mobileViewport } from '../overlays/viewport';
 
   interface Props {
     open: boolean;
@@ -586,7 +587,7 @@
   size="md"
   mobile="sheet"
   dirty={allNamesToSubmit.length > 0}
-  busy={addingMember}
+  busy={addingMember || rotating}
 >
   <div class="inv-content">
     {#if errorMessage}
@@ -702,7 +703,7 @@
           <input
             bind:this={placeholderInputEl}
             id="inv-placeholder-input"
-            data-autofocus
+            data-autofocus={mobileViewport.current ? undefined : ''}
             class="chip-inline-input"
             type="text"
             bind:value={placeholderName}
@@ -845,7 +846,7 @@
   </div>
 
   {#snippet footer({ close })}
-    <button type="button" class="btn" disabled={addingMember} onclick={close}>Done</button>
+    <button type="button" class="btn" disabled={addingMember || rotating} onclick={close}>Done</button>
   {/snippet}
 </Modal>
 

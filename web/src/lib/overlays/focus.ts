@@ -3,13 +3,17 @@ const TEXT_FIELD =
 const ANYTHING =
   'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
-/** Focus what a dialog should start on: its `data-autofocus`, then its first text field, then anything. */
-export function focusInitial(dialog: HTMLElement, bodySelector: string): void {
-  const target =
-    dialog.querySelector<HTMLElement>('[data-autofocus]:not([disabled]):not([tabindex="-1"])') ??
-    dialog.querySelector(bodySelector)?.querySelector<HTMLElement>(TEXT_FIELD) ??
-    dialog.querySelector<HTMLElement>(ANYTHING) ??
-    dialog;
+/**
+ * Focus what a dialog should start on: its `data-autofocus`, then its first text field, then anything.
+ * Without a `bodySelector` it's `data-autofocus` or the dialog itself, so a phone keyboard rises only if asked for.
+ */
+export function focusInitial(dialog: HTMLElement, bodySelector: string | null): void {
+  const chosen = dialog.querySelector<HTMLElement>('[data-autofocus]:not([disabled]):not([tabindex="-1"])');
+  const fallback = bodySelector
+    ? (dialog.querySelector(bodySelector)?.querySelector<HTMLElement>(TEXT_FIELD) ??
+      dialog.querySelector<HTMLElement>(ANYTHING))
+    : null;
+  const target = chosen ?? fallback ?? dialog;
   target.focus({ preventScroll: true });
 }
 

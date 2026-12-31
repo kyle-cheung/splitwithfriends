@@ -135,7 +135,7 @@
   $effect(() => {
     if (!open || !untrack(() => autoFocus)) return;
     const previous = document.activeElement as HTMLElement | null;
-    untrack(() => panelEl && focusInitial(panelEl, '[data-sheet-body]'));
+    untrack(() => panelEl && focusInitial(panelEl, asDialog ? '[data-sheet-body]' : null));
     return () => previous?.focus?.({ preventScroll: true });
   });
 
