@@ -1,4 +1,28 @@
 /*
+ * Disable double-tap-to-zoom on touchscreens while keeping panning and
+ * deliberate two-finger pinch-zoom. Set on both root elements (covering gaps
+ * between controls) and interactive controls (WebKit does not reliably apply
+ * an ancestor's touch-action to rapid taps on buttons or role="button" rows).
+ * `:where` keeps zero specificity so component rules like `touch-action:
+ * pinch-zoom` on sheet drag handles always win.
+ */
+:where(
+  html,
+  body,
+  button,
+  a,
+  [role='button'],
+  [role='option'],
+  [role='menuitem'],
+  [role='tab'],
+  label,
+  input,
+  textarea
+) {
+  touch-action: manipulation;
+}
+
+/*
  * iOS zooms the page when a focused text field is under 16px. Component styles
  * set 11.5-15px and would beat any ordinary global rule, so this one is
  * !important. It keys off the primary pointer, not width: a phone in landscape
