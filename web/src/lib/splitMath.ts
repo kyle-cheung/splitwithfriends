@@ -16,8 +16,9 @@ export function formatBpsToPercentString(bps: number): string {
   return val.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
 }
 
+/** A comma is a decimal point here: some phone keypads have no other, and no share needs a thousands separator. */
 export function parsePercentToBps(raw: string): number | null {
-  const cleaned = raw.trim().replace(/%/g, '').replace(/,/g, '');
+  const cleaned = raw.trim().replace(/%/g, '').replace(/,/g, '.');
   if (!cleaned) return 0;
   if (!/^\d*(\.\d*)?$/.test(cleaned)) return null;
   const num = Number(cleaned);

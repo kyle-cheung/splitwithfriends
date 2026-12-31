@@ -198,6 +198,21 @@ test('untouched exact shares follow the amount; edited ones stay put', async ({ 
   expect(total(sent.splits)).toBe(10000);
 });
 
+test('"Split the rest" adds to typed percentages, and a comma works as a decimal point', async ({ page, api }) => {
+  await start(page, api, { splitType: 'percentage', friends: ['Jay', 'Eric'] });
+  await title(page).fill('Groceries');
+  await amount(page).fill('100');
+  await split(page).click();
+  await share(page, 'Jay').fill('60');
+  await share(page, 'Eric').fill('20');
+  await share(page, 'Alex Tester').fill('9,5');
+  await expect(page.getByRole('status').filter({ hasText: '10.5% left' })).toBeVisible();
+  await page.getByRole('button', { name: 'Split the rest' }).click();
+  await expect(share(page, 'Jay')).toHaveValue('63.5');
+  await expect(share(page, 'Eric')).toHaveValue('23.5');
+  await expect(share(page, 'Alex Tester')).toHaveValue('13');
+});
+
 for (const [currency, typed, minor] of [
   ['VND', '1850003', 1850003],
   ['JPY', '1001', 1001],
