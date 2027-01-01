@@ -653,7 +653,9 @@ test.describe('itemized', () => {
     await itemRow(details, 'Grilled squid').getByRole('button', { name: /^Jay · tap to add/ }).click();
     await expect(bar).toContainText('2 unsaved changes');
     expect(await top(tax)).toBeCloseTo(openTax, 0);
-    await bar.getByRole('button', { name: 'Discard' }).click();
+    // Tapped in place: click() first scrolls the button clear of the sheet's scroll-padding, which a finger doesn't.
+    const discard = (await bar.getByRole('button', { name: 'Discard' }).boundingBox())!;
+    await page.touchscreen.tap(discard.x + discard.width / 2, discard.y + discard.height / 2);
     await expect(bar).toBeHidden();
     expect(await top(tax)).toBeCloseTo(originalTax, 0);
   });
