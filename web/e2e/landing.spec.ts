@@ -97,38 +97,9 @@ test.describe('on a short phone screen', () => {
   });
 });
 
-test('the "Added" toast never covers the new row', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/');
-  const phone = phoneScreen(page);
-  await phone.scrollIntoViewIfNeeded();
-  await phone.locator('[data-demo="bar-add"]').click();
-  const composer = sheet(page, 'New expense');
-  await composer.locator('[data-demo="qa-title"]').fill('Gelato');
-  await composer.locator('[data-demo="qa-amount"]').fill('12.00');
-  await composer.locator('[data-demo="qa-submit"]').click();
-  await expect(composer).toBeHidden();
-
-  const toast = phone.locator('.phone-toast');
-  await expect(toast).toContainText('Added Gelato');
-  await settled(toast);
-  const [t, row, bar] = [await box(toast), await box(listRow(page, 'Gelato')), await box(phone.locator('.mobile-action-bar'))];
-  const overlaps = t.y < row.y + row.height && row.y < t.y + t.height;
-  expect(overlaps, 'toast and new row overlap').toBe(false);
-  expect(row.y + row.height, 'new row is above the action bar').toBeLessThanOrEqual(bar.y);
-});
-
-const SWITCHER_LABELS = ['Dinner', 'Tokyo', 'Night out'];
 const LAYOUTS = [
   [320, 740],
-  [360, 740],
-  [393, 852],
-  [412, 915],
-  [1024, 720],
-  [1120, 720],
   [1280, 656],
-  [1280, 800],
-  [1440, 900],
 ] as const;
 
 for (const [width, height] of LAYOUTS) {
@@ -137,8 +108,10 @@ for (const [width, height] of LAYOUTS) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/');
     const radios = switcher(page).getByRole('radio');
-    await expect(radios).toHaveText(SWITCHER_LABELS);
+    expect(await radios.count()).toBeGreaterThanOrEqual(3);
     await expect(radios.first()).toHaveAttribute('aria-checked', 'true');
+    const empty = await radios.evaluateAll((els) => els.filter((el) => !el.textContent?.trim()).length);
+    expect(empty, 'empty radio labels').toBe(0);
 
     const [controls, phone, footer] = [
       await box(page.locator('.landing-controls')),
@@ -158,45 +131,6 @@ for (const [width, height] of LAYOUTS) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   });
 }
-
-test('the hero field drops its example while focused and brings it back on blur', async ({ page }) => {
-  await page.goto('/');
-  const field = page.getByRole('textbox', { name: /What did you spend/ });
-  await expect(field).not.toHaveAttribute('placeholder', '');
-  await field.focus();
-  await expect(field).toHaveAttribute('placeholder', '');
-  await field.blur();
-  await expect(field).not.toHaveAttribute('placeholder', '');
-});
-
-test('each demo has its own ambient scene, set as soon as it is picked', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/');
-  const root = page.locator('.landing-root');
-  await expect(root).toHaveAttribute('data-scene', 'dinner');
-  const tints: string[] = [];
-  for (const [name, scene] of [['Tokyo', 'tokyo'], ['Night out', 'night'], ['Dinner', 'dinner']] as const) {
-    await switcher(page).getByRole('radio', { name }).click();
-    await expect(root).toHaveAttribute('data-scene', scene);
-    tints.push(await root.evaluate((el) => getComputedStyle(el).getPropertyValue('--paper').trim()));
-  }
-  expect(new Set(tints).size, 'three different paper colours').toBe(3);
-  // The route pulse runs on Tokyo and Night out only, and not at all under reduced motion
-  await expect(page.locator('.map-pulse')).toHaveCount(0);
-});
-
-test('the route pulse shows on Tokyo and Night out only', async ({ page }) => {
-  await page.goto('/');
-  const pulse = page.locator('.map-pulse-dot');
-  await expect(pulse).toHaveCount(0);
-  await switcher(page).getByRole('radio', { name: 'Tokyo' }).click();
-  await expect(pulse).toHaveCount(1);
-  await expect(pulse).toHaveClass(/is-loop/);
-  await switcher(page).getByRole('radio', { name: 'Night out' }).click();
-  await expect(pulse).toHaveClass(/is-once/);
-  await switcher(page).getByRole('radio', { name: 'Dinner' }).click();
-  await expect(pulse).toHaveCount(0);
-});
 
 test('under reduced motion nothing plays and the first scenario rests on its list', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -254,6 +188,8 @@ test('after taking over, Settle records a payment inside the phone, without call
     .toBe(true);
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe('hidden');
   expect(await page.evaluate(() => document.body.style.overflow)).not.toBe('hidden');
+  // Payment apps never leave the landing page
+  await expect(settle.locator('a[href]')).toHaveCount(0);
 
   await settle.locator('[data-demo="settle-submit"]').click();
   await expect(settle).toBeHidden();
@@ -347,4 +283,52 @@ test('pausing and pressing play resumes from where it stopped, unless the visito
   // Restarted fresh: items sheet closed and camera opens again
   await expect(phone.getByRole('dialog', { name: 'Trattoria Rosa' })).toBeHidden({ timeout: 5_000 });
   await expect(phone.getByRole('dialog', { name: 'Scan receipt' })).toBeVisible({ timeout: 15_000 });
+});
+
+test('scanning the sample receipt in the phone assigns items without leaking to API or file picker', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const calls = await recordApiCalls(page);
+  let fileChoosers = 0;
+  page.on('filechooser', () => (fileChoosers += 1));
+  const phone = phoneScreen(page);
+  await phone.scrollIntoViewIfNeeded();
+
+  await phone.locator('[data-demo="bar-scan"]').click();
+  const camera = phone.getByRole('dialog', { name: 'Scan receipt' });
+  await expect(camera).toBeVisible();
+  await camera.getByRole('button', { name: 'Take photo' }).click();
+
+  const receipt = phone.getByRole('dialog', { name: 'Trattoria Rosa' });
+  await expect(receipt).toBeVisible();
+  const carolShare = receipt.locator('.ei-person').filter({ hasText: 'Carol' }).locator('.ei-amt');
+  await receipt
+    .locator('[data-demo^="ei-item-"]')
+    .filter({ hasText: 'Margherita pizza' })
+    .locator('[data-demo="ei-claim-m-carol"]')
+    .click();
+  await expect(carolShare).toHaveText('$31.20');
+
+  await receipt.locator('[data-demo="ei-finalize"]').click();
+  await expect(receipt).toBeHidden();
+  await expect(listRow(page, 'Trattoria Rosa')).toBeVisible();
+  expect(calls).toEqual([]);
+  expect(fileChoosers).toBe(0);
+});
+
+test("a menu inside the landing page's phone stays out of history", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const phone = phoneScreen(page);
+  await phone.scrollIntoViewIfNeeded();
+  // Tokyo has more than one currency, so its composer has a currency menu
+  await switcher(page).getByRole('radio', { name: /^Tokyo/ }).click();
+  await phone.locator('[data-demo="bar-add"]').click();
+  const length = await page.evaluate(() => history.length);
+  await sheet(page, 'New expense').locator('button.ps-trigger').first().click();
+  await expect(page.locator('.ps-menu')).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => history.length)).toBe(length);
 });

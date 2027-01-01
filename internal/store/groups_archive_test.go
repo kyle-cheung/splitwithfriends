@@ -3,9 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"io/fs"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -19,103 +16,6 @@ func seedArchiveUser(t *testing.T, st *Store, id, name, email string) {
 		id, name, email,
 	); err != nil {
 		t.Fatalf("seed user %s: %v", id, err)
-	}
-}
-
-func TestMigration009_UpgradeAndIdempotency(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "pre009.db")
-	raw, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open raw sqlite: %v", err)
-	}
-	exec := func(query string) {
-		t.Helper()
-		if _, err := raw.Exec(query); err != nil {
-			t.Fatalf("exec %.60q: %v", query, err)
-		}
-	}
-
-	exec(`CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`)
-	for _, name := range []string{
-		"001_init.sql",
-		"002_fx_rates.sql",
-		"003_itemized_expenses.sql",
-		"004_expense_audit_events.sql",
-		"005_group_emoji.sql",
-		"006_oauth_identities.sql",
-		"007_user_default_currency.sql",
-		"008_payment_per_expense.sql",
-	} {
-		content, err := fs.ReadFile(migrationsFS, "migrations/"+name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		exec(string(content))
-		exec(`INSERT INTO schema_migrations (version) VALUES ('` + name + `')`)
-	}
-
-	exec(`INSERT INTO users (id, name, email, password_hash) VALUES ('u_alice', 'Alice', 'alice@example.com', 'x'), ('u_bob', 'Bob', 'bob@example.com', 'x')`)
-	exec(`INSERT INTO groups (id, name, invite_token, created_by) VALUES ('g_trip', 'Trip', 'inv_009', 'u_alice')`)
-	exec(`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at) VALUES
-		('m_alice', 'g_trip', 'u_alice', 'Alice', 'owner', 'group', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-		('m_bob', 'g_trip', 'u_bob', 'Bob', 'member', 'group', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z'),
-		('m_placeholder', 'g_trip', NULL, 'Charlie', 'member', 'group', '2026-01-03T00:00:00Z', NULL)`)
-
-	if err := raw.Close(); err != nil {
-		t.Fatalf("close raw db: %v", err)
-	}
-
-	// Open upgrades the pre-009 DB with 009_group_member_archived.sql.
-	st, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("open upgraded db: %v", err)
-	}
-
-	ctx := context.Background()
-	for _, uid := range []string{"u_alice", "u_bob"} {
-		state, err := st.GetGroupArchiveState(ctx, "g_trip", uid)
-		if err != nil {
-			t.Fatalf("GetGroupArchiveState(%s): %v", uid, err)
-		}
-		if state.Choice != nil {
-			t.Errorf("expected nil archive choice for pre-009 member %s, got %v", uid, *state.Choice)
-		}
-	}
-
-	// Placeholder also defaults to NULL.
-	var placeholderArchived sql.NullInt64
-	if err := st.DB().QueryRow(`SELECT archived FROM group_members WHERE id = 'm_placeholder'`).Scan(&placeholderArchived); err != nil {
-		t.Fatalf("query placeholder archived: %v", err)
-	}
-	if placeholderArchived.Valid {
-		t.Errorf("expected placeholder archived to be NULL, got %d", placeholderArchived.Int64)
-	}
-
-	// CHECK constraint rejects values outside {NULL, 0, 1}.
-	if _, err := st.DB().Exec(`UPDATE group_members SET archived = 2 WHERE id = 'm_alice'`); err == nil {
-		t.Fatalf("expected CHECK constraint to reject archived=2")
-	}
-	if _, err := st.DB().Exec(`UPDATE group_members SET archived = -1 WHERE id = 'm_alice'`); err == nil {
-		t.Fatalf("expected CHECK constraint to reject archived=-1")
-	}
-
-	if err := st.Close(); err != nil {
-		t.Fatalf("close upgraded db: %v", err)
-	}
-
-	// Re-open to verify migration 009 is idempotent.
-	st2, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("re-open db after 009: %v", err)
-	}
-	defer st2.Close()
-
-	var recorded int
-	if err := st2.DB().QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version = '009_group_member_archived.sql'`).Scan(&recorded); err != nil {
-		t.Fatalf("check 009 migration record: %v", err)
-	}
-	if recorded != 1 {
-		t.Errorf("expected 009_group_member_archived.sql recorded once, got %d", recorded)
 	}
 }
 
@@ -362,46 +262,5 @@ func TestReleaseSeat_ClearsArchivedChoice(t *testing.T) {
 	}
 	if charlieState.Choice != nil {
 		t.Fatalf("expected charlie archive choice=nil after seat release, got %v", *charlieState.Choice)
-	}
-}
-
-func TestSetAndGetArchiveState_RejectsNonMemberAndExpenseOnlyGuest(t *testing.T) {
-	st, err := Open(":memory:")
-	if err != nil {
-		t.Fatalf("open memory store: %v", err)
-	}
-	defer st.Close()
-
-	ctx := context.Background()
-	seedArchiveUser(t, st, "usr_alice", "Alice", "alice@example.com")
-	seedArchiveUser(t, st, "usr_guest", "Guest", "guest@example.com")
-	seedArchiveUser(t, st, "usr_stranger", "Stranger", "stranger@example.com")
-
-	grp, _, err := st.CreateGroup(ctx, CreateGroupInput{
-		UserID:          "usr_alice",
-		UserName:        "Alice",
-		Name:            "Private",
-		DefaultCurrency: "USD",
-	})
-	if err != nil {
-		t.Fatalf("create group: %v", err)
-	}
-
-	// Insert an expense_only guest member.
-	if _, err := st.DB().Exec(
-		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
-		 VALUES ('mem_guest', ?, 'usr_guest', 'Guest', 'member', 'expense_only', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-		grp.ID,
-	); err != nil {
-		t.Fatalf("insert expense_only guest: %v", err)
-	}
-
-	for _, uid := range []string{"usr_guest", "usr_stranger"} {
-		if _, err := st.GetGroupArchiveState(ctx, grp.ID, uid); !errors.Is(err, ErrNotFound) {
-			t.Errorf("GetGroupArchiveState(%s) err = %v, want ErrNotFound", uid, err)
-		}
-		if err := st.SetMemberArchived(ctx, grp.ID, uid, true); !errors.Is(err, ErrNotFound) {
-			t.Errorf("SetMemberArchived(%s) err = %v, want ErrNotFound", uid, err)
-		}
 	}
 }

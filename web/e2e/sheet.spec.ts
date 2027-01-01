@@ -254,7 +254,10 @@ test('a dialog keeps its form when it turns into a sheet and back', async ({ pag
   const field = page.getByLabel('Modal field');
   await field.fill('kept');
   await field.evaluate((el) => (el.dataset.same = 'yes'));
-  await expect.poll(async () => (await dialog.boundingBox())!.width).toBe(460);
+  await expect.poll(async () => bottom(await dialog.boundingBox())).toBeLessThan(700);
+  await settled(dialog);
+  const desktopWidth = Math.round((await dialog.boundingBox())!.width);
+  expect(desktopWidth).toBeLessThan(1024);
 
   await page.setViewportSize({ width: 393, height: 660 });
   await expect.poll(async () => (await dialog.boundingBox())!.width).toBe(393);
@@ -265,7 +268,7 @@ test('a dialog keeps its form when it turns into a sheet and back', async ({ pag
   await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
 
   await page.setViewportSize({ width: 1024, height: 700 });
-  await expect.poll(async () => (await dialog.boundingBox())!.width).toBe(460);
+  await expect.poll(async () => Math.round((await dialog.boundingBox())!.width)).toBe(desktopWidth);
   await expect(field).toHaveValue('kept');
   await expect(field).toHaveAttribute('data-same', 'yes');
 });

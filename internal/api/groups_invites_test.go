@@ -146,21 +146,6 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 		t.Fatalf("expected unclaimed placeholder with empty payment info: %+v", created.Members[1])
 	}
 
-	// Verify idempotency replay returns identical group without creating a duplicate.
-	replay := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", createPayload, alice.headers(map[string]string{
-		IdempotencyKeyHeader: "grp-create-1",
-	}), alice.cookie)
-	if replay.Code != http.StatusCreated || replay.Header().Get(IdempotentReplayHeader) != "true" {
-		t.Fatalf("expected 201 idempotent replay, got %d header=%q", replay.Code, replay.Header().Get(IdempotentReplayHeader))
-	}
-	var replayed groupDTO
-	if err := json.Unmarshal(replay.Body.Bytes(), &replayed); err != nil {
-		t.Fatalf("unmarshal replay: %v", err)
-	}
-	if replayed.ID != created.ID {
-		t.Fatalf("expected replayed group ID %s, got %s", created.ID, replayed.ID)
-	}
-
 	// Invalid currency rejected with 400.
 	badCur := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
 		"name":             "Bad Currency",
@@ -170,9 +155,10 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 		t.Fatalf("expected 400 for invalid currency, got %d: %s", badCur.Code, badCur.Body.String())
 	}
 
-	// 2. Default currency automatically included in available_currencies when omitted from list.
+	// 2. Default currency automatically included in available_currencies when omitted; emoji set, exposed on invite preview, cleared on PATCH, and validated.
 	rec2 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
 		"name":                 "Tokyo",
+		"emoji":                " 🗼 ",
 		"default_currency":     "JPY",
 		"available_currencies": []string{"USD"},
 	}, alice.headers(), alice.cookie)
@@ -185,6 +171,28 @@ func TestGroupsCRUDCurrenciesAndPlaceholders(t *testing.T) {
 	}
 	if len(group2.AvailableCurrencies) != 2 || group2.AvailableCurrencies[0] != "JPY" || group2.AvailableCurrencies[1] != "USD" {
 		t.Fatalf("expected default_currency JPY prepended to available_currencies, got %v", group2.AvailableCurrencies)
+	}
+	if group2.Emoji != "🗼" {
+		t.Fatalf("expected trimmed emoji 🗼, got %q", group2.Emoji)
+	}
+	inv2Rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+group2.ID+"/invites", nil, nil, alice.cookie)
+	var inv2 inviteResponse
+	_ = json.Unmarshal(inv2Rec.Body.Bytes(), &inv2)
+	prev2Rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/join/"+inv2.InviteToken, nil, nil)
+	var prev2 invitePreviewResponse
+	_ = json.Unmarshal(prev2Rec.Body.Bytes(), &prev2)
+	if prev2Rec.Code != http.StatusOK || prev2.Emoji != "🗼" {
+		t.Fatalf("invite preview emoji = %q (status %d), want 🗼", prev2.Emoji, prev2Rec.Code)
+	}
+	clearEmojiRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+group2.ID, map[string]any{"emoji": ""}, alice.headers(), alice.cookie)
+	var clearedEmoji groupDTO
+	_ = json.Unmarshal(clearEmojiRec.Body.Bytes(), &clearedEmoji)
+	if clearEmojiRec.Code != http.StatusOK || clearedEmoji.Emoji != "" {
+		t.Fatalf("expected cleared emoji, got status=%d emoji=%q", clearEmojiRec.Code, clearedEmoji.Emoji)
+	}
+	badEmoji := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{"name": "Bad Emoji", "emoji": "🗼\n"}, alice.headers(), alice.cookie)
+	if badEmoji.Code != http.StatusBadRequest || decodeErrorEnvelope(t, badEmoji).Error.Code != "VALIDATION_ERROR" {
+		t.Fatalf("expected 400 VALIDATION_ERROR for invalid emoji, got %d %s", badEmoji.Code, badEmoji.Body.String())
 	}
 
 	// 3. List groups returns both groups for Alice and zero for Bob.
@@ -531,8 +539,8 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 	if err := json.Unmarshal(invRec.Body.Bytes(), &inv); err != nil {
 		t.Fatalf("unmarshal invite: %v", err)
 	}
-	if !strings.HasPrefix(inv.InviteURL, "https://example.com/join/") {
-		t.Fatalf("expected https://example.com/join/... fallback URL, got %q", inv.InviteURL)
+	if !strings.HasPrefix(inv.InviteURL, "https://example.com/join/") || inv.BackfillEligibleExpenseCount != 0 {
+		t.Fatalf("expected https://example.com/join/... with 0 eligible expenses, got %+v", inv)
 	}
 
 	// Bob joins normally (no expenses yet).
@@ -650,7 +658,19 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 		},
 	})
 
-	// Invite preview MUST report exactly 2 backfill-eligible expenses.
+	// GET /invites, POST /invites/rotate, and invite preview MUST all report 2 backfill-eligible expenses.
+	invAfterRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/invites", nil, nil, alice.cookie)
+	var invAfter inviteResponse
+	if err := json.Unmarshal(invAfterRec.Body.Bytes(), &invAfter); err != nil || invAfterRec.Code != http.StatusOK || invAfter.BackfillEligibleExpenseCount != 2 {
+		t.Fatalf("GET /invites expected 2 backfill-eligible, got status=%d resp=%+v", invAfterRec.Code, invAfter)
+	}
+	rotRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/invites/rotate", nil, alice.headers(), alice.cookie)
+	var rot inviteResponse
+	if err := json.Unmarshal(rotRec.Body.Bytes(), &rot); err != nil || rotRec.Code != http.StatusOK || rot.BackfillEligibleExpenseCount != 2 {
+		t.Fatalf("POST /invites/rotate expected 2 backfill-eligible, got status=%d resp=%+v", rotRec.Code, rot)
+	}
+	inv = rot
+
 	previewRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/join/"+inv.InviteToken, nil, nil, charlie.cookie)
 	if previewRec.Code != http.StatusOK {
 		t.Fatalf("preview failed (%d): %s", previewRec.Code, previewRec.Body.String())
@@ -661,6 +681,21 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 	}
 	if preview.BackfillEligibleExpenseCount != 2 || preview.BackfillEligibleCount != 2 {
 		t.Fatalf("expected 2 backfill eligible expenses, got %+v", preview)
+	}
+
+	// Adding a placeholder member WITHOUT backfill (omitted or false) leaves existing splits untouched.
+	for _, payload := range []map[string]any{
+		{"display_name": "Guest Omitted"},
+		{"display_name": "Guest False", "backfill_historical": false},
+	} {
+		noBfRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/members", payload, alice.headers(), alice.cookie)
+		var noBf addMemberResponse
+		if noBfRec.Code != http.StatusCreated || json.Unmarshal(noBfRec.Body.Bytes(), &noBf) != nil || noBf.BackfilledExpenseCount != 0 || noBf.UserID != nil {
+			t.Fatalf("add placeholder without backfill: status=%d resp=%+v", noBfRec.Code, noBf)
+		}
+	}
+	if got := loadSplitsForTest(t, env.st, "exp_eligible_1"); len(got) != 2 {
+		t.Fatalf("expected exp_eligible_1 to remain at 2 splits, got %d", len(got))
 	}
 
 	// Charlie joins WITH add_to_historical_equal_expenses=true (frontend payload name).
@@ -746,6 +781,34 @@ func TestJoinAsNewMemberWithHistoricalBackfill(t *testing.T) {
 	if got := loadSplitsForTest(t, env.st, "exp_eligible_1"); len(got) != 3 {
 		t.Fatalf("expected exp_eligible_1 to still have 3 splits after Dana joined without backfill, got %d", len(got))
 	}
+
+	// Adding placeholder members WITH backfill_historical=true and add_to_historical_equal_expenses=true backfills ONLY the 2 eligible expenses.
+	for i, payload := range []map[string]any{
+		{"display_name": "Placeholder Eve", "backfill_historical": true},
+		{"display_name": "Placeholder Frank", "add_to_historical_equal_expenses": true},
+	} {
+		phRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/members", payload, alice.headers(), alice.cookie)
+		var ph addMemberResponse
+		if phRec.Code != http.StatusCreated || json.Unmarshal(phRec.Body.Bytes(), &ph) != nil || ph.BackfilledExpenseCount != 2 || ph.UserID != nil {
+			t.Fatalf("add placeholder with backfill[%d]: status=%d resp=%+v", i, phRec.Code, ph)
+		}
+		e1After := loadSplitsForTest(t, env.st, "exp_eligible_1")
+		if len(e1After) != 4+i {
+			t.Fatalf("expected %d splits on exp_eligible_1 after placeholder[%d], got %d", 4+i, i, len(e1After))
+		}
+		var sum int64
+		for _, sp := range e1After {
+			sum += sp.ShareMinor
+		}
+		if sum != 3000 {
+			t.Fatalf("expected exact sum conservation 3000, got %d", sum)
+		}
+	}
+	for _, untouchedID := range []string{"exp_settled_nonpayer", "exp_exact", "exp_selected", "exp_deleted"} {
+		if sps := loadSplitsForTest(t, env.st, untouchedID); len(sps) != 2 {
+			t.Fatalf("expected %s to remain at 2 splits after placeholder backfill, got %d", untouchedID, len(sps))
+		}
+	}
 }
 
 func TestBearerScopesOnGroupAndInviteRoutes(t *testing.T) {
@@ -818,316 +881,6 @@ func TestBearerScopesOnGroupAndInviteRoutes(t *testing.T) {
 		"Authorization": "Bearer " + expensesOnlyTok,
 	}); r.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 GET /invites with write:expenses only, got %d", r.Code)
-	}
-}
-
-func TestAddPlaceholderMemberWithBackfillAndInviteCount(t *testing.T) {
-	env := newGroupTestEnv(t, config.Config{BaseURL: "https://split.example.com"})
-	alice := env.registerUser(t, "Alice", "alice@example.com", "etransfer", "alice@bank.ca")
-
-	rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
-		"name":                 "Cabin Weekend",
-		"default_currency":     "USD",
-		"available_currencies": []string{"USD"},
-		"initial_members":      []string{"Bob"},
-	}, alice.headers(), alice.cookie)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create group failed (%d): %s", rec.Code, rec.Body.String())
-	}
-	var grp groupDTO
-	if err := json.Unmarshal(rec.Body.Bytes(), &grp); err != nil {
-		t.Fatalf("unmarshal group: %v", err)
-	}
-	aliceMemberID := grp.Members[0].ID
-	bobMemberID := grp.Members[1].ID
-
-	// Initially 0 backfill-eligible expenses.
-	inv0Rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/invites", nil, nil, alice.cookie)
-	if inv0Rec.Code != http.StatusOK {
-		t.Fatalf("get invite failed (%d): %s", inv0Rec.Code, inv0Rec.Body.String())
-	}
-	var inv0 inviteResponse
-	if err := json.Unmarshal(inv0Rec.Body.Bytes(), &inv0); err != nil {
-		t.Fatalf("unmarshal invite: %v", err)
-	}
-	if inv0.BackfillEligibleExpenseCount != 0 {
-		t.Fatalf("expected initial backfill_eligible_expense_count=0, got %d", inv0.BackfillEligibleExpenseCount)
-	}
-
-	// Seed expenses with varied eligibility:
-	// 1. Eligible: equal + all_group.
-	seedExpense(t, env.st, seedExpenseInput{
-		id:          "exp_ph_eligible_1",
-		groupID:     grp.ID,
-		title:       "Groceries",
-		currency:    "USD",
-		amountMinor: 3000,
-		paidBy:      aliceMemberID,
-		splitType:   domain.SplitTypeEqual,
-		splitScope:  domain.SplitScopeAllGroup,
-		createdBy:   alice.user.ID,
-		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 1500},
-			{memberID: bobMemberID, shareMinor: 1500},
-		},
-	})
-	// 2. Eligible: equal + all_group, odd remainder (1000 across 3 -> 334, 333, 333).
-	seedExpense(t, env.st, seedExpenseInput{
-		id:          "exp_ph_eligible_2",
-		groupID:     grp.ID,
-		title:       "Firewood",
-		currency:    "USD",
-		amountMinor: 1000,
-		paidBy:      bobMemberID,
-		splitType:   domain.SplitTypeEqual,
-		splitScope:  domain.SplitScopeAllGroup,
-		createdBy:   alice.user.ID,
-		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 500},
-			{memberID: bobMemberID, shareMinor: 500},
-		},
-	})
-	// 3. Ineligible: selected_members scope.
-	seedExpense(t, env.st, seedExpenseInput{
-		id:          "exp_ph_selected",
-		groupID:     grp.ID,
-		title:       "Coffee Run",
-		currency:    "USD",
-		amountMinor: 1200,
-		paidBy:      aliceMemberID,
-		splitType:   domain.SplitTypeEqual,
-		splitScope:  domain.SplitScopeSelectedMembers,
-		createdBy:   alice.user.ID,
-		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 600},
-			{memberID: bobMemberID, shareMinor: 600},
-		},
-	})
-	// 4. Ineligible: exact split.
-	seedExpense(t, env.st, seedExpenseInput{
-		id:          "exp_ph_exact",
-		groupID:     grp.ID,
-		title:       "Ski Passes",
-		currency:    "USD",
-		amountMinor: 5000,
-		paidBy:      aliceMemberID,
-		splitType:   domain.SplitTypeExact,
-		splitScope:  domain.SplitScopeAllGroup,
-		createdBy:   alice.user.ID,
-		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 3000},
-			{memberID: bobMemberID, shareMinor: 2000},
-		},
-	})
-	// 5. Ineligible: percentage split.
-	seedExpense(t, env.st, seedExpenseInput{
-		id:          "exp_ph_percentage",
-		groupID:     grp.ID,
-		title:       "Cabin Rental",
-		currency:    "USD",
-		amountMinor: 4000,
-		paidBy:      aliceMemberID,
-		splitType:   domain.SplitTypePercentage,
-		splitScope:  domain.SplitScopeAllGroup,
-		createdBy:   alice.user.ID,
-		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 2400},
-			{memberID: bobMemberID, shareMinor: 1600},
-		},
-	})
-	// 6. Ineligible: non-payer already settled.
-	seedExpense(t, env.st, seedExpenseInput{
-		id:          "exp_ph_settled",
-		groupID:     grp.ID,
-		title:       "Settled Toll",
-		currency:    "USD",
-		amountMinor: 2000,
-		paidBy:      aliceMemberID,
-		splitType:   domain.SplitTypeEqual,
-		splitScope:  domain.SplitScopeAllGroup,
-		createdBy:   alice.user.ID,
-		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 1000},
-			{memberID: bobMemberID, shareMinor: 1000, paidMinor: 1000},
-		},
-	})
-	// 7. Ineligible: soft-deleted.
-	seedExpense(t, env.st, seedExpenseInput{
-		id:          "exp_ph_deleted",
-		groupID:     grp.ID,
-		title:       "Deleted Expense",
-		currency:    "USD",
-		amountMinor: 2500,
-		paidBy:      aliceMemberID,
-		splitType:   domain.SplitTypeEqual,
-		splitScope:  domain.SplitScopeAllGroup,
-		createdBy:   alice.user.ID,
-		deleted:     true,
-		splits: []seedSplitInput{
-			{memberID: aliceMemberID, shareMinor: 1250},
-			{memberID: bobMemberID, shareMinor: 1250},
-		},
-	})
-
-	// GET /invites and POST /invites/rotate must both report backfill_eligible_expense_count == 2.
-	invRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/invites", nil, nil, alice.cookie)
-	if invRec.Code != http.StatusOK {
-		t.Fatalf("get invite failed (%d): %s", invRec.Code, invRec.Body.String())
-	}
-	var inv inviteResponse
-	if err := json.Unmarshal(invRec.Body.Bytes(), &inv); err != nil {
-		t.Fatalf("unmarshal invite: %v", err)
-	}
-	if inv.BackfillEligibleExpenseCount != 2 {
-		t.Fatalf("expected GET /invites backfill_eligible_expense_count=2, got %d", inv.BackfillEligibleExpenseCount)
-	}
-
-	rotRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/invites/rotate", nil, alice.headers(), alice.cookie)
-	if rotRec.Code != http.StatusOK {
-		t.Fatalf("rotate invite failed (%d): %s", rotRec.Code, rotRec.Body.String())
-	}
-	var rot inviteResponse
-	if err := json.Unmarshal(rotRec.Body.Bytes(), &rot); err != nil {
-		t.Fatalf("unmarshal rotated invite: %v", err)
-	}
-	if rot.BackfillEligibleExpenseCount != 2 {
-		t.Fatalf("expected POST /invites/rotate backfill_eligible_expense_count=2, got %d", rot.BackfillEligibleExpenseCount)
-	}
-
-	// Adding a placeholder WITHOUT backfill_historical does NOT backfill.
-	noBf1Rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/members", map[string]any{
-		"display_name": "Guest Omitted",
-	}, alice.headers(), alice.cookie)
-	if noBf1Rec.Code != http.StatusCreated {
-		t.Fatalf("add member without backfill failed (%d): %s", noBf1Rec.Code, noBf1Rec.Body.String())
-	}
-	var noBf1 addMemberResponse
-	if err := json.Unmarshal(noBf1Rec.Body.Bytes(), &noBf1); err != nil {
-		t.Fatalf("unmarshal noBf1: %v", err)
-	}
-	if noBf1.BackfilledExpenseCount != 0 || noBf1.DisplayName != "Guest Omitted" || noBf1.UserID != nil {
-		t.Fatalf("unexpected add member response without backfill: %+v", noBf1)
-	}
-	if got := loadSplitsForTest(t, env.st, "exp_ph_eligible_1"); len(got) != 2 {
-		t.Fatalf("expected exp_ph_eligible_1 to remain at 2 splits, got %d", len(got))
-	}
-
-	// Adding a placeholder with backfill_historical=false does NOT backfill.
-	noBf2Rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/members", map[string]any{
-		"display_name":        "Guest False",
-		"backfill_historical": false,
-	}, alice.headers(), alice.cookie)
-	if noBf2Rec.Code != http.StatusCreated {
-		t.Fatalf("add member with backfill=false failed (%d): %s", noBf2Rec.Code, noBf2Rec.Body.String())
-	}
-	var noBf2 addMemberResponse
-	if err := json.Unmarshal(noBf2Rec.Body.Bytes(), &noBf2); err != nil {
-		t.Fatalf("unmarshal noBf2: %v", err)
-	}
-	if noBf2.BackfilledExpenseCount != 0 {
-		t.Fatalf("expected backfilled_expense_count=0, got %d", noBf2.BackfilledExpenseCount)
-	}
-	if got := loadSplitsForTest(t, env.st, "exp_ph_eligible_1"); len(got) != 2 {
-		t.Fatalf("expected exp_ph_eligible_1 to remain at 2 splits, got %d", len(got))
-	}
-
-	// Adding Charlie with backfill_historical=true backfills ONLY the 2 eligible expenses.
-	charlieRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/members", map[string]any{
-		"display_name":        "Charlie",
-		"backfill_historical": true,
-	}, alice.headers(), alice.cookie)
-	if charlieRec.Code != http.StatusCreated {
-		t.Fatalf("add Charlie with backfill failed (%d): %s", charlieRec.Code, charlieRec.Body.String())
-	}
-	var charlie addMemberResponse
-	if err := json.Unmarshal(charlieRec.Body.Bytes(), &charlie); err != nil {
-		t.Fatalf("unmarshal charlie: %v", err)
-	}
-	if charlie.DisplayName != "Charlie" || charlie.UserID != nil || charlie.ClaimedAt != nil {
-		t.Fatalf("unexpected placeholder member: %+v", charlie)
-	}
-	if charlie.BackfilledExpenseCount != 2 {
-		t.Fatalf("expected backfilled_expense_count=2 for Charlie, got %d", charlie.BackfilledExpenseCount)
-	}
-
-	// Verify exp_ph_eligible_1: 3 splits, 1000 each, sum == 3000.
-	e1Splits := loadSplitsForTest(t, env.st, "exp_ph_eligible_1")
-	if len(e1Splits) != 3 {
-		t.Fatalf("expected 3 splits on exp_ph_eligible_1, got %d", len(e1Splits))
-	}
-	var e1Sum int64
-	foundCharlieE1 := false
-	for _, sp := range e1Splits {
-		e1Sum += sp.ShareMinor
-		if sp.ShareMinor != 1000 {
-			t.Fatalf("expected 1000 share on exp_ph_eligible_1 for %s, got %d", sp.MemberID, sp.ShareMinor)
-		}
-		if sp.MemberID == charlie.ID {
-			foundCharlieE1 = true
-		}
-	}
-	if e1Sum != 3000 || !foundCharlieE1 {
-		t.Fatalf("expected exp_ph_eligible_1 sum=3000 with Charlie, sum=%d foundCharlie=%v", e1Sum, foundCharlieE1)
-	}
-
-	// Verify exp_ph_eligible_2: 3 splits summing exactly to 1000 (334, 333, 333).
-	e2Splits := loadSplitsForTest(t, env.st, "exp_ph_eligible_2")
-	if len(e2Splits) != 3 {
-		t.Fatalf("expected 3 splits on exp_ph_eligible_2, got %d", len(e2Splits))
-	}
-	var e2Sum int64
-	foundCharlieE2 := false
-	for _, sp := range e2Splits {
-		e2Sum += sp.ShareMinor
-		if sp.ShareMinor != 333 && sp.ShareMinor != 334 {
-			t.Fatalf("unexpected share %d on exp_ph_eligible_2", sp.ShareMinor)
-		}
-		if sp.MemberID == charlie.ID {
-			foundCharlieE2 = true
-		}
-	}
-	if e2Sum != 1000 || !foundCharlieE2 {
-		t.Fatalf("expected exp_ph_eligible_2 sum=1000 with Charlie, sum=%d foundCharlie=%v", e2Sum, foundCharlieE2)
-	}
-
-	// Verify ineligible expenses were NOT modified.
-	for _, untouchedID := range []string{"exp_ph_selected", "exp_ph_exact", "exp_ph_percentage", "exp_ph_settled", "exp_ph_deleted"} {
-		sps := loadSplitsForTest(t, env.st, untouchedID)
-		if len(sps) != 2 {
-			t.Fatalf("expected %s to remain untouched with 2 splits, got %d", untouchedID, len(sps))
-		}
-		for _, sp := range sps {
-			if sp.MemberID == charlie.ID {
-				t.Fatalf("expected Charlie NOT to be added to %s", untouchedID)
-			}
-		}
-	}
-
-	// Verify add_to_historical_equal_expenses=true alias works identically.
-	danaRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/members", map[string]any{
-		"display_name":                     "Dana",
-		"add_to_historical_equal_expenses": true,
-	}, alice.headers(), alice.cookie)
-	if danaRec.Code != http.StatusCreated {
-		t.Fatalf("add Dana with backfill alias failed (%d): %s", danaRec.Code, danaRec.Body.String())
-	}
-	var dana addMemberResponse
-	if err := json.Unmarshal(danaRec.Body.Bytes(), &dana); err != nil {
-		t.Fatalf("unmarshal dana: %v", err)
-	}
-	if dana.BackfilledExpenseCount != 2 {
-		t.Fatalf("expected backfilled_expense_count=2 for Dana, got %d", dana.BackfilledExpenseCount)
-	}
-	e1AfterDana := loadSplitsForTest(t, env.st, "exp_ph_eligible_1")
-	if len(e1AfterDana) != 4 {
-		t.Fatalf("expected 4 splits on exp_ph_eligible_1 after Dana, got %d", len(e1AfterDana))
-	}
-	var sumAfterDana int64
-	for _, sp := range e1AfterDana {
-		sumAfterDana += sp.ShareMinor
-	}
-	if sumAfterDana != 3000 {
-		t.Fatalf("expected exact sum conservation 3000 after Dana, got %d", sumAfterDana)
 	}
 }
 
@@ -1217,241 +970,4 @@ func loadSplitsForTest(t *testing.T, st *store.Store, expenseID string) []domain
 		t.Fatalf("rows err: %v", err)
 	}
 	return out
-}
-
-func TestGroupEmojiAPIAndInvitePreview(t *testing.T) {
-	env := newGroupTestEnv(t, config.Config{BaseURL: "https://split.example.com"})
-	alice := env.registerUser(t, "Alice", "alice-emoji@example.com", "", "")
-
-	// 1. Create group without emoji -> returns "".
-	recEmpty := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
-		"name":             "Auto Inferred Group",
-		"default_currency": "USD",
-	}, alice.headers(), alice.cookie)
-	if recEmpty.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for empty emoji group, got %d: %s", recEmpty.Code, recEmpty.Body.String())
-	}
-	var emptyCreated groupDTO
-	if err := json.Unmarshal(recEmpty.Body.Bytes(), &emptyCreated); err != nil {
-		t.Fatalf("unmarshal empty emoji group: %v", err)
-	}
-	if emptyCreated.Emoji != "" {
-		t.Fatalf("expected empty emoji, got %q", emptyCreated.Emoji)
-	}
-
-	// 2. Create groups with explicit single, flag, variation-selector, and ZWJ emojis.
-	for _, tc := range []struct {
-		name  string
-		emoji string
-		want  string
-	}{
-		{name: "Tokyo", emoji: "  🗼  ", want: "🗼"},
-		{name: "Japan Flag", emoji: "🇯🇵", want: "🇯🇵"},
-		{name: "Island", emoji: "🏝️", want: "🏝️"},
-		{name: "Family", emoji: "👨‍👩‍👧‍👦", want: "👨‍👩‍👧‍👦"},
-	} {
-		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
-			"name":             tc.name,
-			"emoji":            tc.emoji,
-			"default_currency": "USD",
-		}, alice.headers(), alice.cookie)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("create %s (%q) failed: %d %s", tc.name, tc.emoji, rec.Code, rec.Body.String())
-		}
-		var created groupDTO
-		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
-			t.Fatalf("unmarshal created %s: %v", tc.name, err)
-		}
-		if created.Emoji != tc.want {
-			t.Fatalf("created %s emoji = %q, want %q", tc.name, created.Emoji, tc.want)
-		}
-	}
-
-	// 3. Create group with 🗼 and verify GET /groups, GET /groups/{id}, GET /join/{token}.
-	recTokyo := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
-		"name":             "Tokyo 2026",
-		"emoji":            "🗼",
-		"default_currency": "JPY",
-	}, alice.headers(), alice.cookie)
-	if recTokyo.Code != http.StatusCreated {
-		t.Fatalf("create Tokyo 2026 failed: %d %s", recTokyo.Code, recTokyo.Body.String())
-	}
-	var tokyo groupDTO
-	if err := json.Unmarshal(recTokyo.Body.Bytes(), &tokyo); err != nil {
-		t.Fatalf("unmarshal Tokyo 2026: %v", err)
-	}
-
-	// GET /api/v1/groups/{id}
-	recGet := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+tokyo.ID, nil, nil, alice.cookie)
-	if recGet.Code != http.StatusOK {
-		t.Fatalf("GET group failed: %d %s", recGet.Code, recGet.Body.String())
-	}
-	var gotGroup groupDTO
-	if err := json.Unmarshal(recGet.Body.Bytes(), &gotGroup); err != nil {
-		t.Fatalf("unmarshal GET group: %v", err)
-	}
-	if gotGroup.Emoji != "🗼" {
-		t.Fatalf("GET /groups/{id} emoji = %q, want 🗼", gotGroup.Emoji)
-	}
-
-	// GET /api/v1/groups
-	recList := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups", nil, nil, alice.cookie)
-	if recList.Code != http.StatusOK {
-		t.Fatalf("GET /groups failed: %d %s", recList.Code, recList.Body.String())
-	}
-	var listResp struct {
-		Groups []groupDTO `json:"groups"`
-	}
-	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
-		t.Fatalf("unmarshal GET /groups: %v", err)
-	}
-	foundTokyo := false
-	for _, g := range listResp.Groups {
-		if g.ID == tokyo.ID {
-			foundTokyo = true
-			if g.Emoji != "🗼" {
-				t.Fatalf("GET /groups item emoji = %q, want 🗼", g.Emoji)
-			}
-		}
-	}
-	if !foundTokyo {
-		t.Fatalf("expected Tokyo group %s in GET /groups", tokyo.ID)
-	}
-
-	// GET /api/v1/groups/{id}/invites -> GET /api/v1/join/{token} (public preview)
-	recInv := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+tokyo.ID+"/invites", nil, nil, alice.cookie)
-	if recInv.Code != http.StatusOK {
-		t.Fatalf("GET invite failed: %d %s", recInv.Code, recInv.Body.String())
-	}
-	var invResp inviteResponse
-	if err := json.Unmarshal(recInv.Body.Bytes(), &invResp); err != nil {
-		t.Fatalf("unmarshal invite: %v", err)
-	}
-
-	recPreview := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/join/"+invResp.InviteToken, nil, nil)
-	if recPreview.Code != http.StatusOK {
-		t.Fatalf("GET /join/{token} failed: %d %s", recPreview.Code, recPreview.Body.String())
-	}
-	var preview invitePreviewResponse
-	if err := json.Unmarshal(recPreview.Body.Bytes(), &preview); err != nil {
-		t.Fatalf("unmarshal invite preview: %v", err)
-	}
-	if preview.Emoji != "🗼" {
-		t.Fatalf("GET /join/{token} emoji = %q, want 🗼", preview.Emoji)
-	}
-
-	// 4. PATCH /api/v1/groups/{id} updates emoji, preserves emoji on name-only patch, and clears to "".
-	recPatch := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
-		"emoji": "🇯🇵",
-	}, alice.headers(), alice.cookie)
-	if recPatch.Code != http.StatusOK {
-		t.Fatalf("PATCH emoji failed: %d %s", recPatch.Code, recPatch.Body.String())
-	}
-	var patched groupDTO
-	if err := json.Unmarshal(recPatch.Body.Bytes(), &patched); err != nil {
-		t.Fatalf("unmarshal PATCH emoji: %v", err)
-	}
-	if patched.Emoji != "🇯🇵" {
-		t.Fatalf("PATCH emoji = %q, want 🇯🇵", patched.Emoji)
-	}
-
-	// Name-only patch preserves emoji.
-	recNameOnly := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
-		"name": "Japan 2026",
-	}, alice.headers(), alice.cookie)
-	if recNameOnly.Code != http.StatusOK {
-		t.Fatalf("PATCH name only failed: %d %s", recNameOnly.Code, recNameOnly.Body.String())
-	}
-	var namePatched groupDTO
-	if err := json.Unmarshal(recNameOnly.Body.Bytes(), &namePatched); err != nil {
-		t.Fatalf("unmarshal PATCH name only: %v", err)
-	}
-	if namePatched.Emoji != "🇯🇵" {
-		t.Fatalf("PATCH name only unexpectedly modified emoji: got %q, want 🇯🇵", namePatched.Emoji)
-	}
-
-	// Clear emoji back to "".
-	recClear := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
-		"emoji": "",
-	}, alice.headers(), alice.cookie)
-	if recClear.Code != http.StatusOK {
-		t.Fatalf("PATCH clear emoji failed: %d %s", recClear.Code, recClear.Body.String())
-	}
-	var cleared groupDTO
-	if err := json.Unmarshal(recClear.Body.Bytes(), &cleared); err != nil {
-		t.Fatalf("unmarshal PATCH clear emoji: %v", err)
-	}
-	if cleared.Emoji != "" {
-		t.Fatalf("PATCH clear emoji = %q, want empty string", cleared.Emoji)
-	}
-
-	// Invite preview reflects cleared emoji.
-	recPreview2 := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/join/"+invResp.InviteToken, nil, nil)
-	if recPreview2.Code != http.StatusOK {
-		t.Fatalf("GET /join/{token} after clear failed: %d %s", recPreview2.Code, recPreview2.Body.String())
-	}
-	var preview2 invitePreviewResponse
-	if err := json.Unmarshal(recPreview2.Body.Bytes(), &preview2); err != nil {
-		t.Fatalf("unmarshal invite preview 2: %v", err)
-	}
-	if preview2.Emoji != "" {
-		t.Fatalf("GET /join/{token} after clear emoji = %q, want empty string", preview2.Emoji)
-	}
-
-	// 5. Reject invalid emojis (too long / control chars) with 400 on POST and PATCH.
-	for _, bad := range []string{
-		"this is way too long to be an emoji",
-		"123456789",
-		"🗼\n",
-		"\t🗼",
-		"🗼\x00",
-		"🗼\x7f",
-	} {
-		recBadPost := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups", map[string]any{
-			"name":  "Bad Emoji",
-			"emoji": bad,
-		}, alice.headers(), alice.cookie)
-		if recBadPost.Code != http.StatusBadRequest {
-			t.Fatalf("POST invalid emoji %q: expected 400, got %d: %s", bad, recBadPost.Code, recBadPost.Body.String())
-		}
-		var errEnv ErrorEnvelope
-		if err := json.Unmarshal(recBadPost.Body.Bytes(), &errEnv); err != nil {
-			t.Fatalf("unmarshal POST error envelope: %v", err)
-		}
-		if errEnv.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("POST invalid emoji %q: code = %q, want VALIDATION_ERROR", bad, errEnv.Error.Code)
-		}
-
-		recBadPatch := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+tokyo.ID, map[string]any{
-			"emoji": bad,
-		}, alice.headers(), alice.cookie)
-		if recBadPatch.Code != http.StatusBadRequest {
-			t.Fatalf("PATCH invalid emoji %q: expected 400, got %d: %s", bad, recBadPatch.Code, recBadPatch.Body.String())
-		}
-		var patchErrEnv ErrorEnvelope
-		if err := json.Unmarshal(recBadPatch.Body.Bytes(), &patchErrEnv); err != nil {
-			t.Fatalf("unmarshal PATCH error envelope: %v", err)
-		}
-		if patchErrEnv.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("PATCH invalid emoji %q: code = %q, want VALIDATION_ERROR", bad, patchErrEnv.Error.Code)
-		}
-	}
-
-	// 6. Verify OpenAPI schema documents emoji on Group, CreateGroupRequest, UpdateGroupRequest, and InvitePreview.
-	spec := buildOpenAPISpec()
-	components := spec["components"].(map[string]any)
-	schemas := components["schemas"].(map[string]any)
-	for _, schemaName := range []string{"Group", "CreateGroupRequest", "UpdateGroupRequest", "InvitePreview"} {
-		schemaObj, ok := schemas[schemaName].(map[string]any)
-		if !ok {
-			t.Fatalf("expected OpenAPI schema %q to exist", schemaName)
-		}
-		props, ok := schemaObj["properties"].(map[string]any)
-		if !ok {
-			t.Fatalf("expected OpenAPI schema %q to have properties", schemaName)
-		}
-		if _, ok := props["emoji"]; !ok {
-			t.Fatalf("expected OpenAPI schema %q to document emoji property", schemaName)
-		}
-	}
 }

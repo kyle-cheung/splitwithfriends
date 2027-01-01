@@ -330,3 +330,55 @@ func TestService_FindOrCreateOAuthUserAndSSOOnlyPasswordGuard(t *testing.T) {
 		t.Fatalf("expected returning login with LinkedFromPassword=false, got %+v", res4)
 	}
 }
+
+func TestService_FirstGoogleLinkInvalidatesInFlightSessionAndPasswordLogin(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	svc := NewService(st)
+	ctx := context.Background()
+
+	victim, err := svc.CreateUser(ctx, "Victim", "victim@example.com", "attacker-pw-123", "venmo", "@attacker", "")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	// Attacker obtains a session before victim links Google.
+	attackerSess, _, _, err := svc.CreateSession(ctx, victim.ID, time.Hour)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	attackerSessHash := HashToken(attackerSess)
+
+	// Attacker also authenticates with password right before victim links Google.
+	authedBeforeLink, err := svc.AuthenticateUser(ctx, "victim@example.com", "attacker-pw-123")
+	if err != nil {
+		t.Fatalf("authenticate before link: %v", err)
+	}
+
+	// Victim completes first Google link -> wipes password_hash, sessions, tokens, payout.
+	res, err := svc.FindOrCreateOAuthUser(ctx, "google", "google-sub-victim", "victim@example.com", "Victim", "")
+	if err != nil {
+		t.Fatalf("first google link: %v", err)
+	}
+	if !res.LinkedFromPassword {
+		t.Fatalf("expected LinkedFromPassword=true")
+	}
+
+	// In-flight profile/payout write with revoked session hash MUST fail with ErrSessionNotFound.
+	if _, err := svc.UpdateUserProfileForSession(ctx, victim.ID, attackerSessHash, "Victim", "venmo", "@attacker-again", "USD"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound on revoked session profile update, got %v", err)
+	}
+
+	// In-flight API token creation with revoked session hash MUST fail with ErrSessionNotFound.
+	if _, _, err := svc.CreateAPITokenForSession(ctx, victim.ID, attackerSessHash, "backdoor", []string{ScopeReadGroups}); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected ErrSessionNotFound on revoked session token creation, got %v", err)
+	}
+
+	// In-flight password login session issuance MUST fail once password_hash was cleared.
+	if _, _, _, err := svc.CreateSessionForPasswordHash(ctx, authedBeforeLink.ID, authedBeforeLink.PasswordHash, time.Hour); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials on stale password login session issuance, got %v", err)
+	}
+}

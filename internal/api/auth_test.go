@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
@@ -112,17 +113,6 @@ func TestDecodeJSONAndErrorHelpers(t *testing.T) {
 	if err := DecodeJSON(req, &dst); !errors.Is(err, ErrEmptyBody) {
 		t.Fatalf("expected ErrEmptyBody, got %v", err)
 	}
-
-	// WriteError envelope format.
-	rec := httptest.NewRecorder()
-	WriteError(rec, http.StatusForbidden, "INSUFFICIENT_SCOPE", "missing scope", map[string]any{"required_scope": auth.ScopeWriteExpenses})
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d", rec.Code)
-	}
-	env := decodeErrorEnvelope(t, rec)
-	if env.Error.Code != "INSUFFICIENT_SCOPE" || env.Error.Message != "missing scope" || env.Error.Details["required_scope"] != auth.ScopeWriteExpenses {
-		t.Fatalf("unexpected error envelope: %+v", env)
-	}
 }
 
 func TestAuthSignupLoginMeUpdateLogoutFlow(t *testing.T) {
@@ -150,8 +140,48 @@ func TestAuthSignupLoginMeUpdateLogoutFlow(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &signupResp); err != nil {
 		t.Fatalf("unmarshal signup response: %v", err)
 	}
-	if signupResp.User.Email != "alice@example.com" || signupResp.CSRFToken == "" {
+	if signupResp.User.Email != "alice@example.com" || signupResp.CSRFToken == "" || signupResp.User.DefaultCurrency != "USD" {
 		t.Fatalf("unexpected signup response: %+v", signupResp)
+	}
+
+	// Signup default_currency HTTP wiring: explicit wins over Accept-Language, Accept-Language inference, and unsupported code rejection.
+	for _, tc := range []struct {
+		name, email, acceptLang string
+		currency                any
+		wantStatus              int
+		wantCurrency            string
+	}{
+		{"explicit wins over header", "bob@example.com", "en-CA", "inr", http.StatusCreated, "INR"},
+		{"inferred from Accept-Language", "carol@example.com", "fr-CA,fr;q=0.9", nil, http.StatusCreated, "CAD"},
+		{"unsupported code rejected", "bad@example.com", "en-CA", "XYZ", http.StatusBadRequest, ""},
+	} {
+		body := map[string]any{"name": tc.name, "email": tc.email, "password": "password123"}
+		if tc.currency != nil {
+			body["default_currency"] = tc.currency
+		}
+		headers := map[string]string{}
+		if tc.acceptLang != "" {
+			headers["Accept-Language"] = tc.acceptLang
+		}
+		curRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/auth/signup", body, headers)
+		if curRec.Code != tc.wantStatus {
+			t.Fatalf("%s: status = %d, want %d: %s", tc.name, curRec.Code, tc.wantStatus, curRec.Body.String())
+		}
+		if tc.wantStatus != http.StatusCreated {
+			if code := decodeErrorEnvelope(t, curRec).Error.Code; code != "UNSUPPORTED_CURRENCY" {
+				t.Fatalf("%s: error code = %q, want UNSUPPORTED_CURRENCY", tc.name, code)
+			}
+			continue
+		}
+		var resp struct {
+			User domain.User `json:"user"`
+		}
+		if err := json.Unmarshal(curRec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s: unmarshal: %v", tc.name, err)
+		}
+		if resp.User.DefaultCurrency != tc.wantCurrency {
+			t.Fatalf("%s: default_currency = %q, want %q", tc.name, resp.User.DefaultCurrency, tc.wantCurrency)
+		}
 	}
 
 	cookie := findCookie(rec.Result().Cookies(), SessionCookieName)
@@ -236,6 +266,23 @@ func TestAuthSignupLoginMeUpdateLogoutFlow(t *testing.T) {
 		t.Fatalf("expected 403 with wrong CSRF token, got %d", badCSRFRec.Code)
 	}
 
+	// PATCH /api/v1/auth/me updates default_currency, preserves omitted fields, and rejects unsupported codes.
+	curPatch := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/auth/me", map[string]any{
+		"default_currency": "jpy",
+	}, map[string]string{CSRFHeaderName: loginResp.CSRFToken}, secureCookie)
+	if curPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 patching default_currency, got %d: %s", curPatch.Code, curPatch.Body.String())
+	}
+	var patchResp struct {
+		User domain.User `json:"user"`
+	}
+	if err := json.Unmarshal(curPatch.Body.Bytes(), &patchResp); err != nil {
+		t.Fatalf("unmarshal PATCH /me currency: %v", err)
+	}
+	if patchResp.User.DefaultCurrency != "JPY" {
+		t.Fatalf("patched default_currency = %q, want JPY", patchResp.User.DefaultCurrency)
+	}
+
 	// PATCH /api/v1/auth/me with valid CSRF header updates partial fields while preserving omitted ones.
 	patchRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/auth/me", map[string]any{
 		"payment_method": "etransfer",
@@ -244,14 +291,17 @@ func TestAuthSignupLoginMeUpdateLogoutFlow(t *testing.T) {
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on PATCH /me, got %d: %s", patchRec.Code, patchRec.Body.String())
 	}
-	var patchResp struct {
-		User domain.User `json:"user"`
-	}
 	if err := json.Unmarshal(patchRec.Body.Bytes(), &patchResp); err != nil {
 		t.Fatalf("unmarshal PATCH /me: %v", err)
 	}
-	if patchResp.User.Name != "Alice" || patchResp.User.PaymentMethod != "etransfer" || patchResp.User.PaymentHandle != "alice@interac.ca" {
+	if patchResp.User.Name != "Alice" || patchResp.User.PaymentMethod != "etransfer" || patchResp.User.PaymentHandle != "alice@interac.ca" || patchResp.User.DefaultCurrency != "JPY" {
 		t.Fatalf("unexpected patched user: %+v", patchResp.User)
+	}
+	for _, bad := range []string{"XYZ", ""} {
+		badRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/auth/me", map[string]any{"default_currency": bad}, map[string]string{CSRFHeaderName: loginResp.CSRFToken}, secureCookie)
+		if badRec.Code != http.StatusBadRequest || decodeErrorEnvelope(t, badRec).Error.Code != "UNSUPPORTED_CURRENCY" {
+			t.Fatalf("PATCH default_currency=%q: %d %s", bad, badRec.Code, badRec.Body.String())
+		}
 	}
 
 	// POST /api/v1/auth/logout deletes session and clears cookie.
@@ -274,18 +324,40 @@ func TestAuthSignupLoginMeUpdateLogoutFlow(t *testing.T) {
 }
 
 func TestSecureCookiesFromConfig(t *testing.T) {
-	env := newTestEnv(t, config.Config{SecureCookies: true})
-	rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/auth/signup", map[string]any{
-		"name":     "Prod User",
-		"email":    "prod@example.com",
-		"password": "password123",
-	}, nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201, got %d", rec.Code)
-	}
+	h := NewAuthHandlers(nil, config.Config{SecureCookies: true})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	h.setSessionCookie(rec, req, "ses_test_token", time.Now().Add(time.Hour))
 	cookie := findCookie(rec.Result().Cookies(), SessionCookieName)
 	if cookie == nil || !cookie.Secure || !cookie.HttpOnly {
 		t.Fatalf("expected Secure+HttpOnly cookie when cfg.SecureCookies=true, got %+v", cookie)
+	}
+}
+
+func TestDisablePasswordAuth(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	router := NewRouter(st, config.Config{
+		AppEnv:              "test",
+		DisablePasswordAuth: true,
+		GoogleClientID:      "cid",
+		GoogleClientSecret:  "csec",
+	}, nil)
+
+	signupRec := doJSONReq(t, router, http.MethodPost, "/api/v1/auth/signup", map[string]any{
+		"name":     "Bot",
+		"email":    "bot@example.com",
+		"password": "password123",
+	}, nil)
+	if signupRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when password auth disabled, got %d: %s", signupRec.Code, signupRec.Body.String())
+	}
+	if errEnv := decodeErrorEnvelope(t, signupRec); errEnv.Error.Code != "PASSWORD_AUTH_DISABLED" {
+		t.Fatalf("expected PASSWORD_AUTH_DISABLED, got %+v", errEnv)
 	}
 }
 

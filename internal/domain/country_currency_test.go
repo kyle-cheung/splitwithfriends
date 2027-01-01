@@ -10,18 +10,6 @@ func TestCountryCurrenciesAreSupported(t *testing.T) {
 	}
 }
 
-func TestCurrencyForCountry(t *testing.T) {
-	tests := map[string]string{
-		"CA": "CAD", "ca": "CAD", " GB ": "GBP", "DE": "EUR", "IN": "INR",
-		"JP": "JPY", "PA": "USD", "BG": "EUR", "": "", "ZZ": "",
-	}
-	for country, want := range tests {
-		if got := CurrencyForCountry(country); got != want {
-			t.Errorf("CurrencyForCountry(%q) = %q, want %q", country, got, want)
-		}
-	}
-}
-
 func TestInferCurrencyFromAcceptLanguage(t *testing.T) {
 	tests := []struct {
 		header string

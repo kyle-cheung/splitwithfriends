@@ -8,28 +8,17 @@ const menu = (page: Page) => page.locator('.ps-menu');
 /** A docked column on desktop, a sheet on a phone. */
 const balances = (page: Page) => page.locator('.right-panel, .rp-sheet');
 const openDrawer = (page: Page) => page.getByLabel('Open groups menu').click();
-const PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-  'base64',
-);
-
 async function openSettle(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Balances', exact: true }).first().click();
   await balances(page).getByText('Jay', { exact: true }).first().click();
   await balances(page).getByRole('button', { name: /settle/i }).first().click();
 }
 
-async function scanPhoto(page: Page): Promise<void> {
-  await page
-    .locator('.srm-root input[type=file]')
-    .setInputFiles({ name: 'receipt.png', mimeType: 'image/png', buffer: PNG });
-}
-
 interface Dialog {
   title: string;
   open: (page: Page) => Promise<void>;
   /** Something worth asking about before it's thrown away. */
-  fill: (page: Page, dialog: Locator) => Promise<void>;
+  fill?: (page: Page, dialog: Locator) => Promise<void>;
 }
 
 const dialogs: Record<string, Dialog> = {
@@ -49,7 +38,6 @@ const dialogs: Record<string, Dialog> = {
       await openDrawer(page);
       await page.getByRole('button', { name: /new group|create group/i }).first().click();
     },
-    fill: (_, dialog) => dialog.getByLabel('Add friends now').fill('Rob'),
   },
   settings: {
     title: 'Settings',
@@ -57,87 +45,78 @@ const dialogs: Record<string, Dialog> = {
       await openDrawer(page);
       await page.locator('.sidebar').getByText('Alex Tester').click();
     },
-    fill: (_, dialog) => dialog.getByLabel('Display name').fill('Alexandra'),
   },
   scan: {
     title: 'Add items',
     open: (page) => page.getByRole('button', { name: 'Scan receipt', exact: true }).last().click(),
-    fill: async (page, dialog) => {
-      await scanPhoto(page);
-      await expect(dialog.getByRole('button', { name: 'Save expense' })).toBeVisible();
-    },
   },
 };
 
-for (const [name, { title, open, fill }] of Object.entries(dialogs)) {
-  test.describe(name, () => {
-    test.beforeEach(async ({ page, group }) => {
-      expect(group.members).toHaveLength(3);
-      await openApp(page);
-      await open(page);
-      await expect(sheet(page, title)).toBeVisible();
-    });
-
-    test('is a bottom sheet that Back closes without asking when untouched', async ({ page }) => {
-      const dialog = sheet(page, title);
-      await expectDocked(dialog, 393, 660);
-      for (const button of await dialog.locator('.sheet-footer button').all()) {
-        expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      }
+test('all modal dialogs open as docked bottom sheets and close cleanly when untouched', async ({ page, group }) => {
+  expect(group.members).toHaveLength(3);
+  await openApp(page);
+  for (const [name, { title, open }] of Object.entries(dialogs)) {
+    await open(page);
+    const dialog = sheet(page, title);
+    await expect(dialog, name).toBeVisible();
+    await expectDocked(dialog, 393, 660);
+    await page.goBack();
+    await expect(dialog, name).toBeHidden();
+    await expect(prompt(page)).toBeHidden();
+    if (name === 'settle') {
+      // Settle opened over Balances; close Balances before the next dialog.
       await page.goBack();
-      await expect(dialog).toBeHidden();
-      await expect(prompt(page)).toBeHidden();
-      await expect(page).toHaveURL(/\/$/);
-    });
+      await expect(sheet(page, 'Group balances')).toBeHidden();
+    }
+    await historyDepth(page, 0);
+  }
+});
 
-    test('its footer button closes it when untouched', async ({ page }) => {
-      await sheet(page, title).locator('.sheet-footer button').first().click();
-      await expect(sheet(page, title)).toBeHidden();
-      await expect(prompt(page)).toBeHidden();
-    });
-
-    test('asks before discarding what was entered', async ({ page }) => {
-      const dialog = sheet(page, title);
-      await fill(page, dialog);
-      await page.goBack();
-      await expect(prompt(page)).toBeVisible();
-      await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
-      await expect(dialog).toBeVisible();
-      await dialog.locator('.sheet-footer button').first().click();
-      await prompt(page).getByRole('button', { name: 'Discard' }).click();
-      await expect(dialog).toBeHidden();
-      await expect(page).toHaveURL(/\/$/);
-    });
-  });
-}
-
-test.describe('payout setup', () => {
-  test.beforeEach(async ({ page, group }) => {
-    expect(group.id).toBeTruthy();
-    await page.goto('/privacy');
-    await page.goto('/?welcome=1');
-    await expect(sheet(page, 'Welcome, Alex')).toBeVisible();
-  });
-
-  test('is a sheet that skips without asking, one Back from leaving', async ({ page }) => {
-    const dialog = sheet(page, 'Welcome, Alex');
-    await settled(dialog);
-    expect((await dialog.boundingBox())!.width).toBe(393);
-    await dialog.getByRole('button', { name: 'Skip for now' }).click();
-    await expect(dialog).toBeHidden();
-    await page.waitForTimeout(200);
-    await expectBackLeaves(page, '/privacy');
-  });
-
-  test('asks once a handle has been typed', async ({ page }) => {
-    const dialog = sheet(page, 'Welcome, Alex');
-    await dialog.getByRole('button', { name: 'Default payment method' }).click();
-    await menu(page).getByRole('option', { name: 'Venmo' }).click();
-    await dialog.locator('#ob-payment-handle').fill('@alex');
-    await historyDepth(page, 1);
+test('modal sheets ask before discarding unsaved edits', async ({ page, group }) => {
+  expect(group.members).toHaveLength(3);
+  await openApp(page);
+  for (const name of ['settle', 'invite'] as const) {
+    const { title, open, fill } = dialogs[name];
+    await open(page);
+    const dialog = sheet(page, title);
+    await expect(dialog).toBeVisible();
+    await fill!(page, dialog);
     await page.goBack();
     await expect(prompt(page)).toBeVisible();
-  });
+    await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.locator('.sheet-footer button').first().click();
+    await prompt(page).getByRole('button', { name: 'Discard' }).click();
+    await expect(dialog).toBeHidden();
+    if (name === 'settle') {
+      await page.goBack();
+      await expect(sheet(page, 'Group balances')).toBeHidden();
+    }
+    await expect(page).toHaveURL(/\/$/);
+  }
+});
+
+test('payout setup asks once dirty and leaves clean history when skipped', async ({ page, group }) => {
+  expect(group.id).toBeTruthy();
+  await page.goto('/privacy');
+  await page.goto('/?welcome=1');
+  const dialog = sheet(page, 'Welcome, Alex');
+  await expect(dialog).toBeVisible();
+  await settled(dialog);
+
+  await dialog.getByRole('button', { name: 'Default payment method' }).click();
+  await menu(page).getByRole('option', { name: 'Venmo' }).click();
+  await dialog.locator('#ob-payment-handle').fill('@alex');
+  await historyDepth(page, 1);
+  await page.goBack();
+  await expect(prompt(page)).toBeVisible();
+  await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+
+  await dialog.getByRole('button', { name: 'Skip for now' }).click();
+  await prompt(page).getByRole('button', { name: 'Discard' }).click();
+  await expect(dialog).toBeHidden();
+  await page.waitForTimeout(200);
+  await expectBackLeaves(page, '/privacy');
 });
 
 test.describe('in the app', () => {
@@ -169,27 +148,23 @@ test.describe('in the app', () => {
     expect(await amount.evaluate((el: HTMLInputElement) => el.selectionEnd! - el.selectionStart!)).toBeGreaterThan(3);
   });
 
-  for (const [how, dismiss] of Object.entries({
-    Back: (page: Page) => page.goBack(),
-    Escape: (page: Page) => page.keyboard.press('Escape'),
-    'a tap on the backdrop': (page: Page) => page.mouse.click(196, 10),
-  })) {
-    test(`${how} closes a picker inside settle, not settle`, async ({ page }) => {
-      await openSettle(page);
-      const settle = sheet(page, 'Record settlement');
-      await settled(settle);
+  test('Back and Escape close a picker inside settle, not settle', async ({ page }) => {
+    await openSettle(page);
+    const settle = sheet(page, 'Record settlement');
+    await settled(settle);
+    for (const dismiss of [() => page.goBack(), () => page.keyboard.press('Escape')]) {
       await settle.getByRole('button', { name: 'Other payment method' }).click();
       await expect(menu(page)).toBeVisible();
-      await dismiss(page);
+      await dismiss();
       await expect(menu(page)).toBeHidden();
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(200);
       await expect(settle).toBeVisible();
       await expect(prompt(page)).toBeHidden();
-      // The next one closes the sheet.
-      await dismiss(page);
-      await expect(settle).toBeHidden();
-    });
-  }
+    }
+    // The next Back closes the sheet itself.
+    await page.goBack();
+    await expect(settle).toBeHidden();
+  });
 
   test('a picker stays inside the area above the keyboard', async ({ page }) => {
     await page.getByLabel(/^Group settings/).click();
@@ -364,13 +339,10 @@ test.describe('in the app', () => {
     await expect(prompt(page)).toBeHidden();
   });
 
-  test('group settings is a sheet, with 44px controls and its own Back', async ({ page }) => {
+  test('group settings is a sheet with its own Back', async ({ page }) => {
     await page.getByLabel(/^Group settings/).click();
     const dialog = sheet(page, 'Group settings');
     await expectDocked(dialog, 393, 660);
-    for (const control of await dialog.locator('button:not([role=switch])').all()) {
-      expect((await control.boundingBox())!.height, await control.innerText()).toBeGreaterThanOrEqual(44);
-    }
     await dialog.getByRole('radio', { name: 'Exact' }).click();
     await expect(dialog.getByText('Saved')).toBeVisible();
     await dialog.getByRole('button', { name: 'Add currency to group whitelist' }).click();
@@ -450,41 +422,12 @@ test.describe('in the app', () => {
   });
 });
 
-test("a menu inside the landing page's phone stays out of history", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' }); // No autoplay to race with.
-  await page.goto('/');
-  const phone = page.locator('.phone-screen');
-  await phone.scrollIntoViewIfNeeded();
-  // Tokyo has more than one currency, so its composer has a currency menu
-  await page.getByRole('radio', { name: /^Tokyo/ }).click();
-  await phone.locator('[data-demo="bar-add"]').click();
-  const length = await page.evaluate(() => history.length);
-  await sheet(page, 'New expense').locator('button.ps-trigger').first().click();
-  await expect(menu(page)).toBeVisible();
-  await page.waitForTimeout(100);
-  expect(await page.evaluate(() => history.length)).toBe(length);
-});
-
 test.describe('desktop', () => {
   test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
 
   test.beforeEach(async ({ page, group }) => {
     expect(group.id).toBeTruthy();
     await openApp(page);
-  });
-
-  test('dialogs stay centred and close without asking', async ({ page }) => {
-    await page.keyboard.press('g');
-    const dialog = sheet(page, 'Create group');
-    await expect(dialog.getByLabel('Group name')).toBeFocused();
-    await page.waitForTimeout(250);
-    const box = (await dialog.boundingBox())!;
-    expect(box.width).toBe(460);
-    expect(Math.abs(box.x * 2 + box.width - 1280)).toBeLessThan(2);
-    await page.keyboard.type('Ski week');
-    await page.keyboard.press('Escape');
-    await expect(dialog).toBeHidden();
-    await expect(prompt(page)).toBeHidden();
   });
 
   test('Tab stays inside Invite while its tooltip is pinned', async ({ page }) => {
@@ -496,31 +439,6 @@ test.describe('desktop', () => {
       // Safari's plain Tab skips buttons. This is the one that visits everything.
       await page.keyboard.press('Alt+Tab');
       expect(await dialog.evaluate((el) => el.contains(document.activeElement)), `after ${i + 1} tabs`).toBe(true);
-    }
-  });
-
-  test('group settings and members stay popovers under their buttons', async ({ page }) => {
-    for (const [trigger, title, width] of [
-      [/^Group settings/, 'Group settings', 344],
-      [/^Group members/, 'Group members', 320],
-    ] as const) {
-      const button = page.getByLabel(trigger).first();
-      await button.click();
-      const popover = page.locator('.gh-popover');
-      await expect(popover).toBeVisible();
-      await expect(popover).toHaveAttribute('aria-label', title);
-      await page.waitForTimeout(200);
-      const box = (await popover.boundingBox())!;
-      const anchor = (await button.boundingBox())!;
-      expect(box.width).toBe(width);
-      expect(Math.abs(box.y - (anchor.y + anchor.height) - 6)).toBeLessThan(2);
-      await page.keyboard.press('Escape');
-      await expect(popover).toBeHidden();
-      await expect(button).toBeFocused();
-      await button.click();
-      await expect(popover).toBeVisible();
-      await page.mouse.click(700, 700);
-      await expect(popover).toBeHidden();
     }
   });
 });

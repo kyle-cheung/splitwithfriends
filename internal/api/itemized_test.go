@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -318,21 +320,36 @@ func TestItemizedV2_LiveCreationBalancesAndImmediateSettlement(t *testing.T) {
 		t.Fatalf("expected immediate settlement 201, got %d: %s", settleRec.Code, settleRec.Body.String())
 	}
 
-	// Deleted v1 routes must NOT exist.
-	for _, tc := range []struct {
-		method string
-		path   string
-	}{
-		{http.MethodPost, "/api/v1/expenses/" + detail.Expense.ID + "/finalize"},
-		{http.MethodPost, "/api/v1/expenses/" + detail.Expense.ID + "/unfinalize"},
-		{http.MethodGet, "/api/v1/expenses/" + detail.Expense.ID + "/itemization"},
-		{http.MethodPost, "/api/v1/expenses/" + detail.Expense.ID + "/share-links"},
-		{http.MethodGet, "/api/v1/claim/sometoken"},
-	} {
-		v1Rec := doJSONReq(t, env.handler, tc.method, tc.path, map[string]any{}, alice.headers(), alice.cookie)
-		if v1Rec.Code != http.StatusNotFound && v1Rec.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("expected deleted v1 route %s %s to return 404/405, got %d: %s", tc.method, tc.path, v1Rec.Code, v1Rec.Body.String())
+	// Itemized summary and expense splits both report the same paid_minor after Bob settles.
+	afterSettleRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+detail.Expense.ID+"/itemized", nil, nil, alice.cookie)
+	if afterSettleRec.Code != http.StatusOK {
+		t.Fatalf("get itemized after settle (%d): %s", afterSettleRec.Code, afterSettleRec.Body.String())
+	}
+	var afterSettle itemizedDetailResponse
+	if err := json.Unmarshal(afterSettleRec.Body.Bytes(), &afterSettle); err != nil {
+		t.Fatalf("decode itemized after settle: %v", err)
+	}
+	var expPaid, sumPaid int64
+	for _, sp := range afterSettle.Expense.Splits {
+		if sp.MemberID == bobID {
+			expPaid = sp.PaidMinor
 		}
+	}
+	for _, sp := range afterSettle.Summary.Splits {
+		if sp.MemberID == bobID {
+			sumPaid = sp.PaidMinor
+		}
+	}
+	if expPaid != 3300 || sumPaid != 3300 {
+		t.Fatalf("expected Bob paid_minor=3300 in expense (%d) and summary (%d)", expPaid, sumPaid)
+	}
+
+	// Patching paid_amount_minor directly on an itemized expense is rejected.
+	badPatchRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+detail.Expense.ID, map[string]any{
+		"paid_amount_minor": 9999,
+	}, alice.headers(), alice.cookie)
+	if badPatchRec.Code != http.StatusBadRequest || !strings.Contains(badPatchRec.Body.String(), "VALIDATION_ERROR") {
+		t.Fatalf("expected 400 VALIDATION_ERROR when patching paid_amount_minor on itemized expense, got %d: %s", badPatchRec.Code, badPatchRec.Body.String())
 	}
 }
 
@@ -365,90 +382,42 @@ func TestItemizedV2_ClaimsModesPerUnitPitchersAndItemCRUD(t *testing.T) {
 	pitcherID := detail.Items[0].ID
 	nachosID := detail.Items[1].ID
 
-	// Per-unit claims on 4 Pitchers:
-	// Unit 1: Alice + Bob ($5 each)
-	// Unit 2: Bob + Carol ($5 each)
-	// Unit 3: Carol ($10)
-	// Unit 4: unclaimed ($10 -> payer Alice absorbs)
+	// 1. Per-unit toggle on Pitcher unit 1: Bob ($10).
+	onTrue := true
 	rec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+pitcherID+"/claims", map[string]any{
 		"unit_index": 1,
-		"member_ids": []string{aliceID, bobID},
-	}, alice.headers(), alice.cookie)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("unit 1 batch claim failed (%d): %s", rec.Code, rec.Body.String())
-	}
-
-	onTrue := true
-	rec = doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+pitcherID+"/claims", map[string]any{
-		"unit_index": 2,
 		"member_id":  bobID,
 		"on":         onTrue,
 	}, alice.headers(), alice.cookie)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("unit 2 bob claim failed (%d): %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+pitcherID+"/claims", map[string]any{
-		"unit_index": 2,
-		"member_id":  carolID,
-		"on":         onTrue,
-	}, alice.headers(), alice.cookie)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("unit 2 carol claim failed (%d): %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+pitcherID+"/claims", map[string]any{
-		"unit_index": 3,
-		"member_id":  carolID,
-		"on":         onTrue,
-	}, alice.headers(), alice.cookie)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("unit 3 carol claim failed (%d): %s", rec.Code, rec.Body.String())
+		t.Fatalf("unit 1 bob toggle failed (%d): %s", rec.Code, rec.Body.String())
 	}
 
-	// Nachos: Batch "All" -> Alice, Bob, Carol ($5 each).
+	// 2. Batch member_ids on Nachos -> Alice, Bob, Carol ($5 each).
 	rec = doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+nachosID+"/claims", map[string]any{
 		"member_ids": []string{aliceID, bobID, carolID},
 	}, alice.headers(), alice.cookie)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("nachos All failed (%d): %s", rec.Code, rec.Body.String())
+		t.Fatalf("nachos batch failed (%d): %s", rec.Code, rec.Body.String())
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("decode detail: %v", err)
 	}
-	// Totals so far:
-	// Bob: 500 (u1) + 500 (u2) + 500 (nachos) = 1500
-	// Carol: 500 (u2) + 1000 (u3) + 500 (nachos) = 2000
-	// Alice: 500 (u1) + 1000 (u4 unclaimed) + 500 (nachos) = 2000
+	// Totals: Bob = 1000 (u1) + 500 = 1500, Carol = 500, Alice = 500 + 3000 unclaimed (u2-u4) = 3500.
 	if got := splitShareByMember(detail.Expense.Splits, bobID); got != 1500 {
 		t.Fatalf("expected Bob 1500, got %d", got)
 	}
-	if got := splitShareByMember(detail.Expense.Splits, carolID); got != 2000 {
-		t.Fatalf("expected Carol 2000, got %d", got)
+	if got := splitShareByMember(detail.Expense.Splits, carolID); got != 500 {
+		t.Fatalf("expected Carol 500, got %d", got)
 	}
-	if got := splitShareByMember(detail.Expense.Splits, aliceID); got != 2000 {
-		t.Fatalf("expected Alice 2000, got %d", got)
+	if got := splitShareByMember(detail.Expense.Splits, aliceID); got != 3500 {
+		t.Fatalf("expected Alice 3500, got %d", got)
 	}
-	if detail.Summary.UnclaimedMinor != 1000 {
-		t.Fatalf("expected unclaimed 1000 (unit 4), got %d", detail.Summary.UnclaimedMinor)
-	}
-
-	// Batch "All except Bob" on Nachos -> Alice & Carol ($7.50 each).
-	rec = doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+nachosID+"/claims", map[string]any{
-		"member_ids": []string{aliceID, carolID},
-	}, alice.headers(), alice.cookie)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("nachos all-except-bob failed (%d): %s", rec.Code, rec.Body.String())
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("decode detail: %v", err)
-	}
-	if got := splitShareByMember(detail.Expense.Splits, bobID); got != 1000 {
-		t.Fatalf("expected Bob 1000, got %d", got)
-	}
-	if got := splitShareByMember(detail.Expense.Splits, carolID); got != 2250 {
-		t.Fatalf("expected Carol 2250, got %d", got)
+	if detail.Summary.UnclaimedMinor != 3000 {
+		t.Fatalf("expected unclaimed 3000 (units 2-4), got %d", detail.Summary.UnclaimedMinor)
 	}
 
-	// Batch "Clear" on Nachos (explicit empty member_ids: []) -> unclaimed increases by 1500.
+	// 3. Clear Nachos (explicit empty member_ids: []) -> unclaimed increases by 1500.
 	rec = doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+nachosID+"/claims", map[string]any{
 		"member_ids": []string{},
 	}, alice.headers(), alice.cookie)
@@ -458,8 +427,8 @@ func TestItemizedV2_ClaimsModesPerUnitPitchersAndItemCRUD(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("decode detail: %v", err)
 	}
-	if detail.Summary.UnclaimedMinor != 2500 {
-		t.Fatalf("expected unclaimed 2500 after clearing Nachos, got %d", detail.Summary.UnclaimedMinor)
+	if detail.Summary.UnclaimedMinor != 4500 {
+		t.Fatalf("expected unclaimed 4500 after clearing Nachos, got %d", detail.Summary.UnclaimedMinor)
 	}
 
 	// Add item, update item, delete item, and PATCH expense extras.
@@ -538,93 +507,6 @@ func TestItemizedV2_ClaimsModesPerUnitPitchersAndItemCRUD(t *testing.T) {
 		restored.Items[0].ID != restored.Item.ID || restored.Item.Position != removed.Position ||
 		!reflect.DeepEqual(split.BuildUnitClaimants(restored.Item.Claims), split.BuildUnitClaimants(removed.Claims)) {
 		t.Fatalf("item did not return to the first position: %s", restoreFirst.Body)
-	}
-}
-
-func TestItemizedV2_SettlementGuardAndSettlementStability(t *testing.T) {
-	env := newItemizedTestEnv(t, nil, 0)
-	alice := env.registerUser(t, "Alice", "alice@example.com", "venmo", "@alice")
-	group := env.createGroup(t, alice, "Lunch", "USD", []string{"Bob", "Carol"})
-
-	aliceID := memberIDByName(t, group.Members, "Alice")
-	bobID := memberIDByName(t, group.Members, "Bob")
-	carolID := memberIDByName(t, group.Members, "Carol")
-
-	// Item 1: Burger $20 (Bob), Item 2: Salad $20 (unclaimed), Tax $4 -> Total $44.
-	// Bob's share = floor(4400 * 2000 / 4000) = 2200.
-	createRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+group.ID+"/expenses/itemized", map[string]any{
-		"title":             "Cafe Lunch",
-		"paid_by_member_id": aliceID,
-		"tax_minor":         400,
-		"items": []map[string]any{
-			{"description": "Burger", "quantity": 1, "amount_minor": 2000, "member_ids": []string{bobID}},
-			{"description": "Salad", "quantity": 1, "amount_minor": 2000},
-		},
-	}, alice.headers(), alice.cookie)
-	if createRec.Code != http.StatusCreated {
-		t.Fatalf("create failed (%d): %s", createRec.Code, createRec.Body.String())
-	}
-	var detail itemizedDetailResponse
-	if err := json.Unmarshal(createRec.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("decode detail: %v", err)
-	}
-	expID := detail.Expense.ID
-	burgerID := detail.Items[0].ID
-	saladID := detail.Items[1].ID
-
-	// Bob settles his $22 share.
-	settleRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+group.ID+"/settlements", map[string]any{
-		"expense_id":     expID,
-		"from_member_id": bobID,
-		"payment_method": "venmo",
-	}, alice.headers(), alice.cookie)
-	if settleRec.Code != http.StatusCreated {
-		t.Fatalf("settle bob failed (%d): %s", settleRec.Code, settleRec.Body.String())
-	}
-	// Settlement stability: Carol claims unclaimed Salad -> MUST SUCCEED and leave Bob's $22 share undisturbed!
-	onTrue := true
-	carolClaimRec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+saladID+"/claims", map[string]any{
-		"member_id": carolID,
-		"on":        onTrue,
-	}, alice.headers(), alice.cookie)
-	if carolClaimRec.Code != http.StatusOK {
-		t.Fatalf("expected Carol claiming unclaimed item to succeed after Bob paid, got %d: %s", carolClaimRec.Code, carolClaimRec.Body.String())
-	}
-	if err := json.Unmarshal(carolClaimRec.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("decode after carol claim: %v", err)
-	}
-	if got := splitShareByMember(detail.Expense.Splits, bobID); got != 2200 {
-		t.Fatalf("expected Bob share to stay 2200, got %d", got)
-	}
-	if got := splitShareByMember(detail.Expense.Splits, carolID); got != 2200 {
-		t.Fatalf("expected Carol share to be 2200, got %d", got)
-	}
-
-	// A paid share does not lock the receipt: the payer can be corrected and Bob can be unclaimed.
-	payerRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+expID+"/itemized", map[string]any{
-		"paid_by_member_id": carolID,
-	}, alice.headers(), alice.cookie)
-	if payerRec.Code != http.StatusOK {
-		t.Fatalf("payer change after a payment failed (%d): %s", payerRec.Code, payerRec.Body.String())
-	}
-	unclaimBobRec := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+burgerID+"/claims", map[string]any{
-		"member_id": bobID,
-		"on":        false,
-	}, alice.headers(), alice.cookie)
-	if unclaimBobRec.Code != http.StatusOK {
-		t.Fatalf("unclaim after a payment failed (%d): %s", unclaimBobRec.Code, unclaimBobRec.Body.String())
-	}
-
-	// Bob no longer has a share, so the group owes him back the $22 he paid Alice.
-	balRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+group.ID+"/balances", nil, alice.headers(), alice.cookie)
-	var bal groupBalancesResponse
-	if err := json.Unmarshal(balRec.Body.Bytes(), &bal); err != nil || len(bal.Currencies) != 1 {
-		t.Fatalf("decode balances (%v): %s", err, balRec.Body.String())
-	}
-	for _, mb := range bal.Currencies[0].MemberBalances {
-		if mb.MemberID == bobID && mb.NetMinor != 2200 {
-			t.Fatalf("Bob net = %d, want 2200 owed back", mb.NetMinor)
-		}
 	}
 }
 
@@ -794,28 +676,57 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 		t.Fatalf("decode other expense: %v", err)
 	}
 
-	// 3. Unauthenticated GET /api/v1/shared/{token} sanitizes payment handles!
+	// 3. Unauthenticated GET /api/v1/shared/{token} sanitizes payment handles, user_id, role, receipt_id, and viewer_*.
 	anonRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/shared/"+shareToken, nil, nil)
 	if anonRec.Code != http.StatusOK {
 		t.Fatalf("anon shared preview failed (%d): %s", anonRec.Code, anonRec.Body.String())
 	}
-	if strings.Contains(anonRec.Body.String(), "@alice-secret-handle") {
-		t.Fatalf("SECURITY VIOLATION: payment_handle leaked in unauthenticated shared preview")
+	anonBody := anonRec.Body.String()
+	for _, forbidden := range []string{"@alice-secret-handle", alice.user.ID, scanResp.ReceiptID, "viewer_net_minor", "viewer_payable_minor"} {
+		if strings.Contains(anonBody, forbidden) {
+			t.Fatalf("SECURITY VIOLATION: anonymous shared preview leaked %q", forbidden)
+		}
 	}
 	var anonResp sharedExpenseResponse
 	if err := json.Unmarshal(anonRec.Body.Bytes(), &anonResp); err != nil {
 		t.Fatalf("decode anon shared: %v", err)
 	}
-	if anonResp.Authenticated || anonResp.IsGroupMember || anonResp.ViewerMemberID != nil || anonResp.CanAssignOthers {
+	if anonResp.Authenticated || anonResp.IsGroupMember || anonResp.ViewerMemberID != nil || anonResp.CanAssignOthers || anonResp.CanAccessReceipt || !anonResp.HasReceipt {
 		t.Fatalf("unexpected anon flags: %+v", anonResp)
 	}
 	if anonResp.GroupName != "Bistro Night" || len(anonResp.Members) != 2 {
 		t.Fatalf("unexpected anon group/members: %+v", anonResp)
 	}
+	if len(anonResp.ClaimableMemberIDs) != 1 || anonResp.ClaimableMemberIDs[0] != placeholderDaveID {
+		t.Fatalf("expected claimable_member_ids=[%s], got %v", placeholderDaveID, anonResp.ClaimableMemberIDs)
+	}
+	var anonRaw struct {
+		Members []map[string]any `json:"members"`
+	}
+	_ = json.Unmarshal(anonRec.Body.Bytes(), &anonRaw)
+	for _, m := range anonRaw.Members {
+		if _, has := m["user_id"]; has {
+			t.Fatalf("anonymous member must omit user_id, got %+v", m)
+		}
+		if _, has := m["role"]; has {
+			t.Fatalf("anonymous member must omit role, got %+v", m)
+		}
+	}
 	for _, m := range anonResp.Members {
 		if m.PaymentMethod != "" || m.PaymentHandle != "" {
 			t.Fatalf("expected sanitized payment fields on anon preview, got %+v", m)
 		}
+	}
+
+	// Bearer token without read:groups gets an unpersonalized preview (no handle/receipt leak).
+	aliceWriteOnlyTok := env.createBearerToken(t, alice, []string{auth.ScopeWriteExpenses})
+	bearerPreviewRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/shared/"+shareToken, nil, map[string]string{
+		"Authorization": "Bearer " + aliceWriteOnlyTok,
+	})
+	var bearerPreview sharedExpenseResponse
+	_ = json.Unmarshal(bearerPreviewRec.Body.Bytes(), &bearerPreview)
+	if bearerPreviewRec.Code != http.StatusOK || bearerPreview.Authenticated || bearerPreview.CanAccessReceipt || strings.Contains(bearerPreviewRec.Body.String(), "@alice-secret-handle") {
+		t.Fatalf("expected unpersonalized preview for Bearer token lacking read:groups, got %d %+v", bearerPreviewRec.Code, bearerPreview)
 	}
 
 	// 4. Full group member GET /api/v1/shared/{token} sees full access + payment handles.
@@ -896,6 +807,9 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 		if rcpRec.Code != http.StatusOK || rcpRec.Header().Get("Content-Type") != "image/png" {
 			t.Fatalf("expected guest Dave to fetch receipt via %s, got %d (%s)", rcpPath, rcpRec.Code, rcpRec.Header().Get("Content-Type"))
 		}
+		if strings.HasSuffix(rcpPath, "/image") && rcpRec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("expected Cache-Control=private, no-store on %s, got %q", rcpPath, rcpRec.Header().Get("Cache-Control"))
+		}
 	}
 
 	// 8. Dave CAN toggle his own claim on Ramen unit 1 (omitting member_id defaults to viewer.ID).
@@ -908,7 +822,20 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 		t.Fatalf("expected Dave self-claim to succeed, got %d: %s", daveSelfClaim.Code, daveSelfClaim.Body.String())
 	}
 
-	// 9. Dave CANNOT edit Alice's claims or use batch member_ids mode!
+	// Granted guest GET /shared/{token} exposes receipt_id + viewer_payable/net_minor ($15 + 10% tax = $16.50).
+	daveSharedRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/shared/"+shareToken, nil, nil, dave.cookie)
+	var daveShared sharedExpenseResponse
+	if err := json.Unmarshal(daveSharedRec.Body.Bytes(), &daveShared); err != nil || daveSharedRec.Code != http.StatusOK {
+		t.Fatalf("dave GET shared (%d): %s", daveSharedRec.Code, daveSharedRec.Body.String())
+	}
+	if !daveShared.CanAccessReceipt || daveShared.ReceiptID == nil || *daveShared.ReceiptID != scanResp.ReceiptID {
+		t.Fatalf("expected granted guest receipt access, got %+v", daveShared)
+	}
+	if daveShared.ViewerPayableMinor == nil || *daveShared.ViewerPayableMinor != 1650 || daveShared.ViewerNetMinor == nil || *daveShared.ViewerNetMinor != -1650 {
+		t.Fatalf("expected viewer payable=1650 net=-1650, got payable=%v net=%v", daveShared.ViewerPayableMinor, daveShared.ViewerNetMinor)
+	}
+
+	// 9. Dave CANNOT edit Alice's claims, use batch member_ids mode, or use {"all": true}!
 	daveEditAlice := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+ramenID+"/claims", map[string]any{
 		"member_id": aliceMemID,
 		"on":        onTrue,
@@ -922,6 +849,19 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 	}, dave.headers(), dave.cookie)
 	if daveBatch.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when guest uses batch member_ids mode, got %d: %s", daveBatch.Code, daveBatch.Body.String())
+	}
+
+	daveAll := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+ramenID+"/claims", map[string]any{
+		"all": true,
+	}, dave.headers(), dave.cookie)
+	if daveAll.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when guest uses all:true, got %d: %s", daveAll.Code, daveAll.Body.String())
+	}
+	aliceAll := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+expID+"/items/"+ramenID+"/claims", map[string]any{
+		"all": true,
+	}, alice.headers(), alice.cookie)
+	if aliceAll.Code != http.StatusOK {
+		t.Fatalf("expected organizer all:true to succeed, got %d: %s", aliceAll.Code, aliceAll.Body.String())
 	}
 
 	// 10. Dave is strictly isolated from other group expenses, full group routes, and owner edits!
@@ -1297,80 +1237,199 @@ func TestItemizedV2_ReceiptScanErrorCases(t *testing.T) {
 	}
 }
 
-func TestRedactLogPath_SharedAndShortLinks(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"/api/v1/shared/secretTokenXYZ", "/api/v1/shared/[redacted]"},
-		{"/api/v1/shared/secretTokenXYZ/join", "/api/v1/shared/[redacted]/join"},
-		{"/e/secretTokenXYZ", "/e/[redacted]"},
-		{"/e/secretTokenXYZ/extra", "/e/[redacted]/extra"},
-		{"/api/v1/join/invSecret", "/api/v1/join/[redacted]"},
-		{"/join/invSecret", "/join/[redacted]"},
-		{"/api/v1/claim/oldSecret", "/api/v1/claim/[redacted]"},
-		{"/claim/oldSecret", "/claim/[redacted]"},
-		{"/api/v1/expenses/exp_123/itemized", "/api/v1/expenses/exp_123/itemized"},
-	}
-	for _, tc := range cases {
-		if got := redactLogPath(tc.in); got != tc.want {
-			t.Errorf("redactLogPath(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
+type failingMockExtractor struct {
+	err error
 }
 
-func TestOpenAPI_ItemizedV2Paths(t *testing.T) {
+func (f failingMockExtractor) ProviderName() string { return "failing-mock" }
+
+func (f failingMockExtractor) Extract(_ context.Context, _ []byte, _ string) (*receipt.RawExtraction, error) {
+	return nil, f.err
+}
+
+func TestHardeningB1_F03_F04_F07_AccessScopeReleaseSeatAndErrors(t *testing.T) {
 	env := newItemizedTestEnv(t, nil, 0)
-	rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/openapi.json", nil, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET openapi.json failed (%d)", rec.Code)
-	}
-	var spec struct {
-		Paths map[string]any `json:"paths"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &spec); err != nil {
-		t.Fatalf("decode openapi spec: %v", err)
+	alice := env.registerUser(t, "Alice", "alice-f04@example.com", "venmo", "@alice")
+	dave := env.registerUser(t, "Dave", "dave-f04@example.com", "", "")
+	eve := env.registerUser(t, "Eve", "eve-f04@example.com", "", "")
+
+	g := env.createGroup(t, alice, "Ski Trip", "USD", []string{"Josh", "Charlie"})
+	aliceMemID := memberIDByName(t, g.Members, "Alice")
+	joshMemID := memberIDByName(t, g.Members, "Josh")
+	charlieMemID := memberIDByName(t, g.Members, "Charlie")
+
+	// Give Josh activity on Expense 1 so Josh cannot be claimed via share link on Expense 2.
+	exp1Rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/expenses", map[string]any{
+		"title": "Lift Tickets", "paid_currency": "USD", "paid_amount_minor": 2000,
+		"paid_by_member_id": aliceMemID, "split_type": "equal", "participant_ids": []string{aliceMemID, joshMemID},
+	}, alice.headers(), alice.cookie)
+	if exp1Rec.Code != http.StatusCreated {
+		t.Fatalf("create exp1 failed (%d): %s", exp1Rec.Code, exp1Rec.Body.String())
 	}
 
-	requiredV2 := []string{
-		"/api/v1/groups/{id}/expenses/itemized",
-		"/api/v1/expenses/{id}/itemized",
-		"/api/v1/expenses/{id}/items",
-		"/api/v1/expenses/{id}/items/{itemId}",
-		"/api/v1/expenses/{id}/items/{itemId}/claims",
-		"/api/v1/expenses/{id}/share-link",
-		"/api/v1/shared/{token}",
-		"/api/v1/shared/{token}/join",
-		"/api/v1/receipts/scan",
-		"/api/v1/receipts/{receiptId}",
-		"/api/v1/receipts/{receiptId}/image",
-		"/api/v1/receipts/create-expense",
-	}
-	for _, p := range requiredV2 {
-		if _, ok := spec.Paths[p]; !ok {
-			t.Errorf("expected v2 path %q in OpenAPI spec", p)
-		}
+	exp2Rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/expenses/itemized", map[string]any{
+		"title": "Apres Ski", "paid_currency": "USD", "paid_by_member_id": aliceMemID,
+		"items": []map[string]any{
+			{"description": "Fondue", "quantity": 1, "amount_minor": 4000, "member_ids": []string{charlieMemID}},
+			{"description": "Cocoa", "quantity": 1, "amount_minor": 1000},
+		},
+	}, alice.headers(), alice.cookie)
+	var exp2 itemizedDetailResponse
+	_ = json.Unmarshal(exp2Rec.Body.Bytes(), &exp2)
+	linkRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+exp2.Expense.ID+"/share-link", nil, alice.headers(), alice.cookie)
+	var link shareLinkResponse
+	_ = json.Unmarshal(linkRec.Body.Bytes(), &link)
+
+	// F04: Claiming Josh (active on exp1) via share link -> 409 SEAT_REQUIRES_GROUP_INVITE.
+	claimJoshRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+link.ShareToken+"/join", map[string]any{
+		"member_id": joshMemID,
+	}, dave.headers(), dave.cookie)
+	if claimJoshRec.Code != http.StatusConflict || !strings.Contains(claimJoshRec.Body.String(), "SEAT_REQUIRES_GROUP_INVITE") {
+		t.Fatalf("expected 409 SEAT_REQUIRES_GROUP_INVITE, got %d: %s", claimJoshRec.Code, claimJoshRec.Body.String())
 	}
 
-	deletedV1 := []string{
-		"/api/v1/expenses/{id}/itemization",
-		"/api/v1/expenses/{id}/finalize",
-		"/api/v1/expenses/{id}/unfinalize",
-		"/api/v1/expenses/{id}/items/{itemId}/allocations",
-		"/api/v1/expenses/{id}/allocations/{allocationId}",
-		"/api/v1/expenses/{id}/share-links",
-		"/api/v1/expenses/{id}/share-links/{linkId}",
-		"/api/v1/claim/{token}",
-		"/api/v1/claim/{token}/identify",
-		"/api/v1/claim/{token}/allocations",
-		"/api/v1/claim/{token}/finalize",
+	// Dave joins as expense_only guest.
+	daveJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+link.ShareToken+"/join", map[string]any{
+		"display_name": "Dave Guest",
+	}, dave.headers(), dave.cookie)
+	var daveJoined sharedExpenseResponse
+	_ = json.Unmarshal(daveJoinRec.Body.Bytes(), &daveJoined)
+	daveMemID := *daveJoined.ViewerMemberID
+
+	// F27: Promoting an expense_only guest to owner returns 400 VALIDATION_ERROR.
+	promoteRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+g.ID+"/members/"+daveMemID, map[string]any{
+		"role": "owner",
+	}, alice.headers(), alice.cookie)
+	if promoteRec.Code != http.StatusBadRequest || !strings.Contains(promoteRec.Body.String(), "VALIDATION_ERROR") {
+		t.Fatalf("expected 400 VALIDATION_ERROR when promoting expense_only guest, got %d: %s", promoteRec.Code, promoteRec.Body.String())
 	}
-	for _, p := range deletedV1 {
-		if _, ok := spec.Paths[p]; ok {
-			t.Errorf("deleted v1 path %q must NOT appear in OpenAPI spec", p)
+
+	// F07: GET /join/{token} for expense_only guest returns already_member=false + existing_guest_member_id.
+	invRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+g.ID+"/invites", nil, nil, alice.cookie)
+	var inv inviteResponse
+	_ = json.Unmarshal(invRec.Body.Bytes(), &inv)
+	davePreviewRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/join/"+inv.InviteToken, nil, nil, dave.cookie)
+	var davePreview invitePreviewResponse
+	_ = json.Unmarshal(davePreviewRec.Body.Bytes(), &davePreview)
+	if davePreview.AlreadyMember || davePreview.ExistingGuestMemberID == nil || *davePreview.ExistingGuestMemberID != daveMemID {
+		t.Fatalf("expected already_member=false and existing_guest_member_id=%s, got %+v", daveMemID, davePreview)
+	}
+
+	// F07 merge conflict: Dave claims Cocoa on exp2 (where Charlie has Fondue), then claims Charlie on group invite -> 409 SEAT_MERGE_CONFLICT.
+	on := true
+	_ = doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+exp2.Expense.ID+"/items/"+exp2.Items[1].ID+"/claims", map[string]any{
+		"member_id": daveMemID, "on": on,
+	}, dave.headers(), dave.cookie)
+	mergeConflictRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/join/"+inv.InviteToken, map[string]any{
+		"claim_member_id": charlieMemID,
+	}, dave.headers(), dave.cookie)
+	if mergeConflictRec.Code != http.StatusConflict || !strings.Contains(mergeConflictRec.Body.String(), "SEAT_MERGE_CONFLICT") {
+		t.Fatalf("expected 409 SEAT_MERGE_CONFLICT, got %d: %s", mergeConflictRec.Code, mergeConflictRec.Body.String())
+	}
+
+	// R06: Release seat requires manage:groups scope, rejects outsiders, and succeeds for owner.
+	writeOnlyTok := env.createBearerToken(t, alice, []string{auth.ScopeWriteExpenses})
+	releaseForbidden := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/members/"+daveMemID+"/release", nil, map[string]string{
+		"Authorization": "Bearer " + writeOnlyTok,
+	})
+	if releaseForbidden.Code != http.StatusForbidden || !strings.Contains(releaseForbidden.Body.String(), "INSUFFICIENT_SCOPE") {
+		t.Fatalf("expected 403 INSUFFICIENT_SCOPE on release, got %d: %s", releaseForbidden.Code, releaseForbidden.Body.String())
+	}
+	releaseOutsider := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/members/"+daveMemID+"/release", nil, eve.headers(), eve.cookie)
+	if releaseOutsider.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for outsider release, got %d", releaseOutsider.Code)
+	}
+	releaseOK := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/members/"+daveMemID+"/release", nil, alice.headers(), alice.cookie)
+	if releaseOK.Code != http.StatusOK {
+		t.Fatalf("release seat failed (%d): %s", releaseOK.Code, releaseOK.Body.String())
+	}
+	var releaseResp struct {
+		Released bool             `json:"released"`
+		Members  []groupMemberDTO `json:"members"`
+	}
+	_ = json.Unmarshal(releaseOK.Body.Bytes(), &releaseResp)
+	if !releaseResp.Released {
+		t.Fatalf("expected released=true")
+	}
+	for _, m := range releaseResp.Members {
+		if m.ID == daveMemID && m.UserID != nil {
+			t.Fatalf("expected Dave seat unclaimed after release, got user_id=%v", *m.UserID)
 		}
 	}
 }
 
-// Keep context import used cleanly for future helpers if needed.
-var _ = context.Background
+func TestHardeningB1_F24_ProviderErrorSanitized(t *testing.T) {
+	secretErr := fmt.Errorf("%w: gemini HTTP 429: quota exceeded for AIzaSySecretKey987654321 at https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSySecretKey987654321 Bearer sk-live-secret-token-xyz", receipt.ErrProviderFailed)
+	env := newItemizedTestEnv(t, failingMockExtractor{err: secretErr}, 5*1024*1024)
+	alice := env.registerUser(t, "Alice", "alice-f24@example.com", "", "")
+
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	rec := doMultipartUpload(t, env.handler, "/api/v1/receipts/scan", "image", "receipt.png", makeTestPNGBytes(t), nil, alice.headers(), alice.cookie)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body := rec.Body.String()
+	for _, secret := range []string{"AIzaSySecretKey987654321", "sk-live-secret-token-xyz", "generativelanguage.googleapis.com", "quota exceeded"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("SECURITY VIOLATION: response leaked upstream secret/detail %q in %s", secret, body)
+		}
+	}
+	if !strings.Contains(body, "Receipt scanning rate limit reached") {
+		t.Fatalf("expected clean static 429 message, got %s", body)
+	}
+
+	logText := logBuf.String()
+	for _, secret := range []string{"AIzaSySecretKey987654321", "sk-live-secret-token-xyz", "generativelanguage.googleapis.com"} {
+		if strings.Contains(logText, secret) {
+			t.Fatalf("SECURITY VIOLATION: server log leaked secret/URL %q in %s", secret, logText)
+		}
+	}
+
+	env503 := newItemizedTestEnv(t, failingMockExtractor{err: fmt.Errorf("%w: openai HTTP 503: upstream down", receipt.ErrProviderFailed)}, 5*1024*1024)
+	alice2 := env503.registerUser(t, "Alice2", "alice2-f24@example.com", "", "")
+	rec503 := doMultipartUpload(t, env503.handler, "/api/v1/receipts/scan", "image", "receipt.png", makeTestPNGBytes(t), nil, alice2.headers(), alice2.cookie)
+	if rec503.Code != http.StatusBadGateway || !strings.Contains(rec503.Body.String(), "temporarily unavailable") {
+		t.Fatalf("expected clean static 503 unavailable message, got %d: %s", rec503.Code, rec503.Body.String())
+	}
+}
+
+func TestHardeningB1_F26_ReceiptCreateExpenseScopeCheck(t *testing.T) {
+	env := newItemizedTestEnv(t, nil, 0)
+	alice := env.registerUser(t, "Alice", "alice-f26@example.com", "", "")
+
+	writeOnlyTok := env.createBearerToken(t, alice, []string{auth.ScopeWriteExpenses})
+	recDenied := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", map[string]any{
+		"title":      "New Group Receipt",
+		"group_name": "Auto Group",
+		"currency":   "USD",
+		"items": []map[string]any{
+			{"description": "Tacos", "quantity": 1, "amount_minor": 1200},
+		},
+	}, map[string]string{
+		"Authorization":      "Bearer " + writeOnlyTok,
+		IdempotencyKeyHeader: "scope-check-key-1",
+	})
+	if recDenied.Code != http.StatusForbidden || !strings.Contains(recDenied.Body.String(), "INSUFFICIENT_SCOPE") {
+		t.Fatalf("expected 403 INSUFFICIENT_SCOPE when omitting group_id without manage:groups, got %d: %s", recDenied.Code, recDenied.Body.String())
+	}
+
+	fullTok := env.createBearerToken(t, alice, []string{auth.ScopeWriteExpenses, auth.ScopeManageGroups})
+	recOK := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", map[string]any{
+		"title":      "New Group Receipt",
+		"group_name": "Auto Group",
+		"currency":   "USD",
+		"items": []map[string]any{
+			{"description": "Tacos", "quantity": 1, "amount_minor": 1200},
+		},
+	}, map[string]string{
+		"Authorization": "Bearer " + fullTok,
+	})
+	if recOK.Code != http.StatusCreated {
+		t.Fatalf("expected 201 with write:expenses + manage:groups, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+}

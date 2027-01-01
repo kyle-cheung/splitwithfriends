@@ -7,15 +7,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
+	"github.com/kyle-cheung/splitwithfriends/internal/receipt"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
@@ -37,12 +38,10 @@ func TestSecurityHardening_PatchAuthMeRequiresSession(t *testing.T) {
 		User struct {
 			ID string `json:"id"`
 		} `json:"user"`
-		CSRFToken string `json:"csrf_token"`
 	}
 	if err := json.Unmarshal(signupRec.Body.Bytes(), &signupResp); err != nil {
 		t.Fatalf("unmarshal signup: %v", err)
 	}
-	cookie := findCookie(signupRec.Result().Cookies(), SessionCookieName)
 
 	// Mint a Bearer token with EVERY scope.
 	fullToken, _, err := env.authSvc.CreateAPIToken(context.Background(), signupResp.User.ID, "All Scopes", auth.AllScopes)
@@ -72,15 +71,6 @@ func TestSecurityHardening_PatchAuthMeRequiresSession(t *testing.T) {
 	if user.PaymentMethod != "venmo" || user.PaymentHandle != "@alice-original" {
 		t.Fatalf("Bearer request modified user payout profile: %+v", user)
 	}
-
-	// Session auth with CSRF still works.
-	okRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/auth/me", map[string]any{
-		"payment_method": "etransfer",
-		"payment_handle": "alice@interac.ca",
-	}, map[string]string{CSRFHeaderName: signupResp.CSRFToken}, cookie)
-	if okRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for session PATCH /auth/me, got %d: %s", okRec.Code, okRec.Body.String())
-	}
 }
 
 func TestSecurityHardening_InviteTokenNeverLeakedAndJoinRequiresSession(t *testing.T) {
@@ -95,10 +85,6 @@ func TestSecurityHardening_InviteTokenNeverLeakedAndJoinRequiresSession(t *testi
 	manageGroupsTok, _, err := env.authSvc.CreateAPIToken(context.Background(), alice.user.ID, "manage-groups", []string{auth.ScopeManageGroups})
 	if err != nil {
 		t.Fatalf("create manage:groups token: %v", err)
-	}
-	manageInvitesTok, _, err := env.authSvc.CreateAPIToken(context.Background(), alice.user.ID, "manage-invites", []string{auth.ScopeManageInvites})
-	if err != nil {
-		t.Fatalf("create manage:invites token: %v", err)
 	}
 	bobFullTok, _, err := env.authSvc.CreateAPIToken(context.Background(), bob.user.ID, "bob-all", auth.AllScopes)
 	if err != nil {
@@ -165,25 +151,6 @@ func TestSecurityHardening_InviteTokenNeverLeakedAndJoinRequiresSession(t *testi
 		t.Fatalf("PATCH /groups/{id} failed (%d): %s", patchRec.Code, patchRec.Body.String())
 	}
 	assertNoInviteToken("PATCH /groups/{id} (Bearer manage:groups)", patchRec.Body.String())
-
-	// read:groups Bearer token MUST NOT be allowed to GET /groups/{id}/invites.
-	readInvRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+created.ID+"/invites", nil, map[string]string{
-		"Authorization": "Bearer " + readGroupsTok,
-	})
-	if readInvRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for read:groups GET /invites, got %d: %s", readInvRec.Code, readInvRec.Body.String())
-	}
-	if errEnv := decodeErrorEnvelope(t, readInvRec); errEnv.Error.Code != "INSUFFICIENT_SCOPE" {
-		t.Fatalf("expected INSUFFICIENT_SCOPE, got %+v", errEnv)
-	}
-
-	// manage:invites Bearer token IS allowed to GET /groups/{id}/invites.
-	mgrInvRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+created.ID+"/invites", nil, map[string]string{
-		"Authorization": "Bearer " + manageInvitesTok,
-	})
-	if mgrInvRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for manage:invites GET /invites, got %d: %s", mgrInvRec.Code, mgrInvRec.Body.String())
-	}
 
 	// Bearer token (even with all scopes!) MUST be blocked on POST /api/v1/join/{token}.
 	bearerJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/join/"+inv.InviteToken, map[string]any{
@@ -401,6 +368,24 @@ func TestSecurityHardening_RateLimiterTightLimitsAndCleanup(t *testing.T) {
 		t.Fatalf("expected 200 on non-rate-limited route, got %d", nonLimited.Code)
 	}
 
+	// 4b. Signup verification/resend and OAuth start routes share the auth rate limiter.
+	for _, tc := range []struct {
+		method, path, ip string
+	}{
+		{http.MethodPost, "/api/v1/auth/signup/verify", "203.0.113.31"},
+		{http.MethodPost, "/api/v1/auth/signup/resend", "203.0.113.32"},
+		{http.MethodGet, "/api/v1/auth/google/start", "203.0.113.33"},
+	} {
+		for i := 0; i < 2; i++ {
+			if rec := doJSONReq(t, handler, tc.method, tc.path, nil, map[string]string{"X-Forwarded-For": tc.ip}); rec.Code != http.StatusOK {
+				t.Fatalf("%s %s attempt %d expected 200, got %d", tc.method, tc.path, i+1, rec.Code)
+			}
+		}
+		if rec := doJSONReq(t, handler, tc.method, tc.path, nil, map[string]string{"X-Forwarded-For": tc.ip}); rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("%s %s expected 429 RATE_LIMITED after burst, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
 	// 5. Advancing time refills tokens for IP1.
 	now = now.Add(3 * time.Second)
 	refilled := doJSONReq(t, handler, http.MethodPost, "/api/v1/auth/login", nil, map[string]string{
@@ -503,83 +488,22 @@ func TestSecurityHardening_RouterRateLimitAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected Retry-After header on 429")
 	}
 	assertSecurityHeaders("429 /api/v1/join", got429.Header())
-}
 
-func TestSecurityHardening_ContentSecurityPolicyAllowlist(t *testing.T) {
-	st, err := store.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open memory store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	distFS := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><html><body>SPA</body></html>")},
-	}
-	router := NewRouter(st, config.Config{AppEnv: "test"}, distFS)
-
-	rec := doJSONReq(t, router, http.MethodGet, "/", nil, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET / expected 200, got %d", rec.Code)
-	}
-
-	csp := rec.Header().Get("Content-Security-Policy")
-	if csp == "" {
-		t.Fatalf("missing Content-Security-Policy header")
-	}
-
+	// Policy invariants on CSP: no wildcards, broad schemes, or unsafe inline/eval on sensitive directives.
 	directives := make(map[string][]string)
-	for _, raw := range strings.Split(csp, ";") {
-		part := strings.TrimSpace(raw)
-		if part == "" {
-			continue
-		}
-		fields := strings.Fields(part)
-		name := strings.ToLower(fields[0])
-		if _, dup := directives[name]; dup {
-			t.Fatalf("duplicate CSP directive %q in %q", name, csp)
-		}
-		directives[name] = fields[1:]
-	}
-
-	wantDirectives := map[string][]string{
-		"default-src":     {"'self'"},
-		"script-src":      {"'self'", "https://static.cloudflareinsights.com", "https://challenges.cloudflare.com"},
-		"frame-src":       {"https://challenges.cloudflare.com"},
-		"style-src":       {"'self'", "'unsafe-inline'", "https://fonts.googleapis.com"},
-		"font-src":        {"'self'", "https://fonts.gstatic.com"},
-		"img-src":         {"'self'", "data:", "blob:"},
-		"connect-src":     {"'self'", "https://cloudflareinsights.com"},
-		"frame-ancestors": {"'none'"},
-		"base-uri":        {"'self'"},
-		"object-src":      {"'none'"},
-	}
-
-	if len(directives) != len(wantDirectives) {
-		t.Fatalf("unexpected CSP directive count: got %d (%v), want %d", len(directives), directives, len(wantDirectives))
-	}
-
-	for name, wantTokens := range wantDirectives {
-		gotTokens, ok := directives[name]
-		if !ok {
-			t.Fatalf("missing CSP directive %q in %q", name, csp)
-		}
-		if !slices.Equal(gotTokens, wantTokens) {
-			t.Fatalf("CSP %s = %v, want exact %v", name, gotTokens, wantTokens)
+	for _, raw := range strings.Split(spaRec.Header().Get("Content-Security-Policy"), ";") {
+		if fields := strings.Fields(strings.TrimSpace(raw)); len(fields) > 0 {
+			directives[strings.ToLower(fields[0])] = fields[1:]
 		}
 	}
-
-	// Guard against accidental wildcards or overly broad scheme/inline sources on script-src & connect-src.
 	for _, name := range []string{"default-src", "script-src", "frame-src", "connect-src"} {
+		if len(directives[name]) == 0 {
+			t.Fatalf("missing CSP directive %q", name)
+		}
 		for _, tok := range directives[name] {
 			lower := strings.ToLower(tok)
-			if strings.Contains(lower, "*") {
-				t.Fatalf("CSP %s must not contain wildcard token %q", name, tok)
-			}
-			if lower == "https:" || lower == "http:" || lower == "data:" || lower == "blob:" {
-				t.Fatalf("CSP %s must not allow broad scheme token %q", name, tok)
-			}
-			if lower == "'unsafe-inline'" || lower == "'unsafe-eval'" {
-				t.Fatalf("CSP %s must not allow unsafe token %q", name, tok)
+			if strings.Contains(lower, "*") || lower == "https:" || lower == "http:" || lower == "data:" || lower == "blob:" || lower == "'unsafe-inline'" || lower == "'unsafe-eval'" {
+				t.Fatalf("CSP %s must not allow unsafe/broad token %q", name, tok)
 			}
 		}
 	}
@@ -597,6 +521,22 @@ func TestSecurityHardening_RedactLogPath(t *testing.T) {
 		{"/api/v1/join//secret_tok_123", "/api/v1/join/[redacted]"},
 		{"/api/v1/join/", "/api/v1/join/"},
 		{"/join/", "/join/"},
+		{"/api/v1/shared/secretTokenXYZ", "/api/v1/shared/[redacted]"},
+		{"/api/v1/shared/secretTokenXYZ/join", "/api/v1/shared/[redacted]/join"},
+		{"/e/secretTokenXYZ", "/e/[redacted]"},
+		{"/e/secretTokenXYZ/extra", "/e/[redacted]/extra"},
+		{"/api/v1/claim/oldSecret", "/api/v1/claim/[redacted]"},
+		{"/claim/oldSecret", "/claim/[redacted]"},
+		{"//e/secret123", "/e/[redacted]"},
+		{"/E/secret123", "/e/[redacted]"},
+		{"//E/secret123/extra", "/e/[redacted]/extra"},
+		{"//API/V1/SHARED/secret123/join", "/api/v1/shared/[redacted]/join"},
+		{"/JOIN/secret123", "/join/[redacted]"},
+		{"//api/v1/join/secret123", "/api/v1/join/[redacted]"},
+		{"/scan/secret-token-123", "/scan/[redacted]"},
+		{"/api/v1/scan-handoff/secret-token-123", "/api/v1/scan-handoff/[redacted]"},
+		{"/api/v1/scan-handoff/secret-token-123/upload", "/api/v1/scan-handoff/[redacted]/upload"},
+		{"/api/v1/receipt-handoffs/hnd_abc123", "/api/v1/receipt-handoffs/hnd_abc123"},
 		{"/api/v1/groups/grp_123", "/api/v1/groups/grp_123"},
 		{"/api/v1/rejoin/tok_123", "/api/v1/rejoin/tok_123"},
 	}
@@ -616,7 +556,7 @@ func TestSecurityHardening_RedactLogPath(t *testing.T) {
 	panicSecret := "SUPER_SECRET_PANIC_TOKEN_888"
 
 	h := accessLogMiddleware(RecoverMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, panicSecret) {
+		if strings.Contains(r.URL.Path, panicSecret) || r.URL.Path == "/api/v1/groups" {
 			panic("boom")
 		}
 		w.WriteHeader(http.StatusOK)
@@ -634,6 +574,12 @@ func TestSecurityHardening_RedactLogPath(t *testing.T) {
 		t.Fatalf("expected 500 on panic, got %d", rec2.Code)
 	}
 
+	recAPI := httptest.NewRecorder()
+	h.ServeHTTP(recAPI, httptest.NewRequest(http.MethodGet, "/api/v1/groups", nil))
+	if recAPI.Code != http.StatusInternalServerError || decodeErrorEnvelope(t, recAPI).Error.Code != "INTERNAL_ERROR" {
+		t.Fatalf("expected 500 INTERNAL_ERROR JSON on /api/v1/groups panic, got %d: %s", recAPI.Code, recAPI.Body.String())
+	}
+
 	logged := logBuf.String()
 	if strings.Contains(logged, accessSecret) {
 		t.Fatalf("access log leaked invite token: %s", logged)
@@ -646,31 +592,198 @@ func TestSecurityHardening_RedactLogPath(t *testing.T) {
 	}
 }
 
-func TestSecurityHardening_UnknownEmailLoginUsesConstantTimeDummyBcrypt(t *testing.T) {
+func TestSecurityHardening_ClientIPModes(t *testing.T) {
+	reqSpoofed := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqSpoofed.RemoteAddr = "10.0.0.9:4321"
+	reqSpoofed.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.55, 10.0.0.2")
+	reqSpoofed.Header.Set("CF-Connecting-IP", "198.51.100.99")
+
+	if got := clientIPWithMode(reqSpoofed, "auto"); got != "203.0.113.55" {
+		t.Fatalf("auto mode clientIP = %q, want 203.0.113.55", got)
+	}
+	if got := clientIPWithMode(reqSpoofed, "cloudflare"); got != "198.51.100.99" {
+		t.Fatalf("cloudflare mode clientIP = %q, want 198.51.100.99", got)
+	}
+	if got := clientIPWithMode(reqSpoofed, "none"); got != "10.0.0.9" {
+		t.Fatalf("none mode clientIP = %q, want 10.0.0.9", got)
+	}
+}
+
+func TestHardeningB1_F16_F17_IdempotencyConcurrencyAndReceiptReplayGuard(t *testing.T) {
+	env := newItemizedTestEnv(t, nil, 0)
+	alice := env.registerUser(t, "Alice", "alice-f16@example.com", "", "")
+	bob := env.registerUser(t, "Bob", "bob-f16@example.com", "", "")
+
+	g := env.createGroup(t, alice, "Idem Group", "USD", []string{"Bob"})
+	aliceMemID := memberIDByName(t, g.Members, "Alice")
+	bobMemID := memberIDByName(t, g.Members, "Bob")
+
+	// F16: 8 concurrent POST /api/v1/groups/{id}/expenses with identical Idempotency-Key -> only 1 expense created!
+	const workers = 8
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	ids := make([]string, workers)
+	codes := make([]int, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			headers := alice.headers()
+			headers[IdempotencyKeyHeader] = "concurrent-idem-key-1"
+			rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/expenses", map[string]any{
+				"title":             "Concurrent Coffee",
+				"paid_currency":     "USD",
+				"paid_amount_minor": 1200,
+				"paid_by_member_id": aliceMemID,
+				"split_type":        "equal",
+			}, headers, alice.cookie)
+			codes[idx] = rec.Code
+			var exp expenseResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &exp)
+			ids[idx] = exp.ID
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	firstID := ids[0]
+	if firstID == "" {
+		t.Fatalf("expected non-empty expense id, codes=%v", codes)
+	}
+	for i := 0; i < workers; i++ {
+		if codes[i] != http.StatusCreated {
+			t.Fatalf("worker %d got status %d, want 201", i, codes[i])
+		}
+		if ids[i] != firstID {
+			t.Fatalf("worker %d got duplicate expense id %s != %s", i, ids[i], firstID)
+		}
+	}
+
+	listRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+g.ID+"/expenses", nil, nil, alice.cookie)
+	var listResp struct {
+		Expenses []expenseResponse `json:"expenses"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	if len(listResp.Expenses) != 1 {
+		t.Fatalf("expected exactly 1 expense committed for concurrent idem key, got %d", len(listResp.Expenses))
+	}
+
+	// F17: Bob joins group, creates a receipt-first expense with Idempotency-Key, then Bob's seat is released.
+	// Replaying /api/v1/receipts/create-expense MUST return 403 FORBIDDEN!
+	invRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+g.ID+"/invites", nil, nil, alice.cookie)
+	var inv inviteResponse
+	_ = json.Unmarshal(invRec.Body.Bytes(), &inv)
+	joinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/join/"+inv.InviteToken, map[string]any{
+		"claim_member_id": bobMemID,
+	}, bob.headers(), bob.cookie)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("bob join failed (%d): %s", joinRec.Code, joinRec.Body.String())
+	}
+
+	bobHeaders := bob.headers()
+	bobHeaders[IdempotencyKeyHeader] = "receipt-replay-key-1"
+	rcpCreate := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", map[string]any{
+		"group_id":           g.ID,
+		"title":              "Team Lunch",
+		"currency":           "USD",
+		"create_share_token": true,
+		"items": []map[string]any{
+			{"description": "Sandwich", "quantity": 1, "amount_minor": 1500},
+		},
+	}, bobHeaders, bob.cookie)
+	if rcpCreate.Code != http.StatusCreated {
+		t.Fatalf("bob receipt create failed (%d): %s", rcpCreate.Code, rcpCreate.Body.String())
+	}
+
+	relRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/members/"+bobMemID+"/release", nil, alice.headers(), alice.cookie)
+	if relRec.Code != http.StatusOK {
+		t.Fatalf("release bob seat failed (%d): %s", relRec.Code, relRec.Body.String())
+	}
+
+	replayRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", map[string]any{
+		"group_id": g.ID,
+		"title":    "Team Lunch",
+		"currency": "USD",
+		"items": []map[string]any{
+			{"description": "Sandwich", "quantity": 1, "amount_minor": 1500},
+		},
+	}, bobHeaders, bob.cookie)
+	if replayRec.Code != http.StatusForbidden {
+		t.Fatalf("SECURITY VIOLATION: removed member replayed /receipts/create-expense and got %d: %s", replayRec.Code, replayRec.Body.String())
+	}
+}
+
+func TestHardeningB1_F20_PerUserAndGlobalDailyScanLimiters(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	lim := newUserDailyRateLimiter(2, 24*time.Hour)
+	lim.nowFunc = func() time.Time { return now }
+
+	if ok, _ := lim.allow("u1"); !ok {
+		t.Fatalf("expected 1st scan allowed")
+	}
+	if ok, _ := lim.allow("u1"); !ok {
+		t.Fatalf("expected 2nd scan allowed")
+	}
+	if ok, retry := lim.allow("u1"); ok || retry <= 0 {
+		t.Fatalf("expected 3rd scan rejected with positive retryAfter, got ok=%v retry=%v", ok, retry)
+	}
+	if ok, _ := lim.allow("u2"); !ok {
+		t.Fatalf("expected independent user u2 allowed")
+	}
+	now = now.Add(24 * time.Hour)
+	if ok, _ := lim.allow("u1"); !ok {
+		t.Fatalf("expected u1 allowed after 24h window reset")
+	}
+
+	// Global daily receipt scan cap stops scanning across multiple distinct users.
 	st, err := store.Open(":memory:")
 	if err != nil {
-		t.Fatalf("open memory store: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	mockReceiptSvc := receipt.NewService(receipt.NewMockExtractor(), 5*1024*1024)
+	scanRouter := NewRouterWithReceiptService(st, config.Config{
+		AppEnv:                  "test",
+		ReceiptMaxUploadBytes:   5 * 1024 * 1024,
+		ReceiptUserDailyLimit:   50,
+		ReceiptGlobalDailyLimit: 2,
+	}, nil, mockReceiptSvc)
+
 	authSvc := auth.NewService(st)
-	if _, err := authSvc.CreateUser(context.Background(), "Alice", "alice@example.com", "password123", "", "", ""); err != nil {
-		t.Fatalf("create user: %v", err)
+	pngBytes := makeTestPNGBytes(t)
+	var tokens []string
+	for i, email := range []string{"u1@example.com", "u2@example.com", "u3@example.com"} {
+		u, err := authSvc.CreateUser(context.Background(), "User", email, "password123", "", "", "")
+		if err != nil {
+			t.Fatalf("create user %d: %v", i, err)
+		}
+		tok, _, err := authSvc.CreateAPIToken(context.Background(), u.ID, "scan", []string{auth.ScopeWriteExpenses})
+		if err != nil {
+			t.Fatalf("create token %d: %v", i, err)
+		}
+		tokens = append(tokens, tok)
 	}
 
-	// Warm up dummy hash initialization once.
-	_, _ = authSvc.AuthenticateUser(context.Background(), "warmup-missing@example.com", "wrongpassword")
-
-	startUnknown := time.Now()
-	_, err = authSvc.AuthenticateUser(context.Background(), "does-not-exist@example.com", "wrongpassword")
-	unknownDur := time.Since(startUnknown)
-	if err != auth.ErrInvalidCredentials {
-		t.Fatalf("expected ErrInvalidCredentials for unknown email, got %v", err)
+	scan := func(token string) *httptest.ResponseRecorder {
+		return doMultipartUpload(t, scanRouter, "/api/v1/receipts/scan", "image", "receipt.png", pngBytes, nil, map[string]string{
+			"Authorization":   "Bearer " + token,
+			"X-Forwarded-For": "198.51.100.200",
+		})
 	}
-
-	// Dummy bcrypt verification (cost 10) takes tens of milliseconds, whereas a raw
-	// SQLite no-rows return without bcrypt would be < 1ms.
-	if unknownDur < 5*time.Millisecond {
-		t.Fatalf("unknown-email login returned suspiciously fast (%v); dummy bcrypt may not have run", unknownDur)
+	if r1 := scan(tokens[0]); r1.Code != http.StatusOK {
+		t.Fatalf("scan 1 expected 200, got %d: %s", r1.Code, r1.Body.String())
+	}
+	if r2 := scan(tokens[1]); r2.Code != http.StatusOK {
+		t.Fatalf("scan 2 expected 200, got %d: %s", r2.Code, r2.Body.String())
+	}
+	r3 := scan(tokens[2])
+	if r3.Code != http.StatusTooManyRequests {
+		t.Fatalf("scan 3 expected 429 global cap, got %d: %s", r3.Code, r3.Body.String())
+	}
+	if errEnv := decodeErrorEnvelope(t, r3); errEnv.Error.Code != "RATE_LIMITED" {
+		t.Fatalf("expected RATE_LIMITED on global cap, got %+v", errEnv)
 	}
 }

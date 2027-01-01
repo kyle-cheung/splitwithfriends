@@ -56,6 +56,17 @@ Read only the doc(s) relevant to your task instead of loading the entire reposit
    - **No expense categories** and **no top KPI summary banner** above the expense table.
    - Enforce `group.available_currencies` in pickers and backend store validation.
 
+## Testing Discipline (No Redundant or Code-Restating Tests)
+
+Write tests that catch real regressions in invariants, security boundaries, concurrency, and user-visible behavior—never change-detector tests that mirror Go, Svelte, CSS, or static copy:
+
+- **Do not mirror constants, literals, or schemas:** Never assert hardcoded default config strings/model names, prompt substrings, static `openapi.go` path maps, token-for-token CSP strings (assert security invariants like no `*`/`unsafe-eval` instead), hardcoded SQLite table/index inventories, or static currency/country lookup tables.
+- **Do not test CSS tokens, pixel geometry, or copy in Playwright:** Never assert computed RGB colors (`--bg-subtle`, `--pos-ink`), `border-style`, exact modal/popover pixel widths (`460px`, `344px`, `25px`), `touch-action` rules copied from `touch.css`, exact error/prompt wording, or hardcoded landing-demo script text.
+- **One canonical owner per invariant:** Test math and validation once at the lowest layer (`domain`/`split`/`fx`), persistence and SQL races in `store`, HTTP status/authz/DTO contracts in `api`, and browser/mobile UX in `web/e2e`. Never duplicate full feature workflows across `store`, `api`, `e2e_test.go`, and Playwright.
+- **Do not re-test shared UI primitives per screen:** `web/e2e/sheet.spec.ts` owns `Sheet.svelte`/`Modal.svelte` close, Back, Escape, drag, and dirty-guard mechanics, and `web/e2e/targets.spec.ts` (`360px`) owns `44px` tap-target and overflow checks. Do not repeat them across feature specs or across redundant viewports (`393px` + `360px`, or phone + desktop for viewport-independent store logic).
+- **No PR-batch or one-off migration scatter files:** Add regression tests to the existing domain/feature test file (`itemized_test.go`, `ledger_model_test.go`, `security_hardening_test.go`, etc.) instead of creating `hardening_*`, `polish*`, or one-off historical migration test files.
+- **Avoid real-time sleeps and redundant heavy setup:** Never add multi-second wall-clock waits in Playwright (e.g., 60s cooldowns) when backend Go tests already verify timing/limits.
+
 ## Living Docs Maintenance Rule
 
 > **Update docs in the same change.** Whenever you modify the SQLite schema, HTTP routes/middleware, split or settlement math, security boundaries, design tokens, or UI conventions, update the corresponding `docs/*.md` file (and this index if needed) in the same commit/PR. If a doc disagrees with actual code, verify which is correct and fix the drift immediately.

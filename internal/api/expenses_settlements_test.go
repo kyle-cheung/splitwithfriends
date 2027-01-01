@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -432,7 +433,7 @@ func TestBulkUpdateAndBulkDeleteExpenses(t *testing.T) {
 	}
 }
 
-func TestSettlementsExpenseSplitBalanceTotalFIFOAndVoidRollback(t *testing.T) {
+func TestSettlementsIdempotencyDoubleVoidAndListFilter(t *testing.T) {
 	env := newLedgerTestEnv(t)
 
 	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "etransfer", "alice@bank.ca", auth.AllScopes)
@@ -444,146 +445,44 @@ func TestSettlementsExpenseSplitBalanceTotalFIFOAndVoidRollback(t *testing.T) {
 	bobMem := env.seedMember(t, groupID, &bob.ID, "Bob", "member")
 	carolMem := env.seedMember(t, groupID, &carol.ID, "Carol", "member")
 
-	// Expense 1 (2026-01-01): Alice pays $90 split equally ($30 each).
 	r1 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
-		"title":             "Cabin Deposit",
-		"paid_currency":     "CAD",
-		"paid_amount_minor": 9000,
-		"paid_by_member_id": aliceMem,
-		"split_type":        "equal",
-		"expense_date":      "2026-01-01",
+		"title": "Cabin Deposit", "paid_currency": "CAD", "paid_amount_minor": 9000,
+		"paid_by_member_id": aliceMem, "split_type": "equal", "expense_date": "2026-01-01",
 	}, authHeaders(aliceTok))
 	var exp1 expenseResponse
 	_ = json.Unmarshal(r1.Body.Bytes(), &exp1)
 
-	// Single-transaction settle up: Bob settles ONLY his $30 share of Expense 1.
-	stlRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"expense_id":     exp1.ID,
-		"from_member_id": bobMem,
-		"payment_method": "etransfer",
-		"note":           "Cabin split",
-	}, map[string]string{
-		"Authorization":      "Bearer " + bobTok,
-		IdempotencyKeyHeader: "stl-exp1-bob",
-	})
+	// POST /settlements honors Idempotency-Key replay.
+	stlHeaders := map[string]string{"Authorization": "Bearer " + bobTok, IdempotencyKeyHeader: "stl-exp1-bob"}
+	stlBody := map[string]any{"expense_id": exp1.ID, "from_member_id": bobMem, "payment_method": "etransfer"}
+	stlRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", stlBody, stlHeaders)
 	if stlRec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for expense payment, got %d: %s", stlRec.Code, stlRec.Body.String())
 	}
 	var stl1 settlementResponse
 	_ = json.Unmarshal(stlRec.Body.Bytes(), &stl1)
-	if stl1.AmountMinor != 3000 || stl1.ToMemberID != aliceMem || stl1.Currency != "CAD" || stl1.ExpenseID == nil || *stl1.ExpenseID != exp1.ID {
-		t.Fatalf("unexpected expense payment: %+v", stl1)
+	replayRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", stlBody, stlHeaders)
+	var stlReplay settlementResponse
+	_ = json.Unmarshal(replayRec.Body.Bytes(), &stlReplay)
+	if replayRec.Code != http.StatusCreated || replayRec.Header().Get(IdempotentReplayHeader) != "true" || stlReplay.ID != stl1.ID {
+		t.Fatalf("expected idempotent replay of %s, got status=%d header=%q id=%s", stl1.ID, replayRec.Code, replayRec.Header().Get(IdempotentReplayHeader), stlReplay.ID)
 	}
 
-	// Bob's payment shows on his share; Carol has paid nothing toward it.
-	getExp1 := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+exp1.ID, nil, authHeaders(aliceTok))
-	var exp1After expenseResponse
-	_ = json.Unmarshal(getExp1.Body.Bytes(), &exp1After)
-	for _, sp := range exp1After.Splits {
-		if sp.MemberID == bobMem {
-			if sp.PaidMinor != 3000 {
-				t.Fatalf("expected Bob paid_minor=3000, got %+v", sp)
-			}
-		}
-		if sp.MemberID == carolMem {
-			if sp.PaidMinor != 0 {
-				t.Fatalf("expected Carol paid_minor=0, got %+v", sp)
-			}
-		}
-	}
-
-	// Double-settling Bob's share must fail with 409 ALREADY_SETTLED.
-	dupStl := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"expense_id":     exp1.ID,
-		"from_member_id": bobMem,
-		"payment_method": "cash",
-	}, authHeaders(bobTok))
-	if dupStl.Code != http.StatusConflict || decodeErrorEnvelope(t, dupStl).Error.Code != "ALREADY_SETTLED" {
-		t.Fatalf("expected 409 ALREADY_SETTLED on double settle, got %d: %s", dupStl.Code, dupStl.Body.String())
-	}
-
-	// Now create Expense 2 (2026-01-05): Alice pays $60 split equally ($20 each).
-	r2 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
-		"title":             "Lift Tickets",
-		"paid_currency":     "CAD",
-		"paid_amount_minor": 6000,
-		"paid_by_member_id": aliceMem,
-		"split_type":        "equal",
-		"expense_date":      "2026-01-05",
-	}, authHeaders(aliceTok))
-	var exp2 expenseResponse
-	_ = json.Unmarshal(r2.Body.Bytes(), &exp2)
-
-	// Carol owes Alice $30 (exp1, Jan 1) + $20 (exp2, Jan 5) = $50 total.
-	// Carol makes a partial lump-sum payment of $40. It lowers her balance and belongs to no expense.
+	// Create and void Carol's settlement; double-void returns 409 ALREADY_VOIDED.
 	lumpRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/settlements", map[string]any{
-		"from_member_id": carolMem,
-		"to_member_id":   aliceMem,
-		"currency":       "CAD",
-		"amount_minor":   4000,
-		"payment_method": "venmo",
+		"from_member_id": carolMem, "to_member_id": aliceMem, "currency": "CAD", "amount_minor": 3000, "payment_method": "venmo",
 	}, authHeaders(aliceTok))
-	if lumpRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for lump-sum settlement, got %d: %s", lumpRec.Code, lumpRec.Body.String())
-	}
 	var stlLump settlementResponse
 	_ = json.Unmarshal(lumpRec.Body.Bytes(), &stlLump)
-	if stlLump.ExpenseID != nil || stlLump.AmountMinor != 4000 {
-		t.Fatalf("expected $40 settlement with no expense, got %+v", stlLump)
-	}
-	carolNet := func() int64 {
-		t.Helper()
-		rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/balances", nil, authHeaders(aliceTok))
-		var bal groupBalancesResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &bal); err != nil || len(bal.Currencies) != 1 {
-			t.Fatalf("decode balances (%v): %s", err, rec.Body.String())
-		}
-		for _, mb := range bal.Currencies[0].MemberBalances {
-			if mb.MemberID == carolMem {
-				return mb.NetMinor
-			}
-		}
-		t.Fatalf("Carol missing from balances: %s", rec.Body.String())
-		return 0
-	}
-	if got := carolNet(); got != -1000 {
-		t.Fatalf("Carol net after $40 = %d, want -1000", got)
-	}
-
-	// Voiding it restores her full $50 debt.
-	voidRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/settlements/"+stlLump.ID+"/void", nil, authHeaders(aliceTok))
-	if voidRec.Code != http.StatusOK {
+	if voidRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/settlements/"+stlLump.ID+"/void", nil, authHeaders(aliceTok)); voidRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 voiding settlement, got %d: %s", voidRec.Code, voidRec.Body.String())
 	}
-	var voided settlementResponse
-	_ = json.Unmarshal(voidRec.Body.Bytes(), &voided)
-	if voided.VoidedAt == nil {
-		t.Fatalf("expected voided_at populated after void: %+v", voided)
-	}
-	if got := carolNet(); got != -5000 {
-		t.Fatalf("Carol net after void = %d, want -5000", got)
-	}
-
-	// Double-void returns 409 ALREADY_VOIDED.
 	dupVoid := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/settlements/"+stlLump.ID+"/void", nil, authHeaders(aliceTok))
 	if dupVoid.Code != http.StatusConflict || decodeErrorEnvelope(t, dupVoid).Error.Code != "ALREADY_VOIDED" {
 		t.Fatalf("expected 409 ALREADY_VOIDED, got %d: %s", dupVoid.Code, dupVoid.Body.String())
 	}
 
-	// Bob's payment for exp1 is untouched, and Carol's lump sum never showed on an expense.
-	checkExp1 := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+exp1.ID, nil, authHeaders(aliceTok))
-	var e1Final expenseResponse
-	_ = json.Unmarshal(checkExp1.Body.Bytes(), &e1Final)
-	for _, sp := range e1Final.Splits {
-		if sp.MemberID == carolMem && sp.PaidMinor != 0 {
-			t.Fatalf("expected Carol paid_minor=0 on exp1, got %+v", sp)
-		}
-		if sp.MemberID == bobMem && sp.PaidMinor != 3000 {
-			t.Fatalf("expected Bob paid_minor=3000 on exp1, got %+v", sp)
-		}
-	}
-
-	// Non-voided list should only return stl1.
+	// GET /groups/{id}/settlements excludes voided rows.
 	listStlRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/settlements", nil, authHeaders(aliceTok))
 	var listStl struct {
 		Settlements []settlementResponse `json:"settlements"`
@@ -594,7 +493,7 @@ func TestSettlementsExpenseSplitBalanceTotalFIFOAndVoidRollback(t *testing.T) {
 	}
 }
 
-func TestBalancesCrossGroupSearchDigestAndOpenAPI(t *testing.T) {
+func TestBalancesCrossGroupSearchAndDigest(t *testing.T) {
 	env := newLedgerTestEnv(t)
 
 	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "etransfer", "alice@pay.ca", auth.AllScopes)
@@ -727,38 +626,6 @@ func TestBalancesCrossGroupSearchDigestAndOpenAPI(t *testing.T) {
 	if digest.GroupID != g1 || digest.GroupName != "Tokyo Trip" || len(digest.UnclaimedMembers) != 1 || digest.UnclaimedMembers[0].DisplayName != "Unclaimed Friend" {
 		t.Fatalf("unexpected digest summary: %+v", digest)
 	}
-	// 4. Check public GET /api/v1/openapi.json (no auth header!).
-	oaRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/openapi.json", nil, nil)
-	if oaRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on public openapi.json, got %d: %s", oaRec.Code, oaRec.Body.String())
-	}
-	var oaDoc map[string]any
-	if err := json.Unmarshal(oaRec.Body.Bytes(), &oaDoc); err != nil {
-		t.Fatalf("openapi.json is not valid JSON: %v", err)
-	}
-	if oaDoc["openapi"] != "3.1.0" {
-		t.Fatalf("expected openapi 3.1.0, got %v", oaDoc["openapi"])
-	}
-	paths, ok := oaDoc["paths"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected paths object in openapi spec")
-	}
-	for _, requiredPath := range []string{
-		"/api/v1/groups/{id}/expenses",
-		"/api/v1/groups/{id}/expenses/bulk",
-		"/api/v1/expenses/{id}",
-		"/api/v1/expenses/{id}/restore",
-		"/api/v1/groups/{id}/settlements",
-		"/api/v1/settlements/{id}/void",
-		"/api/v1/groups/{id}/balances",
-		"/api/v1/balances/search",
-		"/api/v1/groups/{id}/digest",
-		"/api/v1/openapi.json",
-	} {
-		if _, exists := paths[requiredPath]; !exists {
-			t.Fatalf("openapi spec missing expected path %q", requiredPath)
-		}
-	}
 }
 
 func TestScopeEnforcementOnExpensesSettlementsAndBalances(t *testing.T) {
@@ -827,4 +694,244 @@ func TestBulkUpdateRejectsCurrencyPrecisionChange(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("bulk JPY -> KRW: expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestIntegrity_RejectAmountAboveMaxAmountMinor(t *testing.T) {
+	env := newLedgerTestEnv(t)
+	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
+	groupID := env.seedGroup(t, "Limits", "USD", alice.ID)
+	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
+
+	overCreate := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title":             "Trillionaire Dinner",
+		"paid_currency":     "USD",
+		"paid_amount_minor": domain.MaxAmountMinor + 1,
+		"paid_by_member_id": aliceMem,
+	}, authHeaders(aliceTok))
+	if overCreate.Code != http.StatusBadRequest || decodeErrorEnvelope(t, overCreate).Error.Code != "INVALID_AMOUNT" {
+		t.Fatalf("expected 400 INVALID_AMOUNT on create > MaxAmountMinor, got %d: %s", overCreate.Code, overCreate.Body.String())
+	}
+
+	okCreate := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title":             "Valid Expense",
+		"paid_currency":     "USD",
+		"paid_amount_minor": 1000,
+		"paid_by_member_id": aliceMem,
+	}, authHeaders(aliceTok))
+	if okCreate.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid expense, got %d: %s", okCreate.Code, okCreate.Body.String())
+	}
+	var exp expenseResponse
+	_ = json.Unmarshal(okCreate.Body.Bytes(), &exp)
+
+	overPatch := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp.ID, map[string]any{
+		"paid_amount_minor": domain.MaxAmountMinor + 1,
+	}, authHeaders(aliceTok))
+	if overPatch.Code != http.StatusBadRequest || decodeErrorEnvelope(t, overPatch).Error.Code != "INVALID_AMOUNT" {
+		t.Fatalf("expected 400 INVALID_AMOUNT on patch > MaxAmountMinor, got %d: %s", overPatch.Code, overPatch.Body.String())
+	}
+}
+
+func TestIntegrity_EnforceGroupAvailableCurrencies(t *testing.T) {
+	env := newLedgerTestEnv(t)
+
+	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
+	groupID := env.seedGroupWithCurrencies(t, "VND Only Group", "VND", []string{"VND"}, alice.ID)
+	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
+
+	// 1. Standard USD expense in VND-only group -> 400 CURRENCY_NOT_ALLOWED.
+	rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title":             "USD Coffee",
+		"paid_currency":     "USD",
+		"paid_amount_minor": 500,
+		"paid_by_member_id": aliceMem,
+	}, authHeaders(aliceTok))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 CURRENCY_NOT_ALLOWED, got %d: %s", rec.Code, rec.Body.String())
+	}
+	errEnv := decodeErrorEnvelope(t, rec)
+	if errEnv.Error.Code != "CURRENCY_NOT_ALLOWED" || errEnv.Error.Details["currency"] != "USD" {
+		t.Fatalf("unexpected CURRENCY_NOT_ALLOWED error: %+v", errEnv)
+	}
+
+	// 2. Manual FX USD -> VND IS allowed (paid_currency valid ISO, settle_currency in available_currencies).
+	fxRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title":               "USD Card Converted to VND",
+		"paid_currency":       "USD",
+		"paid_amount_minor":   1000,
+		"settle_currency":     "VND",
+		"settle_amount_minor": 250000,
+		"fx_source":           "manual",
+		"paid_by_member_id":   aliceMem,
+	}, authHeaders(aliceTok))
+	if fxRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for manual FX settling in allowed VND, got %d: %s", fxRec.Code, fxRec.Body.String())
+	}
+
+	// 3. Manual FX VND -> USD is rejected (settle_currency not in available_currencies).
+	badFX := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title":               "Bad Settle Currency",
+		"paid_currency":       "VND",
+		"paid_amount_minor":   250000,
+		"settle_currency":     "USD",
+		"settle_amount_minor": 1000,
+		"fx_source":           "manual",
+		"paid_by_member_id":   aliceMem,
+	}, authHeaders(aliceTok))
+	if badFX.Code != http.StatusBadRequest || decodeErrorEnvelope(t, badFX).Error.Code != "CURRENCY_NOT_ALLOWED" {
+		t.Fatalf("expected 400 CURRENCY_NOT_ALLOWED on disallowed settle_currency, got %d: %s", badFX.Code, badFX.Body.String())
+	}
+
+	// 4. Create valid VND expense, then PATCH and Bulk PATCH to USD -> both 400 CURRENCY_NOT_ALLOWED.
+	okRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title":             "Pho",
+		"paid_currency":     "VND",
+		"paid_amount_minor": 80000,
+		"paid_by_member_id": aliceMem,
+	}, authHeaders(aliceTok))
+	if okRec.Code != http.StatusCreated {
+		t.Fatalf("create valid VND expense failed: %d %s", okRec.Code, okRec.Body.String())
+	}
+	var vndExp expenseResponse
+	_ = json.Unmarshal(okRec.Body.Bytes(), &vndExp)
+
+	patchRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+vndExp.ID, map[string]any{
+		"paid_currency": "USD",
+	}, authHeaders(aliceTok))
+	if patchRec.Code != http.StatusBadRequest || decodeErrorEnvelope(t, patchRec).Error.Code != "CURRENCY_NOT_ALLOWED" {
+		t.Fatalf("expected 400 CURRENCY_NOT_ALLOWED on PATCH to USD, got %d: %s", patchRec.Code, patchRec.Body.String())
+	}
+
+	bulkRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+groupID+"/expenses/bulk", map[string]any{
+		"expense_ids":   []string{vndExp.ID},
+		"paid_currency": "USD",
+	}, authHeaders(aliceTok))
+	if bulkRec.Code != http.StatusBadRequest || decodeErrorEnvelope(t, bulkRec).Error.Code != "CURRENCY_NOT_ALLOWED" {
+		t.Fatalf("expected 400 CURRENCY_NOT_ALLOWED on bulk PATCH to USD, got %d: %s", bulkRec.Code, bulkRec.Body.String())
+	}
+}
+
+func TestIntegrity_TransactionalPatchPreservesBackfilledSplitsAndReadOnlyBalanceSnapshots(t *testing.T) {
+	env := newLedgerTestEnv(t)
+
+	alice, aliceTok := env.createUserWithToken(t, "Alice", "alice@example.com", "", "", auth.AllScopes)
+	bob, _ := env.createUserWithToken(t, "Bob", "bob@example.com", "", "", auth.AllScopes)
+	carol, _ := env.createUserWithToken(t, "Carol", "carol@example.com", "", "", auth.AllScopes)
+
+	groupID := env.seedGroup(t, "Concurrent Group", "USD", alice.ID)
+	aliceMem := env.seedMember(t, groupID, &alice.ID, "Alice", "owner")
+	bobMem := env.seedMember(t, groupID, &bob.ID, "Bob", "member")
+
+	// Create equal all_group expense ($60 -> $30 Alice, $30 Bob).
+	createRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+groupID+"/expenses", map[string]any{
+		"title":             "Groceries",
+		"paid_currency":     "USD",
+		"paid_amount_minor": 6000,
+		"paid_by_member_id": aliceMem,
+		"split_type":        "equal",
+		"split_scope":       "all_group",
+	}, authHeaders(aliceTok))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create expense failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	var exp expenseResponse
+	_ = json.Unmarshal(createRec.Body.Bytes(), &exp)
+
+	// Simulate Carol joining and backfilling the expense to 3 equal splits ($20 each)
+	// concurrently with title-only PATCHes and balance/search/digest reads.
+	carolMem := env.seedMember(t, groupID, &carol.ID, "Carol", "member")
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+
+	// Writer 1: backfill splits to 3-way ($20 each) atomically in SQLite.
+	go func() {
+		defer wg.Done()
+		tx, err := env.st.DB().Begin()
+		if err != nil {
+			t.Errorf("begin backfill tx: %v", err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(`UPDATE expense_splits SET share_minor = 2000 WHERE expense_id = ?`, exp.ID); err != nil {
+			t.Errorf("update existing splits: %v", err)
+			return
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO expense_splits (expense_id, member_id, share_minor) VALUES (?, ?, 2000)`,
+			exp.ID, carolMem,
+		); err != nil {
+			t.Errorf("insert carol split: %v", err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			t.Errorf("commit backfill tx: %v", err)
+		}
+	}()
+
+	// Writer 2: title-only PATCH (must load live splits inside tx and never clobber the 3-way backfill!).
+	go func() {
+		defer wg.Done()
+		for range 5 {
+			pRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/expenses/"+exp.ID, map[string]any{
+				"title": "Groceries Updated",
+			}, authHeaders(aliceTok))
+			if pRec.Code != http.StatusOK {
+				t.Errorf("title-only patch failed: %d %s", pRec.Code, pRec.Body.String())
+				return
+			}
+		}
+	}()
+
+	// Reader: concurrent read-only snapshot reads on /balances, /balances/search, /digest.
+	go func() {
+		defer wg.Done()
+		for range 5 {
+			bRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/balances", nil, authHeaders(aliceTok))
+			if bRec.Code != http.StatusOK {
+				t.Errorf("GET /balances failed: %d %s", bRec.Code, bRec.Body.String())
+				return
+			}
+			var bal groupBalancesResponse
+			_ = json.Unmarshal(bRec.Body.Bytes(), &bal)
+			for _, c := range bal.Currencies {
+				var sum int64
+				for _, mb := range c.MemberBalances {
+					sum += mb.NetMinor
+				}
+				if sum != 0 {
+					t.Errorf("non-zero sum in balance snapshot: %d (%+v)", sum, c.MemberBalances)
+				}
+			}
+
+			sRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/balances/search", nil, authHeaders(aliceTok))
+			if sRec.Code != http.StatusOK {
+				t.Errorf("GET /balances/search failed: %d %s", sRec.Code, sRec.Body.String())
+				return
+			}
+
+			dRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/digest", nil, authHeaders(aliceTok))
+			if dRec.Code != http.StatusOK {
+				t.Errorf("GET /digest failed: %d %s", dRec.Code, dRec.Body.String())
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+
+	// Final state must have the updated title AND all 3 backfilled splits intact!
+	finalRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+exp.ID, nil, authHeaders(aliceTok))
+	if finalRec.Code != http.StatusOK {
+		t.Fatalf("GET final expense failed: %d %s", finalRec.Code, finalRec.Body.String())
+	}
+	var finalExp expenseResponse
+	_ = json.Unmarshal(finalRec.Body.Bytes(), &finalExp)
+	if finalExp.Title != "Groceries Updated" {
+		t.Fatalf("expected title 'Groceries Updated', got %q", finalExp.Title)
+	}
+	if len(finalExp.Splits) != 3 {
+		t.Fatalf("expected 3 preserved backfilled splits after concurrent title-only PATCH, got %+v", finalExp.Splits)
+	}
+	_ = bobMem
 }

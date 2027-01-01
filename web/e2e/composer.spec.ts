@@ -118,29 +118,6 @@ test('everything through Add fits in the 345px above the keyboard', async ({ pag
   expect(done.y + done.height).toBeLessThanOrEqual(345);
 });
 
-test('controls are at least 44px and text at least 16px', async ({ page, api }) => {
-  await start(page, api, { friends: TWELVE });
-  await amount(page).fill('50');
-  const tooSmall = () =>
-    page.getByRole('dialog').evaluate((el) =>
-      [...el.querySelectorAll('button, input')].flatMap((control) => {
-        // 43.9: a sheet still sliding can measure 43.99997.
-        const { width, height } = (control.closest('label') ?? control).getBoundingClientRect();
-        const text = control.tagName === 'INPUT' ? parseFloat(getComputedStyle(control).fontSize) : 16;
-        return width < 43.9 || height < 43.9 || text < 16 ? [`${control.className} ${width}x${height} ${text}px`] : [];
-      }),
-    );
-  expect(await tooSmall()).toEqual([]);
-  await expect(amount(page)).toHaveCSS('font-size', '25px');
-  await payer(page).click();
-  expect(await tooSmall()).toEqual([]);
-  await split(page).click();
-  expect(await tooSmall()).toEqual([]);
-  await page.getByRole('button', { name: 'Percentage' }).click();
-  await expect(share(page, 'Jay')).toHaveValue(/^8\.3/);
-  expect(await tooSmall()).toEqual([]);
-});
-
 test('payer and split choices take focus from the keyboard and close again', async ({ page, api }) => {
   await start(page, api);
   await payer(page).click();
@@ -162,6 +139,26 @@ test('closing keeps the whole draft, split included; adding clears it', async ({
   await amount(page).fill('40');
   await split(page).click();
   await page.getByRole('checkbox', { name: 'Eric' }).click();
+  await page.goBack();
+  await expect(composer(page)).toBeHidden();
+
+  await openComposer(page);
+  await expect(title(page)).toHaveValue('Bia hoi');
+  await expect(split(page)).toHaveText('Equally, 4 of 5');
+
+  // Exact edits also survive Back out of Exact and out of the sheet
+  await split(page).click();
+  await page.getByRole('button', { name: 'Exact', exact: true }).click();
+  await share(page, 'Jay').fill('25');
+  await page.goBack();
+  await expect(split(page)).toHaveText('CA$15.00 over');
+  await page.goBack();
+  await expect(composer(page)).toBeHidden();
+  await openComposer(page);
+  await split(page).click();
+  await expect(share(page, 'Jay')).toHaveValue('25');
+  await expect(page.getByRole('checkbox', { name: 'Eric' })).not.toBeChecked();
+  await page.getByRole('button', { name: 'Equal', exact: true }).click();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(composer(page)).toBeHidden();
 
@@ -223,45 +220,17 @@ test('"Split the rest" adds to typed percentages, and a comma works as a decimal
   await expect(share(page, 'Alex Tester')).toHaveValue('13');
 });
 
-for (const [currency, typed, minor] of [
-  ['VND', '1850003', 1850003],
-  ['JPY', '1001', 1001],
-] as const) {
-  test(`fills exact shares with whole ${currency}`, async ({ page, api }) => {
-    await start(page, api, { splitType: 'exact', currency });
-    await title(page).fill('Pho');
-    await amount(page).fill(typed);
-    await split(page).click();
-    await expect(share(page, 'Jay')).toHaveValue(/^\d+$/);
-    await page.getByRole('checkbox', { name: 'Eric' }).click();
-    await page.getByRole('button', { name: 'Done' }).click();
-    const sent = await submitted(page, () => add(page).click());
-    expect(sent.splits).toHaveLength(4);
-    expect(total(sent.splits)).toBe(minor);
-  });
-}
-
-test('closing with Back keeps the split', async ({ page, api }) => {
-  await start(page, api);
-  await amount(page).fill('40');
+test('fills exact shares with whole JPY', async ({ page, api }) => {
+  await start(page, api, { splitType: 'exact', currency: 'JPY' });
+  await title(page).fill('Pho');
+  await amount(page).fill('1001');
   await split(page).click();
+  await expect(share(page, 'Jay')).toHaveValue(/^\d+$/);
   await page.getByRole('checkbox', { name: 'Eric' }).click();
-  await page.goBack();
-  await expect(composer(page)).toBeHidden();
-  await openComposer(page);
-  await expect(split(page)).toHaveText('Equally, 4 of 5');
-
-  await split(page).click();
-  await page.getByRole('button', { name: 'Exact', exact: true }).click();
-  await share(page, 'Jay').fill('25');
-  await page.goBack();
-  await expect(split(page)).toHaveText('CA$15.00 over');
-  await page.goBack();
-  await expect(composer(page)).toBeHidden();
-  await openComposer(page);
-  await split(page).click();
-  await expect(share(page, 'Jay')).toHaveValue('25');
-  await expect(page.getByRole('checkbox', { name: 'Eric' })).not.toBeChecked();
+  await page.getByRole('button', { name: 'Done' }).click();
+  const sent = await submitted(page, () => add(page).click());
+  expect(sent.splits).toHaveLength(4);
+  expect(total(sent.splits)).toBe(1001);
 });
 
 test('nothing can be changed while saving, and a failed save keeps everything', async ({ page, api }) => {
@@ -332,19 +301,20 @@ test.describe('Items', () => {
     await expect(composer(page)).toBeHidden();
   }
 
-  test('asks only for what the expense still needs', async ({ page, api }) => {
+  test('Back returns to the split it was opened from, draft intact', async ({ page, api }) => {
     await start(page, api);
     await openItems(page, 'Equal');
     await items(page).getByRole('tab', { name: 'Enter manually' }).click();
-    // The group is the one the expense was started in
+    // Inherits the active group and uses the currency code alone
     await expect(items(page).getByLabel('Destination group')).toHaveCount(0);
-    // The code alone, not the code and the symbol
     await expect(items(page).getByLabel('Receipt currency')).toHaveText('CAD', { useInnerText: true });
-  });
+    await backToSplit(page).click();
+    await expect(composer(page)).toBeVisible();
+    await expect(itemsTab(page)).toBeVisible();
 
-  test('Back returns to the split it was opened from, draft intact', async ({ page, api }) => {
-    await start(page, api);
-    await openItems(page, 'Exact');
+    await page.getByRole('button', { name: 'Exact', exact: true }).click();
+    await itemsTab(page).click();
+    await expect(items(page)).toBeVisible();
     await backToSplit(page).click();
     await expect(items(page)).toBeHidden();
     await expect(shares(page)).toBeVisible();
@@ -368,14 +338,6 @@ test.describe('Items', () => {
     await expectBackLeaves(page, '/privacy');
   });
 
-  test('Back from an equal split reopens its choices', async ({ page, api }) => {
-    await start(page, api);
-    await openItems(page, 'Equal');
-    await backToSplit(page).click();
-    await expect(composer(page)).toBeVisible();
-    await expect(itemsTab(page)).toBeVisible();
-  });
-
   test('Back asks before dropping typed items; X closes everything', async ({ page, api }) => {
     await start(page, api);
     await openItems(page, 'Equal');
@@ -396,14 +358,6 @@ test.describe('Items', () => {
     await expect(items(page)).toBeHidden();
     await page.waitForTimeout(300);
     await expect(composer(page)).toBeHidden();
-  });
-
-  test('the Scan button has no Back: nothing was open before it', async ({ page, group }) => {
-    expect(group.id).toBeTruthy();
-    await openApp(page);
-    await page.getByRole('group', { name: 'Group actions' }).getByRole('button', { name: 'Scan receipt' }).click();
-    await expect(items(page)).toBeVisible();
-    await expect(backToSplit(page)).toHaveCount(0);
   });
 });
 

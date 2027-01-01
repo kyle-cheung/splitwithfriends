@@ -25,7 +25,7 @@ test('the first tap shows the options and the AI note, not the camera', async ({
   expect(choosers).toBe(0);
 });
 
-test('after a photo has been sent, the next tap opens the camera over the options', async ({ page }) => {
+test('after a photo has been sent, Rescan opens options and the next tap opens the camera over options', async ({ page }) => {
   const photo = await page.screenshot();
   await camera(page).click();
   const picking = page.waitForEvent('filechooser');
@@ -35,6 +35,19 @@ test('after a photo has been sent, the next tap opens the camera over the option
   expect((await scanned).ok()).toBe(true);
   await expect(scan(page).getByRole('button', { name: 'Zoom' })).toBeVisible();
 
+  // Rescan shows options without immediately triggering a file chooser.
+  let choosers = 0;
+  page.on('filechooser', () => (choosers += 1));
+  await scan(page).getByRole('button', { name: 'Rescan' }).click();
+  await expect(scan(page).getByRole('button', { name: 'Take photo' })).toBeVisible();
+  await expect(library(page)).toBeVisible();
+  await expect(scan(page).getByRole('button', { name: 'Back to review' })).toBeVisible();
+  await page.waitForTimeout(200);
+  expect(choosers).toBe(0);
+  await scan(page).getByRole('button', { name: 'Back to review' }).click();
+  await expect(scan(page).getByRole('button', { name: 'Rescan' })).toBeVisible();
+  expect(choosers).toBe(0);
+
   await openApp(page);
   const launching = page.waitForEvent('filechooser');
   await camera(page).click();
@@ -42,28 +55,4 @@ test('after a photo has been sent, the next tap opens the camera over the option
   expect(await launched.element().getAttribute('capture')).toBe('environment');
   // Nothing chosen, as when the camera is cancelled.
   await expect(library(page)).toBeVisible();
-});
-
-test('mobile Rescan opens options instead of jumping straight to the library', async ({ page }) => {
-  const photo = await page.screenshot();
-  await camera(page).click();
-  const picking = page.waitForEvent('filechooser');
-  await library(page).click();
-  const scanned = page.waitForResponse('**/api/v1/receipts/scan');
-  await (await picking).setFiles({ name: 'receipt.png', mimeType: 'image/png', buffer: photo });
-  expect((await scanned).ok()).toBe(true);
-
-  let choosers = 0;
-  page.on('filechooser', () => (choosers += 1));
-
-  await scan(page).getByRole('button', { name: 'Rescan' }).click();
-  await expect(scan(page).getByRole('button', { name: 'Take photo' })).toBeVisible();
-  await expect(scan(page).getByRole('button', { name: 'Choose from library' })).toBeVisible();
-  await expect(scan(page).getByRole('button', { name: 'Back to review' })).toBeVisible();
-  await page.waitForTimeout(200);
-  expect(choosers).toBe(0);
-
-  await scan(page).getByRole('button', { name: 'Back to review' }).click();
-  await expect(scan(page).getByRole('button', { name: 'Rescan' })).toBeVisible();
-  expect(choosers).toBe(0);
 });

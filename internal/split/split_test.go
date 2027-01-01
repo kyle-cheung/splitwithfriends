@@ -515,3 +515,37 @@ func assertTransfersMatchNet(t *testing.T, transfers []Transfer, net map[string]
 		}
 	}
 }
+
+func TestComputeGroupBalances_SaturatingOverflowGuard(t *testing.T) {
+	members := []domain.GroupMember{{ID: "alice"}, {ID: "bob"}}
+	huge := int64(math.MaxInt64 - 5)
+	expenses := []domain.Expense{
+		{
+			ID:                "e1",
+			SettleCurrency:    "USD",
+			SettleAmountMinor: huge,
+			PaidByMemberID:    "alice",
+			Splits:            []domain.ExpenseSplit{{ExpenseID: "e1", MemberID: "bob", ShareMinor: huge}},
+		},
+		{
+			ID:                "e2",
+			SettleCurrency:    "USD",
+			SettleAmountMinor: huge,
+			PaidByMemberID:    "alice",
+			Splits:            []domain.ExpenseSplit{{ExpenseID: "e2", MemberID: "bob", ShareMinor: huge}},
+		},
+	}
+	summary := ComputeGroupBalances(members, expenses, nil)["USD"]
+	if summary.TotalSpendMinor != math.MaxInt64 {
+		t.Fatalf("expected TotalSpendMinor saturated at MaxInt64, got %d", summary.TotalSpendMinor)
+	}
+	if summary.NetByMember["alice"] != math.MaxInt64 {
+		t.Fatalf("expected alice net saturated at MaxInt64, got %d", summary.NetByMember["alice"])
+	}
+	if summary.NetByMember["bob"] != math.MinInt64 {
+		t.Fatalf("expected bob net saturated at MinInt64, got %d", summary.NetByMember["bob"])
+	}
+	if len(summary.Transfers) != 1 || summary.Transfers[0].AmountMinor != math.MaxInt64 {
+		t.Fatalf("expected positive saturated transfer without MinInt64 wrap, got %+v", summary.Transfers)
+	}
+}
