@@ -1572,6 +1572,11 @@
 
   <!-- Line Items -->
   <div class="ei-items">
+    {#if itemRows.length > 0}
+      <p class="ei-items-hint">
+        {canAssignOthers ? 'Who had what?' : 'Tap the items you had'}
+      </p>
+    {/if}
     {#each itemRows as row (row.item.id)}
       {#if row.isEditing}
         <form
@@ -3164,6 +3169,17 @@
     padding: 0;
   }
 
+  .ei-items-hint {
+    margin: 0;
+    padding: 6px 10px 2px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .ei-mode-self .ei-items-hint {
+    padding: 12px 18px 2px;
+  }
+
   .ei-item {
     position: relative;
     padding: 10px 10px 11px;
@@ -4288,6 +4304,10 @@
 
     .ei-mode-self .ei-items {
       padding: 0;
+    }
+
+    .ei-mode-self .ei-items-hint {
+      padding: 12px 16px 2px;
     }
 
     .ei-sc-row {
