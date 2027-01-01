@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import { bar, composer, drag, expect, expectBackLeaves, openApp, openComposer, settled, sheet, test } from './fixtures';
 
 /** What Back does to each overlay in the real app, and adding an expense through the composer. */
@@ -152,22 +152,25 @@ test('Back closes a receipt photo, not what it was opened from', async ({ page }
   await expect(sheet(page, 'Expense details')).toBeVisible();
 });
 
-test('background sync waits while the composer is open', async ({ page }) => {
+test('background sync waits while the composer is open', async ({ page, group }) => {
+  const isGroupSync = (req: Request) =>
+    req.method() === 'GET' && new URL(req.url()).pathname === `/api/v1/groups/${group.id}/snapshot`;
   let syncs = 0;
   page.on('request', (req) => {
-    if (req.method() === 'GET' && /\/groups\/[^/]+\/balances$/.test(req.url())) syncs += 1;
+    if (isGroupSync(req)) syncs += 1;
   });
-  const refocus = async () => {
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await page.waitForTimeout(300);
-  };
+  const refocus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForTimeout(5200); // Sync is throttled to once every 5s.
   await openComposer(page);
   await refocus();
+  // Nothing to wait for when no request should go out; give a would-be sync time to start.
+  await page.waitForTimeout(300);
   expect(syncs).toBe(0);
   await page.goBack();
   await expect(composer(page)).toBeHidden();
+  const synced = page.waitForRequest(isGroupSync);
   await refocus();
+  await synced;
   expect(syncs).toBe(1);
 });
 

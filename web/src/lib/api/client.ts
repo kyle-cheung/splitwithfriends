@@ -27,6 +27,7 @@ import type {
   GroupBalancesResponse,
   GroupDigestResponse,
   GroupMember,
+  GroupSnapshotResponse,
   InvitePreviewResponse,
   InviteResponse,
   ItemizedExpenseDetail,
@@ -270,6 +271,9 @@ export const api = {
     },
     get(groupId: string): Promise<Group> {
       return request<Group>(`/groups/${encodeURIComponent(groupId)}`);
+    },
+    snapshot(groupId: string): Promise<GroupSnapshotResponse> {
+      return request<GroupSnapshotResponse>(`/groups/${encodeURIComponent(groupId)}/snapshot`);
     },
     create(payload: CreateGroupPayload, idempotencyKey?: string): Promise<Group> {
       return request<Group>('/groups', {

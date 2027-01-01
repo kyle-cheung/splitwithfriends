@@ -190,9 +190,14 @@ test('mentions unclaimed items once', async ({ page, api }) => {
 test("falls back to who paid when the viewer's seat isn't known", async ({ page, api }) => {
   const trip = await Trip.start(api);
   await trip.add({ title: 'Massage', payer: 'Mai', shares: { Alex: 1200, Mai: 4800 } });
-  await page.route(/\/api\/v1\/groups\/[^/]+(\/members)?$/, async (route) => {
+  // Hide every member's account from the group screen's snapshot, so the viewer's seat can't be found.
+  await page.route(/\/api\/v1\/groups\/[^/]+\/snapshot$/, async (route) => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace(/"user_id":"[^"]*"/g, '"user_id":null') });
+    const json = await response.json();
+    const anonymous = (members: { user_id: string | null }[]) => members.map((m) => ({ ...m, user_id: null }));
+    json.members = anonymous(json.members);
+    if (Array.isArray(json.group.members)) json.group = { ...json.group, members: anonymous(json.group.members) };
+    await route.fulfill({ response, json });
   });
   await open(page, 'Massage');
   await expect(row(page, 'Massage')).toContainText('CA$60.00 Paid by Mai Dec 28');

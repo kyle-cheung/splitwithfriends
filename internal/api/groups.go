@@ -178,7 +178,10 @@ func buildGroupDTO(ctx context.Context, st *store.Store, g domain.Group, viewerU
 	if err != nil {
 		return groupDTO{}, err
 	}
+	return groupDTOWithArchiveState(g, members, spend, archiveState), nil
+}
 
+func groupDTOWithArchiveState(g domain.Group, members []domain.GroupMember, spend map[string]int64, archiveState *store.GroupArchiveState) groupDTO {
 	lastActivityAt := g.CreatedAt
 	if archiveState.LastExpenseAt != nil {
 		lastActivityAt = *archiveState.LastExpenseAt
@@ -189,7 +192,7 @@ func buildGroupDTO(ctx context.Context, st *store.Store, g domain.Group, viewerU
 		status = domain.GroupStatusArchived
 	}
 
-	return toGroupDTO(g, members, spend, status, lastActivityAt), nil
+	return toGroupDTO(g, members, spend, status, lastActivityAt)
 }
 
 func (h *GroupHandlers) buildGroupDTO(ctx context.Context, g domain.Group, viewerUserID string) (groupDTO, error) {
