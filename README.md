@@ -47,6 +47,7 @@ make build
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP listen port (`0.0.0.0:$PORT`) |
 | `DB_PATH` | `./data/split.db` | SQLite database file path (WAL mode) |
+| `DB_READ_MAX_OPEN_CONNS` | `4` | Read-only SQLite connections that serve reads beside the single writer (`1`–`32`). `0` sends reads through the writer connection too (rollback to one pool). Other values stop startup |
 | `APP_ENV` | `development` | `development` or `production` |
 | `BASE_URL` | `http://localhost:8080` | Public origin used to build shareable `/join/{token}` URLs |
 | `SECURE_COOKIES` | `true` in `production`, else `false` | Sets the `Secure` flag on session cookies |

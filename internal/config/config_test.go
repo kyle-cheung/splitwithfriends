@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLoadDefaults(t *testing.T) {
 	t.Setenv("PORT", "")
@@ -202,5 +205,43 @@ func TestLoadCloudflareWebAnalyticsToken(t *testing.T) {
 	cfg = Load()
 	if cfg.CloudflareWebAnalyticsToken != "abc123def456" {
 		t.Errorf("expected trimmed CloudflareWebAnalyticsToken, got %q", cfg.CloudflareWebAnalyticsToken)
+	}
+}
+
+func TestLoadDBReadMaxOpenConns(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    int
+		wantErr bool
+	}{
+		{raw: "", want: DefaultDBReadMaxOpenConns},
+		{raw: "   ", want: DefaultDBReadMaxOpenConns},
+		{raw: "0", want: 0},
+		{raw: "1", want: 1},
+		{raw: " 8 ", want: 8},
+		{raw: "32", want: MaxDBReadMaxOpenConns},
+		{raw: "33", wantErr: true},
+		{raw: "-1", wantErr: true},
+		{raw: "four", wantErr: true},
+		{raw: "2.5", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Setenv("DB_READ_MAX_OPEN_CONNS", tc.raw)
+			cfg := Load()
+			err := cfg.Validate()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "DB_READ_MAX_OPEN_CONNS") {
+					t.Fatalf("Validate() = %v, want an error naming DB_READ_MAX_OPEN_CONNS", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate() = %v", err)
+			}
+			if cfg.DBReadMaxOpenConns != tc.want {
+				t.Fatalf("DBReadMaxOpenConns = %d, want %d", cfg.DBReadMaxOpenConns, tc.want)
+			}
+		})
 	}
 }

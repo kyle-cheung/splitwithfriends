@@ -40,7 +40,7 @@ func sharedTacos(t *testing.T, env *itemizedTestEnv, amountMinor int64) (detail 
 
 func setGuestClaim(t *testing.T, env *itemizedTestEnv, detail *ItemizedExpenseDetail, guestID string, on bool) {
 	t.Helper()
-	if _, err := env.s.SetItemClaims(context.Background(), detail.Expense.ID, detail.Items[0].ID, SetItemClaimsInput{
+	if _, err := env.s.SetItemClaims(context.Background(), detail.Expense.ID, detail.Items[0].ID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: guestID,
 		On:       boolPtr(on),
 	}); err != nil {

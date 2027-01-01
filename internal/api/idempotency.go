@@ -197,7 +197,9 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 			storedCode   int
 			storedBody   string
 		)
-		err := st.DB().QueryRowContext(
+		// Membership was verified above. This lookup is a plain read of committed rows, so it
+		// uses the reader pool; the lookup after a unique conflict below stays on the writer.
+		err := st.ReadDB().QueryRowContext(
 			r.Context(),
 			`SELECT method, path, response_code, response_body
 			 FROM idempotency_keys

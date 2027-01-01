@@ -48,7 +48,7 @@ func (s *Store) RotateInviteToken(ctx context.Context, groupID string) (string, 
 // split_scope='all_group', and no payments made for that expense.
 func (s *Store) CountBackfillEligibleExpenses(ctx context.Context, groupID string) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(
+	err := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT COUNT(1)
 		 FROM expenses e
