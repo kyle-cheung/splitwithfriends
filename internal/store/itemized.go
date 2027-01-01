@@ -560,7 +560,7 @@ func createItemizedExpenseTx(ctx context.Context, tx *sql.Tx, in CreateItemizedE
 // eligible members, deterministic summary breakdown, and receipt metadata inside a
 // consistent read-only transaction snapshot.
 func (s *Store) GetItemizedExpenseDetail(ctx context.Context, expenseID string) (*ItemizedExpenseDetail, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin read itemized expense detail tx: %w", err)
 	}
@@ -957,7 +957,11 @@ func (s *Store) DeleteExpenseItem(ctx context.Context, expenseID, itemID string)
 // SetItemClaims toggles a single member or replaces the claimant set on one unit
 // (UnitIndex != nil) or all units (UnitIndex == nil) of an itemized expense line item,
 // then immediately recompiles live splits inside the same transaction.
-func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in SetItemClaimsInput) (*ItemizedExpenseDetail, error) {
+//
+// viewer is the seat the caller's access check returned. It is checked again inside the write
+// transaction, so a seat released or rescoped after that check cannot still claim. A viewer
+// without full group access may only toggle their own member.
+func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, viewer *domain.GroupMember, in SetItemClaimsInput) (*ItemizedExpenseDetail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin set item claims tx: %w", err)
@@ -967,6 +971,13 @@ func (s *Store) SetItemClaims(ctx context.Context, expenseID, itemID string, in 
 	exp, err := getExpenseWithExec(ctx, tx, expenseID, false)
 	if err != nil {
 		return nil, err
+	}
+	canAssignOthers, err := recheckClaimViewerTx(ctx, tx, exp, viewer)
+	if err != nil {
+		return nil, err
+	}
+	if !canAssignOthers && (in.All || in.MemberIDs != nil || strings.TrimSpace(in.MemberID) != viewer.ID) {
+		return nil, ErrForbidden
 	}
 	if exp.SplitType != domain.SplitTypeItemized {
 		return nil, ErrNotItemizedExpense
@@ -1002,16 +1013,9 @@ func (s *Store) SetExpenseClaims(ctx context.Context, expenseID string, viewer *
 	if err != nil {
 		return nil, err
 	}
-	// Recheck the same seat and scope in the write transaction in case access changed after decoding.
-	if viewer == nil || viewer.UserID == nil {
-		return nil, ErrForbidden
-	}
-	currentViewer, canAssignOthers, err := canUserAccessExpenseWithExec(ctx, tx, expenseID, exp.GroupID, *viewer.UserID)
+	canAssignOthers, err := recheckClaimViewerTx(ctx, tx, exp, viewer)
 	if err != nil {
 		return nil, err
-	}
-	if currentViewer.ID != viewer.ID || currentViewer.AccessScope != viewer.AccessScope {
-		return nil, ErrForbidden
 	}
 	if exp.SplitType != domain.SplitTypeItemized {
 		return nil, ErrNotItemizedExpense
@@ -1076,6 +1080,24 @@ func (s *Store) SetExpenseClaims(ctx context.Context, expenseID string, viewer *
 		return nil, fmt.Errorf("commit set expense claims tx: %w", err)
 	}
 	return detail, nil
+}
+
+// recheckClaimViewerTx confirms, inside the write transaction, that viewer still holds the same
+// seat with the same scope on exp. The caller's earlier access check may have read an older
+// snapshot (from the reader pool) before a concurrent ReleaseSeat or rescope committed.
+// It reports whether the viewer is a full group member and so may assign claims to others.
+func recheckClaimViewerTx(ctx context.Context, tx *sql.Tx, exp *domain.Expense, viewer *domain.GroupMember) (bool, error) {
+	if viewer == nil || viewer.UserID == nil {
+		return false, ErrForbidden
+	}
+	current, canAssignOthers, err := canUserAccessExpenseWithExec(ctx, tx, exp.ID, exp.GroupID, *viewer.UserID)
+	if err != nil {
+		return false, err
+	}
+	if current.ID != viewer.ID || current.AccessScope != viewer.AccessScope {
+		return false, ErrForbidden
+	}
+	return canAssignOthers, nil
 }
 
 // Claim updates leave the item list and its ordering intact.

@@ -229,7 +229,7 @@ func (s *Store) CreateGroup(
 // ListGroupsForUser returns all groups where userID is a full claimed member (access_scope = 'group'),
 // ordered by created_at DESC.
 func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]domain.Group, error) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB.QueryContext(
 		ctx,
 		`SELECT g.id, g.name, g.emoji, g.default_currency, g.available_currencies, g.default_split_type,
 		        g.invite_token, g.created_by, g.created_at
@@ -260,7 +260,7 @@ func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]domain.
 
 // GetGroup retrieves a group by its ID.
 func (s *Store) GetGroup(ctx context.Context, groupID string) (*domain.Group, error) {
-	return getGroupWithExec(ctx, s.db, groupID)
+	return getGroupWithExec(ctx, s.readDB, groupID)
 }
 
 func getGroupWithExec(ctx context.Context, exec queryExecutor, groupID string) (*domain.Group, error) {
@@ -292,7 +292,7 @@ func (s *Store) GetGroupByInviteToken(ctx context.Context, token string) (*domai
 	if token == "" {
 		return nil, ErrNotFound
 	}
-	row := s.db.QueryRowContext(
+	row := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
 		        invite_token, created_by, created_at
@@ -467,7 +467,7 @@ func (s *Store) DeleteGroup(ctx context.Context, groupID string) error {
 // ListGroupMembers returns all members of groupID, LEFT JOINing users to populate
 // PaymentMethod and PaymentHandle on claimed members (empty strings for unclaimed placeholders).
 func (s *Store) ListGroupMembers(ctx context.Context, groupID string) ([]domain.GroupMember, error) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB.QueryContext(
 		ctx,
 		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
@@ -505,7 +505,7 @@ func (s *Store) GetMemberByUserID(ctx context.Context, groupID, userID string) (
 	if groupID == "" || userID == "" {
 		return nil, ErrNotFound
 	}
-	row := s.db.QueryRowContext(
+	row := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
@@ -533,7 +533,7 @@ func (s *Store) GetMemberByID(ctx context.Context, groupID, memberID string) (*d
 	if groupID == "" || memberID == "" {
 		return nil, ErrNotFound
 	}
-	row := s.db.QueryRowContext(
+	row := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT gm.id, gm.group_id, gm.user_id, gm.display_name, gm.role, gm.access_scope,
 		        COALESCE(u.payment_method, ''), COALESCE(u.payment_handle, ''),
@@ -963,7 +963,7 @@ type GroupArchiveState struct {
 // (COALESCE(claimed_at, joined_at)), and the newest expense creation time in the group (including
 // soft-deleted expenses). Returns ErrNotFound if the user is not a full member of the group.
 func (s *Store) GetGroupArchiveState(ctx context.Context, groupID, userID string) (*GroupArchiveState, error) {
-	return getGroupArchiveStateWithExec(ctx, s.db, groupID, userID)
+	return getGroupArchiveStateWithExec(ctx, s.readDB, groupID, userID)
 }
 
 func getGroupArchiveStateWithExec(ctx context.Context, exec queryExecutor, groupID, userID string) (*GroupArchiveState, error) {
@@ -1054,7 +1054,7 @@ func (s *Store) SetMemberArchived(ctx context.Context, groupID, userID string, a
 // GetTotalSpendByCurrency returns total non-deleted expense settle_amount_minor
 // grouped by settle_currency for the specified group.
 func (s *Store) GetTotalSpendByCurrency(ctx context.Context, groupID string) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB.QueryContext(
 		ctx,
 		`SELECT settle_currency, COALESCE(SUM(settle_amount_minor), 0)
 		 FROM expenses

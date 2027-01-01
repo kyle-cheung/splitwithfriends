@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,26 +21,37 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	if err := run(logger); err != nil {
+		logger.Error("server exited with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+// run owns every resource it opens, so the SQLite store is closed (reader pool, then
+// writer) on every return path, including a failed graceful shutdown.
+func run(logger *slog.Logger) (err error) {
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
 
 	logSignupConfig(logger, cfg)
 
-	st, err := store.Open(cfg.DBPath)
+	st, err := store.OpenWithOptions(cfg.DBPath, storeOptions(cfg))
 	if err != nil {
-		logger.Error("failed to open sqlite store", "db_path", cfg.DBPath, "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open sqlite store %q: %w", cfg.DBPath, err)
 	}
-	st.SetMaxReceiptBytes(cfg.ReceiptMaxUploadBytes)
 	defer func() {
-		if err := st.Close(); err != nil {
-			logger.Error("failed to close sqlite store", "error", err)
+		if closeErr := st.Close(); closeErr != nil {
+			logger.Error("failed to close sqlite store", "error", closeErr)
+			err = errors.Join(err, closeErr)
 		}
 	}()
+	st.SetMaxReceiptBytes(cfg.ReceiptMaxUploadBytes)
 
 	distFS, err := web.DistFS()
 	if err != nil {
-		logger.Error("failed to load embedded web assets", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("load embedded web assets: %w", err)
 	}
 
 	router := api.NewRouter(st, cfg, distFS)
@@ -55,7 +67,13 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("listening on "+cfg.Addr(), "addr", cfg.Addr(), "db", cfg.DBPath, "env", cfg.AppEnv)
+		logger.Info("listening on "+cfg.Addr(),
+			"addr", cfg.Addr(),
+			"db", cfg.DBPath,
+			"env", cfg.AppEnv,
+			"db_read_pool", st.UsingSeparateReadPool(),
+			"db_read_max_open_conns", cfg.DBReadMaxOpenConns,
+		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -70,20 +88,31 @@ func main() {
 		logger.Info("received shutdown signal", "signal", sig.String())
 	case err := <-errCh:
 		if err != nil {
-			logger.Error("server exited with error", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("http server: %w", err)
 		}
-		return
+		return nil
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
-		os.Exit(1)
+		// Requests still running after the deadline are cut off by closing their
+		// connections; the store is then closed by the deferred call above.
+		_ = srv.Close()
+		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 	logger.Info("server stopped cleanly")
+	return nil
+}
+
+// storeOptions maps DB_READ_MAX_OPEN_CONNS onto the store's pool layout:
+// 0 shares the single writer connection (rollback); 1..32 sizes the read-only pool.
+func storeOptions(cfg config.Config) store.Options {
+	if cfg.DBReadMaxOpenConns == 0 {
+		return store.Options{SinglePool: true}
+	}
+	return store.Options{ReadMaxOpenConns: cfg.DBReadMaxOpenConns}
 }
 
 // logSignupConfig points out email signup settings that leave it off or less protected.

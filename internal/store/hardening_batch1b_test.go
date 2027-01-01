@@ -204,7 +204,7 @@ func TestF02_ItemQuantityAndCountCaps(t *testing.T) {
 	if _, err := env.s.DB().ExecContext(ctx, `UPDATE expense_items SET quantity = 1000 WHERE id = ?`, itemID); err != nil {
 		t.Fatalf("force legacy quantity=1000: %v", err)
 	}
-	if _, err := env.s.SetItemClaims(ctx, detail.Expense.ID, itemID, SetItemClaimsInput{
+	if _, err := env.s.SetItemClaims(ctx, detail.Expense.ID, itemID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: env.kyleMemID,
 		On:       boolPtr(true),
 	}); !errors.As(err, &vErr) || vErr.Code != split.ErrCodeInvalidQuantity {
@@ -541,7 +541,7 @@ func TestF04_F19_SafeShareLinkSeatClaimingReleaseAndResetRevocation(t *testing.T
 	if _, err := env.s.DB().ExecContext(ctx, `INSERT INTO expense_share_grants (expense_id, member_id) VALUES (?, ?)`, expShared.Expense.ID, env.bobMemID); err != nil {
 		t.Fatalf("re-grant bob: %v", err)
 	}
-	if _, err := env.s.SetItemClaims(ctx, expShared.Expense.ID, expShared.Items[0].ID, SetItemClaimsInput{
+	if _, err := env.s.SetItemClaims(ctx, expShared.Expense.ID, expShared.Items[0].ID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: env.bobMemID,
 		On:       boolPtr(true),
 	}); err != nil {
@@ -601,7 +601,7 @@ func TestF07_JoinGroupClaimSeat_MergeConflictReturnsErrConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("guest join: %v", err)
 	}
-	if _, err := env.s.SetItemClaims(ctx, exp.Expense.ID, exp.Items[1].ID, SetItemClaimsInput{
+	if _, err := env.s.SetItemClaims(ctx, exp.Expense.ID, exp.Items[1].ID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: guestMem.ID,
 		On:       boolPtr(true),
 	}); err != nil {
@@ -722,7 +722,7 @@ func TestF18_ServerSideAllClaimIncludesConcurrentlyJoinedGuest(t *testing.T) {
 	}
 
 	// Tap "All" server-side (All: true, no MemberIDs needed) -> MUST include all 4 full members + Guest Dave (5 total)!
-	updated, err := env.s.SetItemClaims(ctx, detail.Expense.ID, detail.Items[0].ID, SetItemClaimsInput{
+	updated, err := env.s.SetItemClaims(ctx, detail.Expense.ID, detail.Items[0].ID, env.ownerViewer(), SetItemClaimsInput{
 		All: true,
 	})
 	if err != nil {
@@ -737,7 +737,7 @@ func TestF18_ServerSideAllClaimIncludesConcurrentlyJoinedGuest(t *testing.T) {
 	}
 
 	// Combining All=true with MemberID != "" must return ErrInvalidInput.
-	if _, err := env.s.SetItemClaims(ctx, detail.Expense.ID, detail.Items[0].ID, SetItemClaimsInput{
+	if _, err := env.s.SetItemClaims(ctx, detail.Expense.ID, detail.Items[0].ID, env.ownerViewer(), SetItemClaimsInput{
 		All:      true,
 		MemberID: env.kyleMemID,
 	}); !errors.Is(err, ErrInvalidInput) {
@@ -860,7 +860,7 @@ func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("guest join: %v", err)
 	}
-	if _, err := env.s.SetItemClaims(ctx, exp2.Expense.ID, exp2.Items[1].ID, SetItemClaimsInput{
+	if _, err := env.s.SetItemClaims(ctx, exp2.Expense.ID, exp2.Items[1].ID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: guestMem.ID,
 		On:       boolPtr(true),
 	}); err != nil {

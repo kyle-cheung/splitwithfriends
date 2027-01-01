@@ -21,7 +21,7 @@ type GroupSnapshot struct {
 // LoadGroupSnapshot checks full membership and loads the group screen's data.
 // ErrNotFound indicates a missing group and ErrForbidden indicates missing full membership.
 func (s *Store) LoadGroupSnapshot(ctx context.Context, groupID, userID string) (*GroupSnapshot, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin group snapshot: %w", err)
 	}

@@ -106,6 +106,12 @@ func setupItemizedTestEnv(t *testing.T) *itemizedTestEnv {
 	}
 }
 
+// ownerViewer is Kyle's full group seat, as an access check would return it.
+func (env *itemizedTestEnv) ownerViewer() *domain.GroupMember {
+	userID := env.aliceUserID
+	return &domain.GroupMember{ID: env.kyleMemID, UserID: &userID, AccessScope: domain.MemberAccessScopeGroup}
+}
+
 func splitMap(splits []domain.ExpenseSplit) map[string]domain.ExpenseSplit {
 	m := make(map[string]domain.ExpenseSplit, len(splits))
 	for _, sp := range splits {
@@ -200,7 +206,7 @@ func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
 	pitcherID := detail.Items[0].ID
 
 	// 1. Batch "All" across all 4 pitchers (UnitIndex == nil, MemberID == "")
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, env.ownerViewer(), SetItemClaimsInput{
 		MemberIDs: []string{env.kyleMemID, env.aliceMemID, env.joshMemID, env.bobMemID},
 	})
 	if err != nil {
@@ -214,7 +220,7 @@ func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
 	}
 
 	// 2. Toggle Kyle OFF unit #4 (Kyle skipped the 4th pitcher)
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, env.ownerViewer(), SetItemClaimsInput{
 		UnitIndex: intPtr(4),
 		MemberID:  env.kyleMemID,
 		On:        boolPtr(false),
@@ -232,7 +238,7 @@ func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
 	}
 
 	// 3. Smart toggle (On == nil) on all units for Kyle: currently 3/4 -> should expand to 4/4!
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: env.kyleMemID,
 	})
 	if err != nil {
@@ -244,7 +250,7 @@ func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
 	}
 
 	// 4. Smart toggle again (4/4 -> 0/4): removes Kyle from all 4 pitchers!
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: env.kyleMemID,
 	})
 	if err != nil {
@@ -259,7 +265,7 @@ func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
 	}
 
 	// 5. Batch "All except Bob" on unit #1 only, then Clear all units!
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, env.ownerViewer(), SetItemClaimsInput{
 		UnitIndex: intPtr(1),
 		MemberIDs: []string{env.kyleMemID, env.aliceMemID, env.joshMemID},
 	})
@@ -272,7 +278,7 @@ func TestSetItemClaims_TogglePerUnitFourPitchersAndBatchModes(t *testing.T) {
 	}
 
 	// Clear all units -> reverts to 100% unclaimed on payer Kyle!
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, pitcherID, env.ownerViewer(), SetItemClaimsInput{
 		MemberIDs: []string{},
 	})
 	if err != nil {
@@ -330,7 +336,7 @@ func TestItemizedPaidShareStaysEditable(t *testing.T) {
 	}
 
 	// 1. Bob claims the UNRELATED unclaimed Steak -> MUST SUCCEED without disturbing Alice's paid share!
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, steakID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, steakID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: env.bobMemID,
 		On:       boolPtr(true),
 	})
@@ -344,7 +350,7 @@ func TestItemizedPaidShareStaysEditable(t *testing.T) {
 	}
 
 	// 2. Josh joins Alice on the Salmon -> her share drops below what she paid, and the payment stands.
-	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, salmonID, SetItemClaimsInput{
+	detail, err = env.s.SetItemClaims(ctx, detail.Expense.ID, salmonID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: env.joshMemID,
 		On:       boolPtr(true),
 	})
@@ -585,7 +591,7 @@ func TestDurableShareTokenResetAndExpenseOnlyIsolation(t *testing.T) {
 	}
 
 	// - Guest can now claim their item on exp1 and splits update live!
-	updatedExp1, err := env.s.SetItemClaims(ctx, exp1Detail.Expense.ID, exp1Detail.Items[0].ID, SetItemClaimsInput{
+	updatedExp1, err := env.s.SetItemClaims(ctx, exp1Detail.Expense.ID, exp1Detail.Items[0].ID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: guestMem.ID,
 		On:       boolPtr(true),
 	})

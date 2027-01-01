@@ -37,7 +37,7 @@ func (s *Store) GetFXRate(ctx context.Context, rateDate, baseCurrency, quoteCurr
 
 	var rec FXRateRecord
 	var fetchedRaw any
-	err := s.db.QueryRowContext(
+	err := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT rate_date, base_currency, quote_currency, rate_decimal, source, fetched_at
 		 FROM fx_rates
@@ -66,7 +66,7 @@ func (s *Store) GetFXRatesBatch(ctx context.Context, keys []FXRateKey) (map[FXRa
 		return out, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin fx batch read tx: %w", err)
 	}
@@ -121,7 +121,7 @@ func (s *Store) GetNearestFXRate(ctx context.Context, targetDate, baseCurrency, 
 
 	var rec FXRateRecord
 	var fetchedRaw any
-	err := s.db.QueryRowContext(
+	err := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT rate_date, base_currency, quote_currency, rate_decimal, source, fetched_at
 		 FROM fx_rates

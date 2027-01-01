@@ -52,7 +52,7 @@ type CreateSettlementInput struct {
 
 // ListSettlements returns settlements for groupID (excluding voided by default).
 func (s *Store) ListSettlements(ctx context.Context, groupID string, includeVoided bool) ([]domain.Settlement, error) {
-	return listSettlementsWithExec(ctx, s.db, groupID, includeVoided)
+	return listSettlementsWithExec(ctx, s.readDB, groupID, includeVoided)
 }
 
 // ListSettlementsTx returns settlements for groupID within an existing transaction.
@@ -93,7 +93,7 @@ func listSettlementsWithExec(ctx context.Context, exec queryExecutor, groupID st
 
 // GetSettlement fetches a single settlement.
 func (s *Store) GetSettlement(ctx context.Context, settlementID string) (*domain.Settlement, error) {
-	return getSettlementWithExec(ctx, s.db, settlementID)
+	return getSettlementWithExec(ctx, s.readDB, settlementID)
 }
 
 func getSettlementWithExec(ctx context.Context, exec queryExecutor, settlementID string) (*domain.Settlement, error) {

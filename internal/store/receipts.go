@@ -126,7 +126,7 @@ func (s *Store) SaveReceipt(ctx context.Context, receipt *domain.ExpenseReceipt)
 
 // GetReceipt fetches receipt metadata (without loading the image BLOB) by receiptID.
 func (s *Store) GetReceipt(ctx context.Context, receiptID string) (*domain.ExpenseReceipt, error) {
-	return getReceiptWithExec(ctx, s.db, receiptID)
+	return getReceiptWithExec(ctx, s.readDB, receiptID)
 }
 
 func getReceiptWithExec(ctx context.Context, exec queryExecutor, receiptID string) (*domain.ExpenseReceipt, error) {
@@ -157,7 +157,7 @@ func (s *Store) GetReceiptByExpenseID(ctx context.Context, expenseID string) (*d
 	if expenseID == "" {
 		return nil, ErrReceiptNotFound
 	}
-	row := s.db.QueryRowContext(
+	row := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT id, expense_id, group_id, uploaded_by, content_type, size_bytes, extraction_json, created_at
 		 FROM expense_receipts
@@ -186,7 +186,7 @@ func (s *Store) GetReceiptImage(ctx context.Context, receiptID string) ([]byte, 
 		data        []byte
 		contentType string
 	)
-	err := s.db.QueryRowContext(
+	err := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT image_data, content_type FROM expense_receipts WHERE id = ?`,
 		receiptID,

@@ -72,17 +72,18 @@ func (e *MissingExpensesError) Error() string {
 	return fmt.Sprintf("expenses not found in group: %s", strings.Join(e.MissingIDs, ", "))
 }
 
+// queryExecutor is the read-only subset of *sql.DB and *sql.Tx. It has no ExecContext,
+// so helpers that accept it cannot write and are safe to run against Store.readDB.
 type queryExecutor interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // LookupMemberIDByUser returns the group_members.id for userID in groupID with full
 // group access (access_scope = 'group'), or sql.ErrNoRows if not a full group member.
 func (s *Store) LookupMemberIDByUser(ctx context.Context, groupID, userID string) (string, error) {
 	var memberID string
-	err := s.db.QueryRowContext(
+	err := s.readDB.QueryRowContext(
 		ctx,
 		`SELECT id FROM group_members WHERE group_id = ? AND user_id = ? AND access_scope = 'group'`,
 		groupID,
@@ -97,7 +98,7 @@ func (s *Store) LookupMemberIDByUser(ctx context.Context, groupID, userID string
 // LookupAnyMemberIDByUser returns the group_members.id and access_scope for userID in groupID
 // regardless of whether access_scope is 'group' or 'expense_only', or sql.ErrNoRows if none.
 func (s *Store) LookupAnyMemberIDByUser(ctx context.Context, groupID, userID string) (string, domain.MemberAccessScope, error) {
-	return lookupAnyMemberIDByUserWithExec(ctx, s.db, groupID, userID)
+	return lookupAnyMemberIDByUserWithExec(ctx, s.readDB, groupID, userID)
 }
 
 func lookupAnyMemberIDByUserWithExec(ctx context.Context, exec queryExecutor, groupID, userID string) (string, domain.MemberAccessScope, error) {
@@ -117,7 +118,7 @@ func lookupAnyMemberIDByUserWithExec(ctx context.Context, exec queryExecutor, gr
 // GroupExistsByID reports whether a group row exists for groupID.
 func (s *Store) GroupExistsByID(ctx context.Context, groupID string) (bool, error) {
 	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM groups WHERE id = ?`, groupID).Scan(&count); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM groups WHERE id = ?`, groupID).Scan(&count); err != nil {
 		return false, fmt.Errorf("check group exists: %w", err)
 	}
 	return count > 0, nil
@@ -125,7 +126,7 @@ func (s *Store) GroupExistsByID(ctx context.Context, groupID string) (bool, erro
 
 // LoadGroupSummary fetches a group's metadata directly from the groups table.
 func (s *Store) LoadGroupSummary(ctx context.Context, groupID string) (*domain.Group, error) {
-	return loadGroupSummaryWithExec(ctx, s.db, groupID)
+	return loadGroupSummaryWithExec(ctx, s.readDB, groupID)
 }
 
 // LoadGroupSummaryTx fetches a group's metadata within an existing transaction.
@@ -176,7 +177,7 @@ func loadGroupSummaryWithExec(ctx context.Context, exec queryExecutor, groupID s
 
 // LoadUserGroups returns all groups to which userID belongs.
 func (s *Store) LoadUserGroups(ctx context.Context, userID string) ([]domain.Group, error) {
-	return loadUserGroupsWithExec(ctx, s.db, userID)
+	return loadUserGroupsWithExec(ctx, s.readDB, userID)
 }
 
 // LoadUserGroupsTx returns all groups to which userID belongs within an existing transaction.
@@ -240,7 +241,7 @@ func loadUserGroupsWithExec(ctx context.Context, exec queryExecutor, userID stri
 // LoadGroupMembersWithPayout fetches all members of groupID, joining users to populate
 // payment_method and payment_handle for claimed seats.
 func (s *Store) LoadGroupMembersWithPayout(ctx context.Context, groupID string) ([]domain.GroupMember, error) {
-	return loadGroupMembersWithPayoutWithExec(ctx, s.db, groupID)
+	return loadGroupMembersWithPayoutWithExec(ctx, s.readDB, groupID)
 }
 
 // LoadGroupMembersWithPayoutTx fetches all members of groupID within an existing transaction.
@@ -314,7 +315,7 @@ func loadGroupMembersWithPayoutWithExec(ctx context.Context, exec queryExecutor,
 // ListExpenses returns group expenses matching filter with their splits populated,
 // ordered by expense_date DESC, created_at DESC, id DESC.
 func (s *Store) ListExpenses(ctx context.Context, groupID string, filter ExpenseFilter) ([]domain.Expense, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin list expenses tx: %w", err)
 	}
@@ -429,7 +430,7 @@ func listExpensesWithExec(ctx context.Context, exec queryExecutor, groupID strin
 
 // GetExpense fetches a single expense with its splits.
 func (s *Store) GetExpense(ctx context.Context, expenseID string, includeDeleted bool) (*domain.Expense, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin get expense tx: %w", err)
 	}

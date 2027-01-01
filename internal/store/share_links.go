@@ -122,7 +122,7 @@ func getOrCreateExpenseShareTokenTx(ctx context.Context, tx *sql.Tx, expenseID s
 
 // GetExpenseIDByShareToken resolves a durable share_token to its active expenseID and groupID.
 func (s *Store) GetExpenseIDByShareToken(ctx context.Context, token string) (expenseID string, groupID string, err error) {
-	return getExpenseIDByShareTokenWithExec(ctx, s.db, token)
+	return getExpenseIDByShareTokenWithExec(ctx, s.readDB, token)
 }
 
 func getExpenseIDByShareTokenWithExec(ctx context.Context, exec queryExecutor, token string) (string, string, error) {
@@ -156,7 +156,7 @@ func (s *Store) GetSharedExpensePreview(ctx context.Context, token string) (*Sha
 // preview and, when viewerUserID has access to the expense, populates ViewerPayableMinor and
 // ViewerNetMinor so guests who are already square are never prompted to pay again.
 func (s *Store) GetSharedExpensePreviewForUser(ctx context.Context, token, viewerUserID string) (*SharedExpensePreview, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin shared preview read tx: %w", err)
 	}
@@ -410,8 +410,15 @@ func (s *Store) CanUserAccessExpense(ctx context.Context, expenseID, userID stri
 		return nil, false, ErrForbidden
 	}
 
+	// One read snapshot, so the expense lookup and the membership checks agree.
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("begin expense access read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var groupID string
-	if err := s.db.QueryRowContext(
+	if err := tx.QueryRowContext(
 		ctx,
 		`SELECT group_id FROM expenses WHERE id = ? AND deleted_at IS NULL`,
 		expenseID,
@@ -422,7 +429,7 @@ func (s *Store) CanUserAccessExpense(ctx context.Context, expenseID, userID stri
 		return nil, false, fmt.Errorf("lookup expense group for access check: %w", err)
 	}
 
-	return canUserAccessExpenseWithExec(ctx, s.db, expenseID, groupID, userID)
+	return canUserAccessExpenseWithExec(ctx, tx, expenseID, groupID, userID)
 }
 
 func canUserAccessExpenseWithExec(ctx context.Context, exec queryExecutor, expenseID, groupID, userID string) (*domain.GroupMember, bool, error) {

@@ -219,7 +219,7 @@ func (h *BalanceHandlers) SearchBalances(w http.ResponseWriter, r *http.Request)
 	groupIDFilter := strings.TrimSpace(q.Get("group_id"))
 	groupQuery := strings.TrimSpace(q.Get("group"))
 	currencyFilter := strings.ToUpper(strings.TrimSpace(q.Get("currency")))
-	tx, err := h.store.DB().BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, err := h.store.ReadDB().BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to start balance search transaction", nil)
 		return
@@ -376,7 +376,7 @@ func (h *BalanceHandlers) GetGroupDigest(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *BalanceHandlers) loadGroupLedgerData(ctx context.Context, groupID string) (*domain.Group, []domain.GroupMember, []domain.Expense, []domain.Settlement, error) {
-	tx, err := h.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := h.store.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}

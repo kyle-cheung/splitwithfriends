@@ -240,7 +240,7 @@ func insertAuditEventTx(
 // VerifyExpenseAuditChain walks all audit events for (groupID, expenseID) in monotonic
 // seq ASC order and verifies every prev_hash link and SHA-256 event_hash.
 func (s *Store) VerifyExpenseAuditChain(ctx context.Context, groupID, expenseID string) (bool, error) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.readDB.QueryContext(
 		ctx,
 		`SELECT id, group_id, expense_id, actor_name_snapshot, auth_method,
 		        action, changes_json, prev_hash, event_hash, created_at
@@ -721,7 +721,7 @@ func (s *Store) GetExpenseHistoryPage(
 		offset = 0
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin expense history read tx: %w", err)
 	}
@@ -842,8 +842,15 @@ func (s *Store) ListExpenseAuditEvents(
 		offset = 0
 	}
 
+	// One read snapshot, so the total matches the page.
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin expense audit events read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var total int
-	if err := s.db.QueryRowContext(
+	if err := tx.QueryRowContext(
 		ctx,
 		`SELECT COUNT(1) FROM expense_audit_events WHERE group_id = ? AND expense_id = ?`,
 		groupID,
@@ -852,7 +859,7 @@ func (s *Store) ListExpenseAuditEvents(
 		return nil, 0, fmt.Errorf("count expense audit events: %w", err)
 	}
 
-	rows, err := s.db.QueryContext(
+	rows, err := tx.QueryContext(
 		ctx,
 		selectAuditEventColumns+`
 		 WHERE e.group_id = ? AND e.expense_id = ?

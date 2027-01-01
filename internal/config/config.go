@@ -37,7 +37,19 @@ type Config struct {
 	TurnstileSiteKey            string
 	TurnstileSecretKey          string
 	TurnstileBaseURL            string
+	// DBReadMaxOpenConns sizes the SQLite read-only pool. 0 means one shared pool (rollback).
+	DBReadMaxOpenConns int
+
+	// invalid holds settings that must stop startup; Validate reports them.
+	invalid error
 }
+
+// Read pool bounds for DB_READ_MAX_OPEN_CONNS. They match store.DefaultReadMaxOpenConns and
+// store.MaxReadMaxOpenConns (config does not import store).
+const (
+	DefaultDBReadMaxOpenConns = 4
+	MaxDBReadMaxOpenConns     = 32
+)
 
 // Load reads application configuration from environment variables with sensible defaults.
 func Load() Config {
@@ -81,6 +93,7 @@ func Load() Config {
 	receiptUserDailyLimit := getEnvIntClamped("RECEIPT_USER_DAILY_LIMIT", 50, 1, 1000)
 	receiptGlobalDailyLimit := getEnvIntClamped("RECEIPT_GLOBAL_DAILY_LIMIT", 500, 0, 100000)
 	cloudflareWebAnalyticsToken := getEnv("CLOUDFLARE_WEB_ANALYTICS_TOKEN", "")
+	dbReadMaxOpenConns, dbReadErr := parseDBReadMaxOpenConns()
 
 	return Config{
 		Port:                    port,
@@ -111,7 +124,30 @@ func Load() Config {
 		TurnstileSiteKey:            getEnv("TURNSTILE_SITE_KEY", ""),
 		TurnstileSecretKey:          getEnv("TURNSTILE_SECRET_KEY", ""),
 		TurnstileBaseURL:            strings.TrimRight(getEnv("TURNSTILE_BASE_URL", "https://challenges.cloudflare.com"), "/"),
+		DBReadMaxOpenConns:          dbReadMaxOpenConns,
+		invalid:                     dbReadErr,
 	}
+}
+
+// Validate reports settings that must stop startup instead of being clamped or defaulted.
+func (c Config) Validate() error {
+	return c.invalid
+}
+
+// parseDBReadMaxOpenConns reads DB_READ_MAX_OPEN_CONNS. Unset uses the default; 0 selects
+// the single shared pool; anything else outside 1..MaxDBReadMaxOpenConns is an error,
+// because silently clamping a pool-layout switch would hide a typo in a rollback.
+func parseDBReadMaxOpenConns() (int, error) {
+	const key = "DB_READ_MAX_OPEN_CONNS"
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return DefaultDBReadMaxOpenConns, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > MaxDBReadMaxOpenConns {
+		return DefaultDBReadMaxOpenConns, fmt.Errorf("%s must be an integer from 0 to %d, got %q", key, MaxDBReadMaxOpenConns, raw)
+	}
+	return n, nil
 }
 
 // GoogleOAuthEnabled reports whether both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are configured.

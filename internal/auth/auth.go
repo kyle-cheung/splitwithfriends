@@ -212,7 +212,7 @@ func (s *Service) AuthenticateUser(ctx context.Context, email, password string) 
 		return nil, ErrInvalidCredentials
 	}
 
-	row := s.store.DB().QueryRowContext(
+	row := s.store.ReadDB().QueryRowContext(
 		ctx,
 		`SELECT id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at
 		 FROM users
@@ -478,7 +478,7 @@ func (s *Service) GetUserByID(ctx context.Context, userID string) (*domain.User,
 		return nil, ErrUserNotFound
 	}
 
-	row := s.store.DB().QueryRowContext(
+	row := s.store.ReadDB().QueryRowContext(
 		ctx,
 		`SELECT id, name, email, password_hash, payment_method, payment_handle, default_currency, created_at
 		 FROM users
@@ -711,7 +711,9 @@ func (s *Service) LookupSession(ctx context.Context, sessionToken string) (user 
 		createdAtRaw any
 		expiresAtRaw any
 	)
-	err = s.store.DB().QueryRowContext(
+	// The lookup reads from the reader pool; removing an expired session below is a
+	// write and goes to the writer.
+	err = s.store.ReadDB().QueryRowContext(
 		ctx,
 		`SELECT u.id, u.name, u.email, u.password_hash, u.payment_method, u.payment_handle, u.default_currency, u.created_at,
 		        s.csrf_token, s.expires_at
@@ -894,7 +896,7 @@ func (s *Service) CreateAPITokenForSession(ctx context.Context, userID, sessionT
 
 // ListAPITokens returns all API tokens belonging to userID without exposing token hashes or secrets.
 func (s *Service) ListAPITokens(ctx context.Context, userID string) ([]domain.APIToken, error) {
-	rows, err := s.store.DB().QueryContext(
+	rows, err := s.store.ReadDB().QueryContext(
 		ctx,
 		`SELECT id, user_id, name, token_prefix, scopes, last_used_at, created_at, revoked_at
 		 FROM api_tokens
@@ -1013,7 +1015,9 @@ func (s *Service) LookupAPIToken(ctx context.Context, plaintext string) (*domain
 		tokenCreatedRaw  any
 		revokedAtRaw     any
 	)
-	err := s.store.DB().QueryRowContext(
+	// The lookup reads from the reader pool; the last_used_at update below runs on the writer
+	// and rejects a token revoked since this read.
+	err := s.store.ReadDB().QueryRowContext(
 		ctx,
 		`SELECT u.id, u.name, u.email, u.password_hash, u.payment_method, u.payment_handle, u.default_currency, u.created_at,
 		        t.id, t.user_id, t.name, t.token_prefix, t.scopes, t.last_used_at, t.created_at, t.revoked_at
@@ -1069,14 +1073,24 @@ func (s *Service) LookupAPIToken(ctx context.Context, plaintext string) (*domain
 		return nil, nil, ErrTokenRevoked
 	}
 
+	// The lookup may have read a snapshot taken before a concurrent RevokeAPIToken committed,
+	// so the writer only stamps a token that is still active, and that stamp decides.
 	now := time.Now().UTC().Truncate(time.Second)
-	if _, err := s.store.DB().ExecContext(
+	res, err := s.store.DB().ExecContext(
 		ctx,
-		`UPDATE api_tokens SET last_used_at = ? WHERE id = ?`,
+		`UPDATE api_tokens SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL`,
 		formatTime(now),
 		tok.ID,
-	); err != nil {
+	)
+	if err != nil {
 		return nil, nil, fmt.Errorf("update token last_used_at: %w", err)
+	}
+	updated, err := res.RowsAffected()
+	if err != nil {
+		return nil, nil, fmt.Errorf("update token last_used_at rows: %w", err)
+	}
+	if updated != 1 {
+		return nil, nil, ErrTokenRevoked
 	}
 	tok.LastUsedAt = &now
 

@@ -569,7 +569,7 @@ func (h *ItemizedHandlers) SetItemClaims(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	detail, err := h.store.SetItemClaims(withAuditActor(r.Context(), p, viewer.ID, ""), expenseID, itemID, claimsInput)
+	detail, err := h.store.SetItemClaims(withAuditActor(r.Context(), p, viewer.ID, ""), expenseID, itemID, viewer, claimsInput)
 	if err != nil {
 		writeItemizedStoreError(w, err)
 		return
