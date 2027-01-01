@@ -127,33 +127,6 @@ func TestRemovingFXSettlesForThePaidAmount(t *testing.T) {
 	}
 }
 
-// Bob's ¥15,000 stays in the yen ledger as a refund due; the $100 bill is $100 again, not $150.
-func TestRemovingFXAfterReimbursementLeavesTheRefundInYen(t *testing.T) {
-	s := newFXScenario(t)
-	var hotel expenseResponse
-	s.call(http.MethodPost, "/api/v1/groups/"+s.groupID+"/expenses", map[string]any{
-		"title": "Hotel", "paid_by_member_id": s.ids["Alice"], "paid_currency": "USD", "paid_amount_minor": 10000,
-		"settle_currency": "JPY", "settle_amount_minor": 15000, "split_type": "equal", "splits": []map[string]any{{"member_id": s.ids["Bob"]}},
-	}, &hotel, http.StatusCreated)
-	s.payFor(hotel.ID, "Bob", 15000)
-
-	s.call(http.MethodPatch, "/api/v1/expenses/"+hotel.ID, map[string]any{"settle_currency": "USD"}, nil, http.StatusOK)
-
-	var bal groupBalancesResponse
-	s.call(http.MethodGet, "/api/v1/groups/"+s.groupID+"/balances", nil, &bal, http.StatusOK)
-	got := map[string]int64{}
-	for _, cur := range bal.Currencies {
-		for _, mb := range cur.MemberBalances {
-			if mb.MemberID == s.ids["Bob"] {
-				got[cur.Currency] = mb.NetMinor
-			}
-		}
-	}
-	if len(got) != 2 || got["USD"] != -10000 || got["JPY"] != 15000 {
-		t.Fatalf("Bob nets = %v, want USD -10000 and JPY 15000", got)
-	}
-}
-
 func TestItemizedCurrencyOrRateChangeReconvertsImmediately(t *testing.T) {
 	s := newFXScenario(t)
 	d := s.itemized("Dinner", "Alice", 10000, []string{"Bob"}, map[string]any{"settle_currency": "JPY", "fx_rate_micros": 150_000_000})
@@ -294,22 +267,6 @@ func TestItemizedEditsEachWriteOneHistoryEvent(t *testing.T) {
 	}
 }
 
-func TestItemizedSummaryReportsTheSamePaidAmountAsTheExpense(t *testing.T) {
-	s := newFXScenario(t)
-	d := s.itemized("Dinner", "Alice", 2000, []string{"Bob"}, nil)
-	s.payFor(d.Expense.ID, "Bob", 700)
-
-	var got itemizedDetailResponse
-	s.call(http.MethodGet, "/api/v1/expenses/"+d.Expense.ID+"/itemized", nil, &got, http.StatusOK)
-
-	if len(got.Summary.Splits) != 1 || len(got.Expense.Splits) != 1 {
-		t.Fatalf("splits: summary %+v, expense %+v, want one each", got.Summary.Splits, got.Expense.Splits)
-	}
-	if sum, exp := got.Summary.Splits[0].PaidMinor, got.Expense.Splits[0].PaidMinor; sum != 700 || exp != 700 {
-		t.Errorf("paid_minor: summary %d, expense %d, want 700 in both", sum, exp)
-	}
-}
-
 // A pair of different currencies needs an amount or a rate, as on creation: the old number means
 // nothing in the new currency.
 func TestChangingTheFXPairNeedsAnAmountOrRate(t *testing.T) {
@@ -321,19 +278,21 @@ func TestChangingTheFXPairNeedsAnAmountOrRate(t *testing.T) {
 		bulk         bool
 		want         int64 // settle amount after the edit; 0 when it must be rejected
 		wantCurrency string
+		wantNoRate   bool
 	}{
-		{"yen to euro without a rate", yen, map[string]any{"settle_currency": "EUR"}, false, 0, ""},
-		{"adding FX without a rate", usd, map[string]any{"settle_currency": "JPY"}, false, 0, ""},
-		{"new paid currency without a rate", yen, map[string]any{"paid_currency": "EUR"}, false, 0, ""},
-		{"yen to euro with a rate", yen, map[string]any{"settle_currency": "EUR", "fx_rate_micros": 900_000}, false, 9000, "EUR"},
-		{"adding FX with a rate", usd, map[string]any{"settle_currency": "JPY", "fx_rate_micros": 150_000_000}, false, 15000, "JPY"},
-		{"only the rate", yen, map[string]any{"fx_rate_micros": 160_000_000}, false, 16000, "JPY"},
-		{"only the paid amount", yen, map[string]any{"paid_amount_minor": 20000}, false, 30000, "JPY"},
-		{"only the paid amount without a stored rate", map[string]any{"paid_currency": "USD", "settle_currency": "JPY", "settle_amount_minor": 15000}, map[string]any{"paid_amount_minor": 20000}, false, 0, ""},
-		{"a sent amount wins over the rate", yen, map[string]any{"settle_currency": "EUR", "settle_amount_minor": 9050, "fx_rate_micros": 900_000}, false, 9050, "EUR"},
-		{"bulk yen to euro", yen, map[string]any{"settle_currency": "EUR"}, true, 0, ""},
-		{"bulk adding FX", usd, map[string]any{"settle_currency": "JPY"}, true, 0, ""},
-		{"bulk new paid currency", yen, map[string]any{"paid_currency": "EUR"}, true, 0, ""},
+		{"yen to euro without a rate", yen, map[string]any{"settle_currency": "EUR"}, false, 0, "", false},
+		{"adding FX without a rate", usd, map[string]any{"settle_currency": "JPY"}, false, 0, "", false},
+		{"new paid currency without a rate", yen, map[string]any{"paid_currency": "EUR"}, false, 0, "", false},
+		{"yen to euro with a rate", yen, map[string]any{"settle_currency": "EUR", "fx_rate_micros": 900_000}, false, 9000, "EUR", false},
+		{"yen to euro with only an amount drops the old rate", yen, map[string]any{"settle_currency": "EUR", "settle_amount_minor": 9050}, false, 9050, "EUR", true},
+		{"adding FX with a rate", usd, map[string]any{"settle_currency": "JPY", "fx_rate_micros": 150_000_000}, false, 15000, "JPY", false},
+		{"only the rate", yen, map[string]any{"fx_rate_micros": 160_000_000}, false, 16000, "JPY", false},
+		{"only the paid amount", yen, map[string]any{"paid_amount_minor": 20000}, false, 30000, "JPY", false},
+		{"only the paid amount without a stored rate", map[string]any{"paid_currency": "USD", "settle_currency": "JPY", "settle_amount_minor": 15000}, map[string]any{"paid_amount_minor": 20000}, false, 0, "", false},
+		{"a sent amount wins over the rate", yen, map[string]any{"settle_currency": "EUR", "settle_amount_minor": 9050, "fx_rate_micros": 900_000}, false, 9050, "EUR", false},
+		{"bulk yen to euro", yen, map[string]any{"settle_currency": "EUR"}, true, 0, "", false},
+		{"bulk adding FX", usd, map[string]any{"settle_currency": "JPY"}, true, 0, "", false},
+		{"bulk new paid currency", yen, map[string]any{"paid_currency": "EUR"}, true, 0, "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -374,27 +333,10 @@ func TestChangingTheFXPairNeedsAnAmountOrRate(t *testing.T) {
 			if got.SettleAmountMinor != want || got.SettleCurrency != wantCurrency {
 				t.Errorf("settle = %d %s, want %d %s", got.SettleAmountMinor, got.SettleCurrency, want, wantCurrency)
 			}
+			if tt.wantNoRate && got.FXRateMicros != nil {
+				t.Errorf("fx_rate_micros = %d, want none", *got.FXRateMicros)
+			}
 			s.assertShares(got, map[string]int64{"Bob": want})
 		})
-	}
-}
-
-// $100 = ¥15,000 says nothing about USD to EUR, so its rate must not outlive the pair.
-func TestChangingTheFXPairWithOnlyAnAmountDropsTheOldRate(t *testing.T) {
-	s := newFXScenario(t)
-	var exp expenseResponse
-	s.call(http.MethodPost, "/api/v1/groups/"+s.groupID+"/expenses", map[string]any{
-		"title": "Hotel", "paid_by_member_id": s.ids["Alice"], "paid_currency": "USD", "paid_amount_minor": 10000,
-		"settle_currency": "JPY", "fx_rate_micros": 150_000_000, "split_type": "equal", "splits": []map[string]any{{"member_id": s.ids["Bob"]}},
-	}, &exp, http.StatusCreated)
-
-	s.call(http.MethodPatch, "/api/v1/expenses/"+exp.ID, map[string]any{"settle_currency": "EUR", "settle_amount_minor": 9050}, nil, http.StatusOK)
-
-	got := s.getExpense(exp.ID)
-	if got.SettleAmountMinor != 9050 || got.SettleCurrency != "EUR" {
-		t.Errorf("settle = %d %s, want 9050 EUR", got.SettleAmountMinor, got.SettleCurrency)
-	}
-	if got.FXRateMicros != nil {
-		t.Errorf("fx_rate_micros = %d, want none", *got.FXRateMicros)
 	}
 }

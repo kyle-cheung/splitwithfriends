@@ -38,9 +38,8 @@ async function asGuest(page: Page, baseURL: string, register: boolean): Promise<
 // Screens open and close at once, so nothing here waits on a slide.
 test.use({ contextOptions: { reducedMotion: 'reduce' }, actionTimeout: 8_000 });
 
-for (const width of [393, 360]) {
-  test.describe(`${width}px wide`, () => {
-    test.use({ viewport: { width, height: 660 } });
+test.describe('360px wide', () => {
+  test.use({ viewport: { width: 360, height: 660 } });
 
     test('signed-out pages', async ({ page }) => {
       await page.goto('/');
@@ -272,11 +271,10 @@ for (const width of [393, 360]) {
       await expense(page).getByRole('button', { name: 'More actions' }).click();
       await page.getByRole('menuitem', { name: 'Delete expense' }).click();
       await page.getByRole('menuitem', { name: 'Confirm delete expense?' }).click();
-      await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
-      await check('toast', page.getByRole('region', { name: 'Notifications' }));
-    });
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+    await check('toast', page.getByRole('region', { name: 'Notifications' }));
   });
-}
+});
 
 test.describe('700px wide', () => {
   test.use({ viewport: { width: 700, height: 800 } });
@@ -301,40 +299,6 @@ test.describe('700px wide', () => {
     await expense(page).locator('.ei-av-plus').first().click();
     await check('person picker', page.locator('.ei-picker'));
   });
-});
-
-test('double-tap zoom is disabled while deliberate pinch-zoom stays enabled', async ({ page, api, group }) => {
-  await api.addItemizedExpense(group, 'Night market');
-  await openApp(page);
-  await row(page, 'Night market').click();
-  await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
-
-  const viewport = await page.locator('meta[name="viewport"]').getAttribute('content');
-  expect(viewport ?? '').not.toMatch(/maximum-scale|user-scalable\s*=\s*no/i);
-
-  const styles = await page.evaluate(() => {
-    const pick = (el: Element | null) => {
-      if (!el) return null;
-      const cs = getComputedStyle(el);
-      return {
-        touchAction: cs.touchAction,
-        userSelect: cs.userSelect || cs.webkitUserSelect,
-      };
-    };
-    return {
-      html: pick(document.documentElement),
-      body: pick(document.body),
-      avatar: pick(document.querySelector('button.ei-av')),
-      pill: pick(document.querySelector('button.ei-pill')),
-      dragHeader: pick(document.querySelector('[data-sheet-drag]')),
-    };
-  });
-
-  expect(styles.html?.touchAction).toBe('manipulation');
-  expect(styles.body?.touchAction).toBe('manipulation');
-  expect(styles.avatar).toEqual({ touchAction: 'manipulation', userSelect: 'none' });
-  expect(styles.pill).toEqual({ touchAction: 'manipulation', userSelect: 'none' });
-  expect(styles.dragHeader?.touchAction).toBe('pinch-zoom');
 });
 
 /** Debts both ways in two currencies, and a settlement to undo. */

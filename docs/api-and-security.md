@@ -32,7 +32,7 @@ Bearer tokens are strictly forbidden on:
 
 ## Security Hardening Checklist
 
-Verified by [`internal/api/security_hardening_test.go`](../internal/api/security_hardening_test.go), [`internal/api/integrity_hardening_test.go`](../internal/api/integrity_hardening_test.go), and [`internal/api/itemized_test.go`](../internal/api/itemized_test.go):
+Verified by [`internal/api/security_hardening_test.go`](../internal/api/security_hardening_test.go), [`internal/api/expenses_settlements_test.go`](../internal/api/expenses_settlements_test.go), [`internal/api/ledger_model_test.go`](../internal/api/ledger_model_test.go), and [`internal/api/itemized_test.go`](../internal/api/itemized_test.go):
 
 1. **IDOR Prevention & `expense_only` Scope Isolation:**
    - Every group, member, expense, expense-history, item CRUD, extra-charge edit, share-link generation, settlement, balance, and digest endpoint verifies the caller is a current **full group member** (`group_members.access_scope = 'group'`; `403 FORBIDDEN` if non-member or `expense_only`, `404 NOT_FOUND` if nonexistent). On `GET /api/v1/groups/{id}/expenses/{expenseId}/history`, full group membership (`access_scope = 'group'`) in `{id}` is verified **first** before querying the expense, and cross-group `expenseId` mismatches return `404 NOT_FOUND` so callers cannot probe expenses in other groups. Group deletion and role changes additionally require `role == 'owner'`.

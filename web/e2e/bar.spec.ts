@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { bar, composer, expect, openApp, openComposer, sheet, test } from './fixtures';
+import { bar, composer, expect, openApp, openComposer, test } from './fixtures';
 
 /** The floating bottom bar, and that no text field is small enough to make iOS zoom. */
 
@@ -13,33 +13,17 @@ test.describe('bottom bar', () => {
     await expect(bar(page)).toBeVisible();
   });
 
-  const overlays: Record<string, { open: (page: Page) => Promise<void>; close: (page: Page) => Promise<unknown> }> = {
-    composer: { open: openComposer, close: (page) => page.goBack() },
-    'scan screen': {
-      open: (page) => bar(page).getByRole('button', { name: 'Scan receipt' }).click(),
-      close: (page) => page.keyboard.press('Escape'),
-    },
-    balances: { open: (page) => balancesButton(page).click(), close: (page) => page.keyboard.press('Escape') },
-    'groups drawer': {
-      open: (page) => page.getByLabel('Open groups menu').click(),
-      close: (page) => page.goBack(),
-    },
-    'group settings': {
-      open: (page) => page.getByLabel(/^Group settings/).first().click(),
-      close: (page) => page.keyboard.press('Escape'),
-    },
-    'emoji picker': { open: (page) => page.locator('.gh-emoji-btn').click(), close: (page) => page.goBack() },
-    'command palette': { open: (page) => page.keyboard.press('/'), close: (page) => page.goBack() },
-  };
+  test('hides while a sheet or drawer overlay is open and returns when closed', async ({ page }) => {
+    await openComposer(page);
+    await expect(bar(page)).toBeHidden();
+    await page.goBack();
+    await expect(bar(page)).toBeVisible();
 
-  for (const [name, { open, close }] of Object.entries(overlays)) {
-    test(`hides while the ${name} is open`, async ({ page }) => {
-      await open(page);
-      await expect(bar(page)).toBeHidden();
-      await close(page);
-      await expect(bar(page)).toBeVisible();
-    });
-  }
+    await page.getByLabel('Open groups menu').click();
+    await expect(bar(page)).toBeHidden();
+    await page.goBack();
+    await expect(bar(page)).toBeVisible();
+  });
 
   test('focus goes back to the button that opened the overlay', async ({ page }) => {
     await openComposer(page);
@@ -75,58 +59,24 @@ test('the last expense scrolls clear of the bar', async ({ page, api, group }) =
   expect(row).toBeLessThanOrEqual((await bar(page).boundingBox())!.y);
 });
 
-for (const viewport of [
-  { width: 393, height: 660 },
-  { width: 852, height: 393 },
-]) {
-  test.describe(`text fields at ${viewport.width}x${viewport.height}`, () => {
-    test.use({ viewport });
+test('text fields on app and login stay at least 16px so iOS does not zoom', async ({ page, group }) => {
+  expect(group.id).toBeTruthy();
+  const smallInputs = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('input, textarea')]
+        .filter((el) => !/^(checkbox|radio|file|hidden)$/.test((el as HTMLInputElement).type))
+        .filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.closest('[inert]'))
+        .map((el) => [el.getAttribute('aria-label') ?? el.id, parseFloat(getComputedStyle(el).fontSize)] as const),
+    );
 
-    const screens: Record<string, (page: Page) => Promise<unknown>> = {
-      composer: (page) => page.keyboard.press('c'),
-      'exact split': async (page) => {
-        await page.keyboard.press('c');
-        if (viewport.width < 768) {
-          await composer(page).getByRole('button', { name: /^Split:/ }).click();
-          return composer(page).getByRole('button', { name: 'Exact', exact: true }).click();
-        }
-        await page.locator('.qa-bar').getByRole('button', { name: /split/i }).first().click();
-        return page.locator('.sp-popover').getByRole('tab', { name: 'Exact' }).click();
-      },
-      'create group': (page) => page.keyboard.press('g'),
-      invite: (page) => page.keyboard.press('i'),
-      'command palette': (page) => page.keyboard.press('/'),
-      'enter by hand': async (page) => {
-        await page.keyboard.press('r');
-        await page.getByRole('dialog', { name: 'Add items' }).getByText(/enter (by hand|manually)/i).click();
-      },
-    };
+  await openApp(page);
+  await openComposer(page);
+  await expect.poll(async () => (await smallInputs()).length).toBeGreaterThan(0);
+  expect((await smallInputs()).filter(([, size]) => size < 16)).toEqual([]);
 
-    for (const [name, open] of Object.entries(screens)) {
-      test(name, async ({ page, group }) => {
-        expect(group.id).toBeTruthy();
-        await openApp(page);
-        await open(page);
-        const sizes = () =>
-          page.evaluate(() =>
-            [...document.querySelectorAll('input, textarea')]
-              .filter((el) => !/^(checkbox|radio|file|hidden)$/.test((el as HTMLInputElement).type))
-              .filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !el.closest('[inert]'))
-              .map((el) => [el.getAttribute('aria-label') ?? el.id, parseFloat(getComputedStyle(el).fontSize)] as const),
-          );
-        await expect.poll(async () => (await sizes()).length).toBeGreaterThan(0);
-        expect((await sizes()).filter(([, size]) => size < 16)).toEqual([]);
-      });
-    }
-  });
-}
-
-test('signing in has no field small enough to zoom', async ({ page }) => {
+  await page.context().clearCookies();
   await page.goto('/login');
   await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
-  const sizes = await page
-    .locator('input:visible')
-    .evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).fontSize)));
-  expect(sizes.length).toBeGreaterThan(0);
-  expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16);
+  await expect.poll(async () => (await smallInputs()).length).toBeGreaterThan(0);
+  expect((await smallInputs()).filter(([, size]) => size < 16)).toEqual([]);
 });

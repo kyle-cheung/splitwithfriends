@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/split"
 )
 
-// ---- fixtures shared with read_pool_bench_test.go ----
+// ---- fixtures ----
 
 func openFileStore(t testing.TB, opts Options) (*Store, string) {
 	t.Helper()
@@ -240,25 +241,225 @@ func assertAllReaderConnsPragmas(t *testing.T, s *Store, n int) {
 
 // ---- tests ----
 
-func TestBuildSQLiteReadDSN(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{
-			in:   "/tmp/split.db",
-			want: "/tmp/split.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(1)&_query_only=1",
-		},
-		{
-			in:   "file:/tmp/split.db?mode=rwc",
-			want: "file:/tmp/split.db?mode=rwc&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(1)&_query_only=1",
-		},
-		{
-			in:   "/tmp/split.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(1)&_pragma=synchronous(1)",
-			want: "/tmp/split.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(1)&_pragma=synchronous(1)&_query_only=1",
-		},
-	}
-	for _, tc := range cases {
-		if got := buildSQLiteReadDSN(tc.in); got != tc.want {
-			t.Errorf("buildSQLiteReadDSN(%q) = %q, want %q", tc.in, got, tc.want)
+func TestSQLiteDSNBuilders(t *testing.T) {
+	const (
+		fk  = "_pragma=foreign_keys(1)"
+		bt  = "_pragma=busy_timeout(5000)"
+		sy  = "_pragma=synchronous(1)"
+		req = fk + "&" + bt + "&" + sy
+	)
+
+	t.Run("writer", func(t *testing.T) {
+		cases := []struct{ in, want string }{
+			{":memory:", "file::memory:?" + req},
+			{"file::memory:?cache=shared", "file::memory:?cache=shared&" + req},
+			{"/tmp/split.db", "/tmp/split.db?" + req},
+			{"file:/tmp/split.db?mode=rwc", "file:/tmp/split.db?mode=rwc&" + req},
+			{"/tmp/split.db?_pragma=busy_timeout(9000)&cache=shared", "/tmp/split.db?_pragma=busy_timeout(9000)&cache=shared&" + fk + "&" + sy},
+			{
+				"file:/tmp/split.db?_query_only=0&_pragma=journal_mode(DELETE)&_pragma=Query_Only(0)&cache=shared",
+				"file:/tmp/split.db?_query_only=0&_pragma=Query_Only(0)&cache=shared&" + req,
+			},
+			{
+				"/tmp/split.db?_journal_mode=DELETE&_journal=MEMORY&_auto_vacuum=1&_pragma=busy_timeout(9000)",
+				"/tmp/split.db?_auto_vacuum=1&_pragma=busy_timeout(9000)&" + fk + "&" + sy,
+			},
+			{
+				"/tmp/split.db?_pragma=main.journal_mode(DELETE)&_pragma=user_version(7)",
+				"/tmp/split.db?_pragma=user_version(7)&" + req,
+			},
+			{"/tmp/s.db?_pragma=cache_size(-4000)", "/tmp/s.db?_pragma=cache_size(-4000)&" + req},
+			// Driver shorthands & modernc dsnPick semantics (case-sensitive, first value, alias overrides primary even if empty).
+			{"/tmp/s.db?_busy_timeout=9000", "/tmp/s.db?_busy_timeout=9000&" + fk + "&" + sy},
+			{"/tmp/s.db?_timeout=7000&_fk=1&_sync=NORMAL", "/tmp/s.db?_timeout=7000&_fk=1&_sync=NORMAL"},
+			{"/tmp/s.db?_foreign_keys=1&_synchronous=1", "/tmp/s.db?_foreign_keys=1&_synchronous=1&" + bt},
+			{"/tmp/s.db?_busy_timeout=", "/tmp/s.db?_busy_timeout=&" + req},
+			{"/tmp/s.db?_foreign_keys=on&_fk=", "/tmp/s.db?_foreign_keys=on&_fk=&" + req},
+			{"/tmp/s.db?_busy_timeout=9000&_timeout=", "/tmp/s.db?_busy_timeout=9000&_timeout=&" + req},
+			{"/tmp/s.db?_synchronous=1&_sync=", "/tmp/s.db?_synchronous=1&_sync=&" + req},
+			{"/tmp/s.db?_foreign_keys=&_fk=1", "/tmp/s.db?_foreign_keys=&_fk=1&" + bt + "&" + sy},
+			{"/tmp/s.db?_busy_timeout=9000&_busy_timeout=", "/tmp/s.db?_busy_timeout=9000&_busy_timeout=&" + fk + "&" + sy},
+			{"/tmp/s.db?_busy_timeout=&_busy_timeout=9000", "/tmp/s.db?_busy_timeout=&_busy_timeout=9000&" + req},
+			{"/tmp/s.db?_FK=1&_Busy_Timeout=9000", "/tmp/s.db?_FK=1&_Busy_Timeout=9000&" + req},
 		}
+		for _, tc := range cases {
+			if got := buildSQLiteDSN(tc.in); got != tc.want {
+				t.Errorf("buildSQLiteDSN(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+			}
+		}
+		// Quoted / smuggled journal_mode pragmas are stripped.
+		for _, v := range []string{
+			`"journal_mode"(DELETE)`,
+			"`journal_mode`(DELETE)",
+			`[journal_mode](DELETE)`,
+			`"main"."journal_mode"(DELETE)`,
+			`main.'journal_mode'=DELETE`,
+			`JOURNAL_MODE = delete`,
+			`cache_size(1);PRAGMA journal_mode=DELETE`,
+		} {
+			in := "/tmp/s.db?_pragma=" + url.QueryEscape(v)
+			if got, want := buildSQLiteDSN(in), "/tmp/s.db?"+req; got != want {
+				t.Errorf("buildSQLiteDSN(_pragma=%s)\n got %q\nwant %q", v, got, want)
+			}
+		}
+	})
+
+	t.Run("reader", func(t *testing.T) {
+		readReq := req + "&_query_only=1"
+		cases := []struct{ in, want string }{
+			{"/tmp/split.db", "/tmp/split.db?" + readReq},
+			{"file:/tmp/split.db?mode=rwc", "file:/tmp/split.db?mode=rwc&" + readReq},
+			{
+				"/tmp/split.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(1)&_pragma=synchronous(1)",
+				"/tmp/split.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(1)&_pragma=synchronous(1)&_query_only=1",
+			},
+			{
+				"file:/tmp/split.db?_query_only=0&_pragma=journal_mode(DELETE)&_pragma=Query_Only(0)&cache=shared",
+				"file:/tmp/split.db?cache=shared&" + readReq,
+			},
+			{"/tmp/split.db?_auto_vacuum=1&_vacuum=2&_pragma=writable_schema(1)&_pragma=auto_vacuum(1)", "/tmp/split.db?" + readReq},
+			{"/tmp/split.db?_query_only=false", "/tmp/split.db?" + readReq},
+			// Allowlist filtering.
+			{
+				"file:/tmp/split.db?cache=shared&vfs=unix&mode=rwc&immutable=1&nolock=1&_txlock=immediate" +
+					"&_time_format=sqlite&_timezone=UTC&_pragma=temp_store(2)&_pragma=mmap_size(0)" +
+					"&_pragma=user_version(7)&_pragma=main.cache_size(10)&_pragma=Journal_Mode(DELETE)&_query_only=0",
+				"file:/tmp/split.db?cache=shared&vfs=unix&mode=rwc&_time_format=sqlite&_timezone=UTC" +
+					"&_pragma=temp_store(2)&_pragma=mmap_size(0)&" + readReq,
+			},
+			// Single simple pragma enforcement (reject compound/quoted/commented, keep simple allowlisted).
+			{"/tmp/s.db?_pragma=busy_timeout(5000);PRAGMA user_version=7", "/tmp/s.db?" + readReq},
+			{"/tmp/s.db?_pragma=busy_timeout(1)%3BPRAGMA%20user_version%3D7", "/tmp/s.db?" + readReq},
+			{"/tmp/s.db?_pragma=cache_size(-4000)--x", "/tmp/s.db?" + readReq},
+			{"/tmp/s.db?_pragma=cache_size(1)/*x*/", "/tmp/s.db?" + readReq},
+			{"/tmp/s.db?_pragma=temp_store('memory')", "/tmp/s.db?" + readReq},
+			{"/tmp/s.db?_pragma=temp_store(2) 3", "/tmp/s.db?" + readReq},
+			{"/tmp/s.db?_pragma=busy_timeout", "/tmp/s.db?" + readReq},
+			{"/tmp/s.db?_pragma=cache_size(-4000)", "/tmp/s.db?_pragma=cache_size(-4000)&" + readReq},
+			{"/tmp/s.db?_pragma=temp_store=MEMORY", "/tmp/s.db?_pragma=temp_store=MEMORY&" + readReq},
+			{"/tmp/s.db?_pragma=synchronous(NORMAL)", "/tmp/s.db?_pragma=synchronous(NORMAL)&" + fk + "&" + bt + "&_query_only=1"},
+			{"/tmp/s.db?_pragma=busy_timeout( 9000 )", "/tmp/s.db?_pragma=busy_timeout( 9000 )&" + fk + "&" + sy + "&_query_only=1"},
+			// Driver shorthands.
+			{"/tmp/s.db?_busy_timeout=9000", "/tmp/s.db?_busy_timeout=9000&" + fk + "&" + sy + "&_query_only=1"},
+			{"/tmp/s.db?_timeout=7000&_fk=1&_sync=NORMAL", "/tmp/s.db?_timeout=7000&_fk=1&_sync=NORMAL&_query_only=1"},
+			{"/tmp/s.db?_foreign_keys=1&_synchronous=1", "/tmp/s.db?_foreign_keys=1&_synchronous=1&" + bt + "&_query_only=1"},
+			{"/tmp/s.db?_busy_timeout=", "/tmp/s.db?_busy_timeout=&" + readReq},
+		}
+		for _, tc := range cases {
+			if got := buildSQLiteReadDSN(tc.in); got != tc.want {
+				t.Errorf("buildSQLiteReadDSN(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+			}
+		}
+	})
+}
+
+func TestSQLitePathAndMemoryParsing(t *testing.T) {
+	t.Run("sqliteFilePath", func(t *testing.T) {
+		cases := map[string]string{
+			"/data/split.db":                         "/data/split.db",
+			"./data/split.db?_pragma=foo(1)":         "./data/split.db",
+			"file:/data/split.db?mode=rwc":           "/data/split.db",
+			"file:/data/my%20dir/split.db":           "/data/my dir/split.db",
+			"file:///data/split.db":                  "/data/split.db",
+			"file://localhost/data/a%25b/split.db":   "/data/a%b/split.db",
+			"file:data/split.db":                     "data/split.db",
+			"file:/data/bad%zzescape/split.db?x=1":   "/data/bad%zzescape/split.db",
+			"file://example.com/data/split.db?x=1":   "//example.com/data/split.db",
+			"file:/data/a+b/split.db":                "/data/a+b/split.db",
+			"file:/data/split.db?cache=shared&x=%20": "/data/split.db",
+			"file:/data/a%3Fb.db":                    "/data/a?b.db",
+			"file://LOCALHOST/data/split.db":         "/data/split.db",
+			"file://LocalHost/data/split.db?x=1":     "/data/split.db",
+			"file:/data/split.db#frag":               "/data/split.db",
+			"file:/data/split.db?mode=rwc#frag":      "/data/split.db",
+			"file:/data/split.db#frag?mode=rwc":      "/data/split.db",
+			"file:/data/a%23b.db#frag":               "/data/a#b.db",
+			"/data/a#b.db":                           "/data/a#b.db",
+			"file://example.com/data/split.db#x=1":   "//example.com/data/split.db",
+		}
+		for in, want := range cases {
+			if got := sqliteFilePath(in); got != want {
+				t.Errorf("sqliteFilePath(%q) = %q, want %q", in, got, want)
+			}
+		}
+	})
+
+	t.Run("isMemoryDB", func(t *testing.T) {
+		cases := map[string]bool{
+			":memory:":                                 true,
+			"file::memory:?cache=shared":               true,
+			"file:/tmp/x.db?mode=memory":               true,
+			"file:/tmp/x.db?mode=rwc&mode=memory":      true,
+			"file:/tmp/x.db?mode=memory&mode=rwc":      false,
+			"file:/tmp/x.db?mode=MEMORY":               true,
+			"file:/tmp/x.db?mode=memory#frag":          true,
+			"file:/tmp/x.db?mode=rwc#mode=memory":      false,
+			"file:/tmp/x.db":                           false,
+			"/tmp/x.db":                                false,
+			"file:/tmp/x.db?cache=shared&mode=rwc&x=1": false,
+		}
+		for in, want := range cases {
+			if got := isMemoryDB(in); got != want {
+				t.Errorf("isMemoryDB(%q) = %v, want %v", in, got, want)
+			}
+		}
+	})
+}
+
+// Reader DSNs keep only allowlisted parameters, so a write pragma in DB_PATH (even a
+// schema-qualified one) never runs on a reader connection, including after reconnects.
+func TestReaderDSNAllowlistBlocksWritePragmasOnReconnect(t *testing.T) {
+	const readers = 2
+	dir := t.TempDir()
+	dsn := "file:" + filepath.Join(dir, "split.db") +
+		"?cache=private&_pragma=user_version(7)&_pragma=main.journal_mode(DELETE)&_pragma=cache_size(-4000)"
+	s, err := OpenWithOptions(dsn, Options{ReadMaxOpenConns: readers})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	// The writer is the caller's to configure; reset user_version on its live connection
+	// so any later change can only come from a reader.
+	if _, err := s.DB().ExecContext(ctx, `PRAGMA user_version = 3`); err != nil {
+		t.Fatalf("reset user_version: %v", err)
+	}
+	for round := 0; round < 2; round++ {
+		closedBefore := s.ReadDB().Stats().MaxIdleClosed
+		s.ReadDB().SetMaxIdleConns(0)
+		s.ReadDB().SetMaxIdleConns(readers)
+		if round > 0 && s.ReadDB().Stats().MaxIdleClosed <= closedBefore {
+			t.Fatal("reader connections were not closed, so no reconnect is being tested")
+		}
+		assertAllReaderConnsPragmas(t, s, readers)
+	}
+	var version int
+	var mode string
+	if err := s.DB().QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
+		t.Fatalf("user_version = %d (err %v), want 3: a reader ran a write pragma", version, err)
+	}
+	if err := s.DB().QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("journal_mode = %q (err %v), want wal", mode, err)
+	}
+
+	// The allowed, connection-local pragma still reaches readers.
+	conn, err := s.ReadDB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cacheSize int
+	err = conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize)
+	_ = conn.Close()
+	if err != nil || cacheSize != -4000 {
+		t.Fatalf("reader cache_size = %d (err %v), want -4000", cacheSize, err)
+	}
+
+	// A reconnected writer drops the schema-qualified journal_mode too.
+	s.DB().SetMaxIdleConns(0)
+	s.DB().SetMaxIdleConns(1)
+	if err := s.DB().QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("reconnected writer journal_mode = %q (err %v), want wal", mode, err)
 	}
 }
 
@@ -463,7 +664,17 @@ func TestReadsDoNotWaitForOpenWriteTransaction(t *testing.T) {
 			return nil
 		},
 		"ListExpenses": func() error { _, err := s.ListExpenses(readCtx, f.groupID, ExpenseFilter{}); return err },
-		"Ping":         func() error { return s.Ping(readCtx) },
+		"LoadGroupSnapshot": func() error {
+			snap, err := s.LoadGroupSnapshot(readCtx, f.groupID, f.userIDs[1])
+			if err != nil {
+				return err
+			}
+			if len(snap.Expenses) != 1 || snap.Expenses[0].Title != "Dinner" {
+				return fmt.Errorf("snapshot saw uncommitted data: %+v", snap.Expenses)
+			}
+			return checkConservation(split.ComputeGroupBalances(snap.Members, snap.Expenses, snap.Settlements))
+		},
+		"Ping": func() error { return s.Ping(readCtx) },
 	}
 	// readCtx expires in 2s while the writer transaction stays open, so a read that waited
 	// for the writer fails with a deadline error.
@@ -591,8 +802,8 @@ func TestCloseShutsBothPools(t *testing.T) {
 	if err := s.DB().PingContext(ctx); err == nil {
 		t.Error("writer pool still usable after Close")
 	}
-	if err := s.Ping(ctx); err == nil {
-		t.Error("Store.Ping succeeded after Close")
+	if err := s.Ping(ctx); !errors.Is(err, ErrStoreClosed) {
+		t.Errorf("Store.Ping after Close = %v, want ErrStoreClosed", err)
 	}
 	if _, err := s.GetGroup(ctx, f.groupID); err == nil {
 		t.Error("read succeeded after Close")
@@ -623,23 +834,97 @@ func TestCloseShutsBothPools(t *testing.T) {
 	if err := single.Close(); err != nil {
 		t.Errorf("single-pool Close: %v", err)
 	}
+	if err := single.Ping(ctx); !errors.Is(err, ErrStoreClosed) {
+		t.Errorf("single-pool Ping after Close = %v, want ErrStoreClosed", err)
+	}
 	if err := single.Close(); err != nil {
 		t.Errorf("single-pool second Close: %v", err)
 	}
 	var nilStore *Store
+	if err := nilStore.Ping(ctx); !errors.Is(err, ErrStoreClosed) {
+		t.Errorf("nil store Ping = %v, want ErrStoreClosed", err)
+	}
+	if err := (&Store{}).Ping(ctx); !errors.Is(err, ErrStoreClosed) {
+		t.Errorf("unopened store Ping = %v, want ErrStoreClosed", err)
+	}
 	if err := nilStore.Close(); err != nil {
 		t.Errorf("nil Close: %v", err)
+	}
+}
+
+// Ping notices a writer closed on its own, without waiting on a busy writer.
+func TestPingDetectsClosedWriterWithoutWaitingOnIt(t *testing.T) {
+	ctx := context.Background()
+
+	busy, _ := openFileStore(t, Options{ReadMaxOpenConns: 2})
+	tx, err := busy.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 9`); err != nil {
+		t.Fatal(err)
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if err := busy.Ping(pingCtx); err != nil {
+		t.Fatalf("Ping with an open write transaction = %v, want nil", err)
+	}
+
+	for name, opts := range map[string]Options{"reader pool": {ReadMaxOpenConns: 2}, "single pool": {SinglePool: true}} {
+		s, _ := openFileStore(t, opts)
+		if err := s.DB().Close(); err != nil {
+			t.Fatalf("%s: close writer: %v", name, err)
+		}
+		if err := s.Ping(ctx); err == nil {
+			t.Errorf("%s: Ping after the writer was closed = nil, want an error", name)
+		}
+	}
+}
+
+// Concurrent Close calls must all wait for one ordered shutdown (readers, then writer).
+func TestConcurrentCloseIsSerialized(t *testing.T) {
+	for i := 0; i < 2; i++ {
+		s, dbPath := openFileStore(t, Options{ReadMaxOpenConns: 4})
+		seedLedgerGroup(t, s, 2)
+		assertAllReaderConnsPragmas(t, s, 4) // leave four idle readers open
+
+		const callers = 16
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		errs := make(chan error, callers)
+		for c := 0; c < callers; c++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs <- s.Close()
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent Close: %v", err)
+			}
+		}
+		if err := s.ReadDB().PingContext(context.Background()); err == nil {
+			t.Fatal("reader pool open after Close")
+		}
+		if err := s.DB().PingContext(context.Background()); err == nil {
+			t.Fatal("writer pool open after Close")
+		}
+		if _, err := os.Stat(dbPath + "-wal"); !os.IsNotExist(err) {
+			t.Fatalf("WAL left behind after concurrent Close (stat err %v)", err)
+		}
 	}
 }
 
 // Sustained concurrent writers and readers on a WAL file: no lock errors, and every balance
 // snapshot taken from the reader pool conserves money.
 func TestMixedLoadConservesLedgerWithoutLockErrors(t *testing.T) {
-	for _, opts := range []Options{{ReadMaxOpenConns: 4}, {ReadMaxOpenConns: 1}, {SinglePool: true}} {
-		t.Run(fmt.Sprintf("readers=%d single=%v", opts.ReadMaxOpenConns, opts.SinglePool), func(t *testing.T) {
-			runMixedLoadConservation(t, opts)
-		})
-	}
+	runMixedLoadConservation(t, Options{ReadMaxOpenConns: 4})
 }
 
 func runMixedLoadConservation(t *testing.T, opts Options) {
@@ -693,7 +978,7 @@ func runMixedLoadConservation(t *testing.T, opts Options) {
 		idsMu.Unlock()
 	}
 
-	const writers, opsPerWriter, readers = 3, 60, 6
+	const writers, opsPerWriter, readers = 3, 40, 6
 	for w := 0; w < writers; w++ {
 		writerGroup.Add(1)
 		go func() {

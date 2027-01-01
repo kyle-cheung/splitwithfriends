@@ -432,15 +432,31 @@ func TestSignupCodeEmailFailureCanBeRetried(t *testing.T) {
 	}
 
 	e.providers.set(func(p *signupProviders) { p.emailStatus = 0 })
-	c, _ := e.mustSignup(nil)
+	// Failed resend keeps attempt counter and leaves the old code working.
+	c1, oldCode := e.mustSignup(nil)
+	expectError(t, e.verify(c1.VerificationID, wrongCode(oldCode)), http.StatusBadRequest, "INVALID_CODE")
 	e.exec(`UPDATE pending_signups SET resend_at = ?`, ago(time.Second))
 	e.providers.set(func(p *signupProviders) { p.emailStatus = http.StatusInternalServerError })
-	expectError(t, e.resend(c.VerificationID), http.StatusServiceUnavailable, "EMAIL_SEND_FAILED")
+	expectError(t, e.resend(c1.VerificationID), http.StatusServiceUnavailable, "EMAIL_SEND_FAILED")
+	env := expectError(t, e.verify(c1.VerificationID, wrongCode(oldCode)), http.StatusBadRequest, "INVALID_CODE")
+	if got := env.Error.Details["attempts_remaining"]; got != float64(3) {
+		t.Fatalf("a failed resend must not hand back tries, got %v remaining", got)
+	}
+	if rec := e.verify(c1.VerificationID, oldCode); rec.Code != http.StatusCreated {
+		t.Fatalf("old code stopped working: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Retrying resend once email recovers issues a working replacement code.
 	e.providers.set(func(p *signupProviders) { p.emailStatus = 0 })
-	if rec := e.resend(c.VerificationID); rec.Code != http.StatusAccepted {
+	c2, _ := e.mustSignup(map[string]any{"email": "retry@example.com"})
+	e.exec(`UPDATE pending_signups SET resend_at = ?`, ago(time.Second))
+	e.providers.set(func(p *signupProviders) { p.emailStatus = http.StatusInternalServerError })
+	expectError(t, e.resend(c2.VerificationID), http.StatusServiceUnavailable, "EMAIL_SEND_FAILED")
+	e.providers.set(func(p *signupProviders) { p.emailStatus = 0 })
+	if rec := e.resend(c2.VerificationID); rec.Code != http.StatusAccepted {
 		t.Fatalf("retry after a failed resend: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := e.verify(c.VerificationID, e.providers.lastCode(t)); rec.Code != http.StatusCreated {
+	if rec := e.verify(c2.VerificationID, e.providers.lastCode(t)); rec.Code != http.StatusCreated {
 		t.Fatalf("verify: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -456,6 +472,14 @@ func TestSignupCodeEmailTaken(t *testing.T) {
 	if n := e.count(`SELECT COUNT(*) FROM users WHERE password_hash = '' AND email_verified_at IS NOT NULL`); n != 1 {
 		t.Fatal("the Google account should be the only one, unchanged and marked verified")
 	}
+
+	// Two overlapping tabs for the same email: first wins, second gets EMAIL_TAKEN.
+	first, firstCode := e.mustSignup(map[string]any{"email": "tabs@example.com"})
+	second, secondCode := e.mustSignup(map[string]any{"email": "tabs@example.com"})
+	if rec := e.verify(first.VerificationID, firstCode); rec.Code != http.StatusCreated {
+		t.Fatalf("verify first tab: %d", rec.Code)
+	}
+	expectError(t, e.verify(second.VerificationID, secondCode), http.StatusConflict, "EMAIL_TAKEN")
 }
 
 func TestSignupConfigurations(t *testing.T) {
@@ -464,13 +488,15 @@ func TestSignupConfigurations(t *testing.T) {
 		cfg          config.Config
 		signupStatus int
 		verification bool
+		wantSiteKey  string
 	}{
-		{"nothing set", config.Config{}, http.StatusCreated, false},
-		{"no sender", config.Config{ResendAPIKey: "k"}, http.StatusServiceUnavailable, false},
-		{"no api key", config.Config{EmailFrom: "a@b.co"}, http.StatusServiceUnavailable, false},
-		{"turnstile only", config.Config{TurnstileSiteKey: "k", TurnstileSecretKey: "s"}, http.StatusServiceUnavailable, false},
-		{"half of turnstile", config.Config{ResendAPIKey: "re_test", EmailFrom: "a@b.co", TurnstileSiteKey: "k"}, http.StatusServiceUnavailable, false},
-		{"code without bot check", config.Config{ResendAPIKey: "re_test", EmailFrom: "a@b.co"}, http.StatusAccepted, true},
+		{"nothing set", config.Config{}, http.StatusCreated, false, ""},
+		{"no sender", config.Config{ResendAPIKey: "k"}, http.StatusServiceUnavailable, false, ""},
+		{"no api key", config.Config{EmailFrom: "a@b.co"}, http.StatusServiceUnavailable, false, ""},
+		{"turnstile only", config.Config{TurnstileSiteKey: "k", TurnstileSecretKey: "s"}, http.StatusServiceUnavailable, false, ""},
+		{"half of turnstile", config.Config{ResendAPIKey: "re_test", EmailFrom: "a@b.co", TurnstileSiteKey: "k"}, http.StatusServiceUnavailable, false, ""},
+		{"code without bot check", config.Config{ResendAPIKey: "re_test", EmailFrom: "a@b.co"}, http.StatusAccepted, true, ""},
+		{"code with bot check", config.Config{ResendAPIKey: "re_test", EmailFrom: "a@b.co", TurnstileSiteKey: "ts_site", TurnstileSecretKey: "ts_secret"}, http.StatusAccepted, true, "ts_site"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -482,8 +508,11 @@ func TestSignupConfigurations(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/auth/signup",
-				map[string]any{"name": "New", "email": "new@example.com", "password": "password123"}, nil)
+			body := map[string]any{"name": "New", "email": "new@example.com", "password": "password123"}
+			if tc.wantSiteKey != "" {
+				body["turnstile_token"] = "good-config-token"
+			}
+			rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/auth/signup", body, nil)
 			if rec.Code != tc.signupStatus {
 				t.Fatalf("signup: expected %d, got %d: %s", tc.signupStatus, rec.Code, rec.Body.String())
 			}
@@ -496,33 +525,19 @@ func TestSignupConfigurations(t *testing.T) {
 				t.Fatalf("login must keep working, got %d", login.Code)
 			}
 			prov := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/auth/providers", nil, nil)
-			if want := fmt.Sprintf(`"email_verification":%t`, tc.verification); !strings.Contains(prov.Body.String(), want) {
-				t.Fatalf("expected %s in %s", want, prov.Body.String())
+			provBody := prov.Body.String()
+			if want := fmt.Sprintf(`"email_verification":%t`, tc.verification); !strings.Contains(provBody, want) {
+				t.Fatalf("expected %s in %s", want, provBody)
 			}
-			if strings.Contains(prov.Body.String(), "turnstile_site_key") {
-				t.Fatalf("site key should be omitted: %s", prov.Body.String())
+			if tc.wantSiteKey == "" {
+				if strings.Contains(provBody, "turnstile_site_key") {
+					t.Fatalf("site key should be omitted: %s", provBody)
+				}
+			} else if !strings.Contains(provBody, fmt.Sprintf(`"turnstile_site_key":%q`, tc.wantSiteKey)) ||
+				strings.Contains(provBody, "ts_secret") || strings.Contains(provBody, "re_test") {
+				t.Fatalf("unexpected providers response: %s", provBody)
 			}
 		})
-	}
-}
-
-func TestSignupProvidersExposeOnlyTheSiteKey(t *testing.T) {
-	e := newSignupEnv(t)
-	body := doJSONReq(t, e.handler, http.MethodGet, "/api/v1/auth/providers", nil, nil).Body.String()
-	if !strings.Contains(body, `"turnstile_site_key":"ts_site"`) || strings.Contains(body, "ts_secret") || strings.Contains(body, "re_test") {
-		t.Fatalf("unexpected providers response: %s", body)
-	}
-}
-
-func TestSignupVerificationRoutesAreRateLimited(t *testing.T) {
-	e := newSignupEnv(t)
-	router := NewRouter(e.st, config.Config{AppEnv: "test"}, nil)
-	last := 0
-	for range defaultAuthRateBurst + 1 {
-		last = doJSONReq(t, router, http.MethodPost, "/api/v1/auth/signup/verify", map[string]any{}, nil).Code
-	}
-	if last != http.StatusTooManyRequests {
-		t.Fatalf("expected the auth limit to apply, got %d", last)
 	}
 }
 
@@ -543,33 +558,6 @@ func TestSignupResendKeepsItsLimitWhenTheClientDisconnects(t *testing.T) {
 		t.Fatalf("an email that went out must count, got %d of 2", n)
 	}
 	expectError(t, e.resend(c.VerificationID), http.StatusTooManyRequests, "RESEND_TOO_SOON")
-}
-
-func TestSignupFailedResendLeavesTheOldCodeWorking(t *testing.T) {
-	e := newSignupEnv(t)
-	c, code := e.mustSignup(nil)
-	expectError(t, e.verify(c.VerificationID, wrongCode(code)), http.StatusBadRequest, "INVALID_CODE")
-	e.exec(`UPDATE pending_signups SET resend_at = ?`, ago(time.Second))
-	e.providers.set(func(p *signupProviders) { p.emailStatus = http.StatusInternalServerError })
-	expectError(t, e.resend(c.VerificationID), http.StatusServiceUnavailable, "EMAIL_SEND_FAILED")
-
-	env := expectError(t, e.verify(c.VerificationID, wrongCode(code)), http.StatusBadRequest, "INVALID_CODE")
-	if got := env.Error.Details["attempts_remaining"]; got != float64(3) {
-		t.Fatalf("a failed resend must not hand back tries, got %v remaining", got)
-	}
-	if rec := e.verify(c.VerificationID, code); rec.Code != http.StatusCreated {
-		t.Fatalf("old code stopped working: %d %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestSignupInTwoTabs(t *testing.T) {
-	e := newSignupEnv(t)
-	first, firstCode := e.mustSignup(nil)
-	second, secondCode := e.mustSignup(nil)
-	if rec := e.verify(first.VerificationID, firstCode); rec.Code != http.StatusCreated {
-		t.Fatalf("verify: %d", rec.Code)
-	}
-	expectError(t, e.verify(second.VerificationID, secondCode), http.StatusConflict, "EMAIL_TAKEN")
 }
 
 func TestSignupResendAlwaysGivesAFullTenMinutes(t *testing.T) {

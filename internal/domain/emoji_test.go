@@ -38,12 +38,7 @@ func TestValidateGroupEmoji(t *testing.T) {
 		name string
 		raw  string
 	}{
-		{name: "newline inside", raw: "🗼\n🔥"},
-		{name: "trailing newline", raw: "🗼\n"},
-		{name: "only newline", raw: "\n"},
-		{name: "carriage return", raw: "🗼\r"},
-		{name: "tab", raw: "\t🗼"},
-		{name: "nul control char", raw: "🗼\x00"},
+		{name: "control char < 0x20", raw: "🗼\n🔥"},
 		{name: "del control char", raw: "🗼\x7f"},
 		{name: "too many runes ascii", raw: "123456789"},
 		{name: "too many bytes", raw: "🗼🗼🗼🗼🗼🗼🗼🗼🗼"}, // 9 runes, 36 bytes

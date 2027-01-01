@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
@@ -128,6 +129,64 @@ func TestSharedPreview_ReportsCreditWithoutSplit(t *testing.T) {
 
 	setGuestClaim(t, env, detail, guestID, false)
 	assertViewerFigures(t, env, token, env.guestUserID, float64(0), float64(1000))
+}
+
+// Guest owes $10 on Alice's shared tacos and Kyle is also owed $10 on another bill.
+// Paying Kyle via simplified settle-ups caps and then zeroes the viewer's payable on Alice's bill.
+func TestR02_SharedExpensePreviewNetAwareViewerPayable(t *testing.T) {
+	env := setupItemizedTestEnv(t)
+	_, token, guestID := sharedTacos(t, env, 1000)
+	if _, err := env.s.CreateExpense(context.Background(), &domain.Expense{
+		GroupID:           env.groupID,
+		Title:             "Drinks",
+		PaidCurrency:      "USD",
+		PaidAmountMinor:   2000,
+		SettleCurrency:    "USD",
+		SettleAmountMinor: 2000,
+		PaidByMemberID:    env.kyleMemID,
+		SplitType:         domain.SplitTypeEqual,
+		SplitScope:        domain.SplitScopeSelectedMembers,
+		ExpenseDate:       "2026-12-28",
+		CreatedBy:         env.aliceUserID,
+		Splits: []domain.ExpenseSplit{
+			{MemberID: env.kyleMemID, ShareMinor: 1000},
+			{MemberID: env.joshMemID, ShareMinor: 1000},
+		},
+	}); err != nil {
+		t.Fatalf("create drinks: %v", err)
+	}
+
+	assertViewerFigures(t, env, token, env.guestUserID, float64(1000), float64(-1000))
+	pay(t, env, "", guestID, env.kyleMemID, 400)
+	assertViewerFigures(t, env, token, env.guestUserID, float64(600), float64(-600))
+	pay(t, env, "", guestID, env.kyleMemID, 600)
+	assertViewerFigures(t, env, token, env.guestUserID, float64(0), float64(0))
+}
+
+func TestF08_SettlementAndVoidTouchExpenseUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	env := setupItemizedTestEnv(t)
+	detail, _, guestID := sharedTacos(t, env, 1000)
+	oldTime := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	backdate := func() {
+		if _, err := env.s.DB().ExecContext(ctx, `UPDATE expenses SET updated_at = ? WHERE id = ?`, formatStoreTime(oldTime), detail.Expense.ID); err != nil {
+			t.Fatalf("backdate updated_at: %v", err)
+		}
+	}
+	assertTouched := func(op string) {
+		t.Helper()
+		if exp, err := env.s.GetExpense(ctx, detail.Expense.ID, false); err != nil || !exp.UpdatedAt.After(oldTime) {
+			t.Fatalf("%s did not touch updated_at: exp=%+v err=%v", op, exp, err)
+		}
+	}
+	backdate()
+	stl := pay(t, env, detail.Expense.ID, guestID, env.aliceMemID, 1000)
+	assertTouched("CreateSettlement")
+	backdate()
+	if _, err := env.s.VoidSettlement(ctx, stl.ID); err != nil {
+		t.Fatalf("VoidSettlement: %v", err)
+	}
+	assertTouched("VoidSettlement")
 }
 
 // latestChanges returns the payload of the newest history event and checks the hash chain.

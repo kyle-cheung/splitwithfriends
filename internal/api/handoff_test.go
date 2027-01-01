@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -373,42 +372,3 @@ func TestHandoffStore_ActiveTimerWipesIdleUploadedPhoto(t *testing.T) {
 	}
 }
 
-func TestRedactLogPath_And_SPASecretScanRoute(t *testing.T) {
-	cases := map[string]string{
-		"/scan/secret-token-123":                       "/scan/[redacted]",
-		"/api/v1/scan-handoff/secret-token-123":        "/api/v1/scan-handoff/[redacted]",
-		"/api/v1/scan-handoff/secret-token-123/upload": "/api/v1/scan-handoff/[redacted]/upload",
-		"/api/v1/receipt-handoffs/hnd_abc123":          "/api/v1/receipt-handoffs/hnd_abc123",
-	}
-	for in, want := range cases {
-		if got := redactLogPath(in); got != want {
-			t.Fatalf("redactLogPath(%q) = %q, want %q", in, got, want)
-		}
-	}
-
-	distFS := fstest.MapFS{
-		"index.html": {Data: []byte("<html><head><title>Receipt Club</title></head><body><div id=\"app\"></div></body></html>")},
-	}
-	srv, _ := setupHandoffTestServer(t, config.Config{
-		BaseURL:                     "https://receiptclub.example",
-		CloudflareWebAnalyticsToken: "cf-test-token",
-	}, distFS)
-
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/scan/super-secret-token", nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("GET /scan/secret: %v", err)
-	}
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 for SPA /scan route, got %d", resp.StatusCode)
-	}
-	if robots := resp.Header.Get("X-Robots-Tag"); !strings.Contains(robots, "noindex") {
-		t.Fatalf("expected X-Robots-Tag noindex, got %q", robots)
-	}
-	if strings.Contains(string(bodyBytes), "cf-test-token") {
-		t.Fatalf("expected Cloudflare analytics beacon to be omitted on /scan/* secret route")
-	}
-}

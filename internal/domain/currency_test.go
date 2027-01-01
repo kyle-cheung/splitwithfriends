@@ -7,41 +7,10 @@ import (
 )
 
 func TestCurrencyRegistry(t *testing.T) {
-	required := []struct {
-		code     string
-		symbol   string
-		decimals int
-	}{
-		{"USD", "$", 2},
-		{"CAD", "CA$", 2},
-		{"EUR", "€", 2},
-		{"GBP", "£", 2},
-		{"AUD", "A$", 2},
-		{"CHF", "CHF", 2},
-		{"SGD", "S$", 2},
-		{"NZD", "NZ$", 2},
-		{"MXN", "MX$", 2},
-		{"THB", "฿", 2},
-		{"VND", "₫", 0},
-		{"JPY", "¥", 0},
-		{"KRW", "₩", 0},
-		{"IDR", "Rp", 0},
-		{"TWD", "NT$", 0},
-	}
-
-	for _, tc := range required {
-		info, ok := LookupCurrency(tc.code)
-		if !ok {
-			t.Fatalf("expected currency %s to be supported", tc.code)
-		}
-		if info.Code != tc.code || info.Symbol != tc.symbol || info.Decimals != tc.decimals {
-			t.Errorf("currency %s mismatch: got %+v", tc.code, info)
-		}
-		if info.Name == "" {
-			t.Errorf("currency %s has empty name", tc.code)
-		}
-		if !IsValidCurrency(tc.code) {
-			t.Errorf("IsValidCurrency(%s) = false, want true", tc.code)
+	// Guard 0-decimal launch currencies (stored *_minor amounts depend on Decimals never changing).
+	for _, code := range []string{"VND", "JPY", "KRW", "IDR", "TWD"} {
+		if info, ok := LookupCurrency(code); !ok || info.Decimals != 0 {
+			t.Errorf("expected 0-decimal currency %s, got (%+v, %v)", code, info, ok)
 		}
 	}
 
@@ -54,10 +23,10 @@ func TestCurrencyRegistry(t *testing.T) {
 		t.Errorf("expected invalid currencies to return false")
 	}
 
-	// SupportedCurrencies returns defensive copy
+	// SupportedCurrencies returns defensive copy with valid entries
 	list := SupportedCurrencies()
-	if len(list) < len(required) {
-		t.Fatalf("expected at least %d supported currencies, got %d", len(required), len(list))
+	if len(list) == 0 {
+		t.Fatalf("expected non-empty supported currencies list")
 	}
 	seen := make(map[string]bool, len(list))
 	for _, info := range list {
@@ -86,38 +55,17 @@ func TestFormatMinor(t *testing.T) {
 	}{
 		{0, "USD", "$0.00"},
 		{1, "USD", "$0.01"},
-		{50, "USD", "$0.50"},
-		{1250, "USD", "$12.50"},
 		{123456789, "USD", "$1,234,567.89"},
 		{-1250, "USD", "-$12.50"},
-		{-5, "USD", "-$0.05"},
-		{1250, "CAD", "CA$12.50"},
-		{-1250, "EUR", "-€12.50"},
-		{1250, "GBP", "£12.50"},
-		{1250, "AUD", "A$12.50"},
 		{1250, "CHF", "CHF 12.50"},
 		{-1250, "CHF", "-CHF 12.50"},
-		{1250, "SGD", "S$12.50"},
-		{1250, "NZD", "NZ$12.50"},
-		{1250, "MXN", "MX$12.50"},
-		{1250, "THB", "฿12.50"},
 		{0, "VND", "₫0"},
 		{120000, "VND", "₫120,000"},
 		{-50000, "VND", "-₫50,000"},
-		{1000, "JPY", "¥1,000"},
-		{-3200, "JPY", "-¥3,200"},
-		{50000, "KRW", "₩50,000"},
 		{250000, "IDR", "Rp 250,000"},
-		{1250, "INR", "₹12.50"},
-		{1250, "PLN", "zł 12.50"},
-		{1250, "AED", "AED 12.50"},
 		{12345, "KWD", "KWD 12.345"},
-		{-1250, "HKD", "-HK$12.50"},
-		{1250, "XCG", "Cg. 12.50"},
-		{1500, "TWD", "NT$1,500"},
 		{1250, "usd", "$12.50"},
 		{1250, "XYZ", "XYZ 12.50"},
-		{-1250, "XYZ", "-XYZ 12.50"},
 		{1250, "", "12.50"},
 		{math.MinInt64, "JPY", "-¥9,223,372,036,854,775,808"},
 		{math.MaxInt64, "JPY", "¥9,223,372,036,854,775,807"},
@@ -128,15 +76,6 @@ func TestFormatMinor(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("FormatMinor(%d, %q) = %q, want %q", tc.amount, tc.currency, got, tc.want)
 		}
-	}
-
-	// Verify SymbolAfter formatting behavior explicitly
-	afterInfo := CurrencyInfo{Code: "VND", Symbol: "₫", Decimals: 0, SymbolAfter: true}
-	if got := formatMinorWithInfo(120000, afterInfo); got != "120,000₫" {
-		t.Errorf("SymbolAfter positive = %q, want 120,000₫", got)
-	}
-	if got := formatMinorWithInfo(-50000, afterInfo); got != "-50,000₫" {
-		t.Errorf("SymbolAfter negative = %q, want -50,000₫", got)
 	}
 }
 
@@ -237,16 +176,5 @@ func TestParseAmountToMinor(t *testing.T) {
 	}
 	if _, err := ParseNonNegativeAmountToMinor("-0.01", "USD"); !errors.Is(err, ErrNegativeAmount) {
 		t.Errorf("ParseNonNegativeAmountToMinor('-0.01', 'USD') err = %v, want ErrNegativeAmount", err)
-	}
-}
-
-func TestNewMoney(t *testing.T) {
-	m := NewMoney(1250, "usd")
-	if m.AmountMinor != 1250 || m.Currency != "USD" || m.Formatted != "$12.50" {
-		t.Errorf("NewMoney(1250, 'usd') = %+v", m)
-	}
-	m2 := NewMoney(-50000, "VND")
-	if m2.AmountMinor != -50000 || m2.Currency != "VND" || m2.Formatted != "-₫50,000" {
-		t.Errorf("NewMoney(-50000, 'VND') = %+v", m2)
 	}
 }

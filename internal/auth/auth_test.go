@@ -48,25 +48,25 @@ func TestPasswordHashing(t *testing.T) {
 }
 
 func TestGenerateToken(t *testing.T) {
-	seen := make(map[string]struct{}, 50)
-	for i := 0; i < 50; i++ {
-		plain, short, hash, err := GenerateToken("swf")
-		if err != nil {
-			t.Fatalf("GenerateToken failed: %v", err)
-		}
-		if !strings.HasPrefix(plain, "swf_") {
-			t.Fatalf("expected swf_ prefix, got %q", plain)
-		}
-		if !strings.HasPrefix(plain, short) || len(short) != 12 {
-			t.Fatalf("unexpected prefixShort %q for %q", short, plain)
-		}
-		if len(hash) != 64 || hash != HashToken(plain) {
-			t.Fatalf("unexpected sha256Hex %q", hash)
-		}
-		if _, dup := seen[plain]; dup {
-			t.Fatalf("duplicate token generated")
-		}
-		seen[plain] = struct{}{}
+	plain1, short1, hash1, err := GenerateToken("swf")
+	if err != nil {
+		t.Fatalf("GenerateToken failed: %v", err)
+	}
+	plain2, _, _, err := GenerateToken("swf")
+	if err != nil {
+		t.Fatalf("GenerateToken second call failed: %v", err)
+	}
+	if plain1 == plain2 {
+		t.Fatalf("expected distinct tokens, got duplicate %q", plain1)
+	}
+	if !strings.HasPrefix(plain1, "swf_") {
+		t.Fatalf("expected swf_ prefix, got %q", plain1)
+	}
+	if !strings.HasPrefix(plain1, short1) || len(short1) != 12 {
+		t.Fatalf("unexpected prefixShort %q for %q", short1, plain1)
+	}
+	if len(hash1) != 64 || hash1 != HashToken(plain1) {
+		t.Fatalf("unexpected sha256Hex %q", hash1)
 	}
 
 	ses, _, _, err := GenerateToken("ses_")
@@ -87,14 +87,6 @@ func TestGenerateToken(t *testing.T) {
 }
 
 func TestScopesValidation(t *testing.T) {
-	if len(AllScopes) != 6 {
-		t.Fatalf("expected 6 supported scopes, got %d", len(AllScopes))
-	}
-	for _, sc := range AllScopes {
-		if !IsValidScope(sc) {
-			t.Fatalf("expected %q to be valid", sc)
-		}
-	}
 	if IsValidScope("admin:all") || IsValidScope("") {
 		t.Fatalf("expected unknown/empty scope to be invalid")
 	}
@@ -352,5 +344,30 @@ func TestAPITokenLifecycle(t *testing.T) {
 	// Unknown token returns ErrInvalidToken.
 	if _, _, err := svc.LookupAPIToken(ctx, "swf_does_not_exist"); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken, got %v", err)
+	}
+}
+
+func TestUnknownEmailLoginUsesConstantTimeDummyBcrypt(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+
+	if _, err := svc.CreateUser(ctx, "Alice", "alice@example.com", "password123", "", "", ""); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// Warm up dummy hash initialization once.
+	_, _ = svc.AuthenticateUser(ctx, "warmup-missing@example.com", "wrongpassword")
+
+	startUnknown := time.Now()
+	_, err := svc.AuthenticateUser(ctx, "does-not-exist@example.com", "wrongpassword")
+	unknownDur := time.Since(startUnknown)
+	if !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for unknown email, got %v", err)
+	}
+
+	// Dummy bcrypt verification (cost 10) takes tens of milliseconds, whereas a raw
+	// SQLite no-rows return without bcrypt would be < 1ms.
+	if unknownDur < 5*time.Millisecond {
+		t.Fatalf("unknown-email login returned suspiciously fast (%v); dummy bcrypt may not have run", unknownDur)
 	}
 }

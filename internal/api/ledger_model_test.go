@@ -261,6 +261,12 @@ func TestLedger_SettledChainCannotBePaidTwice(t *testing.T) {
 
 	s.rejectPayment(s.settleUpBody("Alice", "Bob", 3000), "ALREADY_SETTLED")
 	s.assertLedger(map[string]int64{})
+
+	var searchResp balanceSearchResponse
+	s.call(http.MethodGet, "/api/v1/balances/search", nil, &searchResp, http.StatusOK)
+	if len(searchResp.Items) != 0 {
+		t.Fatalf("expected empty /balances/search after settling chain, got %+v", searchResp.Items)
+	}
 }
 
 func TestLedger_SettleUpNeverFlipsEitherSide(t *testing.T) {
@@ -289,6 +295,11 @@ func TestLedger_SettleUpNeverFlipsEitherSide(t *testing.T) {
 			}
 		})
 	}
+	t.Run("currency with no balance", func(t *testing.T) {
+		s := newLedgerScenario(t)
+		s.expense("Hotel", "Alice", map[string]int64{"Carol": 5000})
+		s.rejectPayment(map[string]any{"from_member_id": s.ids["Carol"], "to_member_id": s.ids["Alice"], "currency": "CAD", "amount_minor": 100}, "ALREADY_SETTLED")
+	})
 }
 
 func TestLedger_PaidExpenseStaysEditable(t *testing.T) {

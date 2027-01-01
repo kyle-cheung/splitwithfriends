@@ -38,7 +38,7 @@ func setupAuditFixture(t *testing.T) *auditFixture {
 	}{
 		{aliceID, "Alice", "alice@example.com"},
 		{bobID, "Bob", "bob@example.com"},
-		{carolID, "Carol", "carol@example.com"},
+		{carolID, "Carol Account", "carol@example.com"},
 	} {
 		if _, err := st.DB().ExecContext(
 			ctx,
@@ -78,6 +78,31 @@ func setupAuditFixture(t *testing.T) *auditFixture {
 	}
 }
 
+func (f *auditFixture) newTestExpense(title string, amount int64, opts ...func(*domain.Expense)) *domain.Expense {
+	half := amount / 2
+	e := &domain.Expense{
+		GroupID:           f.groupID,
+		Title:             title,
+		PaidCurrency:      "USD",
+		PaidAmountMinor:   amount,
+		SettleCurrency:    "USD",
+		SettleAmountMinor: amount,
+		PaidByMemberID:    f.aliceMemID,
+		SplitType:         domain.SplitTypeEqual,
+		SplitScope:        domain.SplitScopeAllGroup,
+		ExpenseDate:       "2026-12-27",
+		CreatedBy:         f.aliceUserID,
+		Splits: []domain.ExpenseSplit{
+			{MemberID: f.aliceMemID, ShareMinor: amount - half},
+			{MemberID: f.bobMemID, ShareMinor: half},
+		},
+	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
+}
+
 func decodeChangesMap(t *testing.T, raw json.RawMessage) map[string]any {
 	t.Helper()
 	var m map[string]any
@@ -105,44 +130,14 @@ func TestExpenseAuditAllActionsAndDiffs(t *testing.T) {
 	})
 
 	// 1. created
-	exp1, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Dinner",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   12000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 12000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 6000},
-			{MemberID: f.bobMemID, ShareMinor: 6000},
-		},
-	})
+	exp1, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Dinner", 12000))
 	if err != nil {
 		t.Fatalf("CreateExpense exp1: %v", err)
 	}
 
-	exp2, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Taxi",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   4000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 4000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-28",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 2000},
-			{MemberID: f.bobMemID, ShareMinor: 2000},
-		},
-	})
+	exp2, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Taxi", 4000, func(e *domain.Expense) {
+		e.ExpenseDate = "2026-12-28"
+	}))
 	if err != nil {
 		t.Fatalf("CreateExpense exp2: %v", err)
 	}
@@ -165,23 +160,9 @@ func TestExpenseAuditAllActionsAndDiffs(t *testing.T) {
 	}
 
 	// 2. updated (and no-op update produces zero new events)
-	if _, err := f.st.UpdateExpense(bobBearerCtx, &domain.Expense{
-		ID:                exp1.ID,
-		GroupID:           f.groupID,
-		Title:             "Dinner",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   12000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 12000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 6000},
-			{MemberID: f.bobMemID, ShareMinor: 6000},
-		},
-	}); err != nil {
+	if _, err := f.st.UpdateExpense(bobBearerCtx, f.newTestExpense("Dinner", 12000, func(e *domain.Expense) {
+		e.ID = exp1.ID
+	})); err != nil {
 		t.Fatalf("no-op UpdateExpense: %v", err)
 	}
 	_, total, err = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp1.ID, 50, 0)
@@ -193,23 +174,15 @@ func TestExpenseAuditAllActionsAndDiffs(t *testing.T) {
 	}
 
 	// Actual update changing title, date, amount, and splits
-	if _, err := f.st.UpdateExpense(bobBearerCtx, &domain.Expense{
-		ID:                exp1.ID,
-		GroupID:           f.groupID,
-		Title:             "Sushi Dinner",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   15000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 15000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeExact,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-28",
-		Splits: []domain.ExpenseSplit{
+	if _, err := f.st.UpdateExpense(bobBearerCtx, f.newTestExpense("Sushi Dinner", 15000, func(e *domain.Expense) {
+		e.ID = exp1.ID
+		e.SplitType = domain.SplitTypeExact
+		e.ExpenseDate = "2026-12-28"
+		e.Splits = []domain.ExpenseSplit{
 			{MemberID: f.aliceMemID, ShareMinor: 9000},
 			{MemberID: f.bobMemID, ShareMinor: 6000},
-		},
-	}); err != nil {
+		}
+	})); err != nil {
 		t.Fatalf("actual UpdateExpense: %v", err)
 	}
 	events, total, err = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp1.ID, 50, 0)
@@ -439,23 +412,7 @@ func TestExpenseAuditRollbackProducesZeroEvents(t *testing.T) {
 	ctx := context.Background()
 	aliceCtx := WithAuditActor(ctx, domain.AuditActor{UserID: f.aliceUserID, MemberID: f.aliceMemID, Name: "Alice"})
 
-	exp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Hotel",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   10000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 10000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 5000},
-			{MemberID: f.bobMemID, ShareMinor: 5000},
-		},
-	})
+	exp, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Hotel", 10000))
 	if err != nil {
 		t.Fatalf("CreateExpense: %v", err)
 	}
@@ -479,24 +436,14 @@ func TestExpenseAuditRollbackProducesZeroEvents(t *testing.T) {
 	}
 
 	// Failed update (a split for someone who is not in the group)
-	badSplits := []domain.ExpenseSplit{
-		{MemberID: f.aliceMemID, ShareMinor: 5000},
-		{MemberID: "mem_missing", ShareMinor: 5000},
-	}
-	if _, err = f.st.UpdateExpense(aliceCtx, &domain.Expense{
-		ID:                exp.ID,
-		GroupID:           f.groupID,
-		Title:             "Hotel Updated",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   10000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 10000,
-		PaidByMemberID:    f.bobMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		Splits:            badSplits,
-	}); err == nil {
+	if _, err = f.st.UpdateExpense(aliceCtx, f.newTestExpense("Hotel Updated", 10000, func(e *domain.Expense) {
+		e.ID = exp.ID
+		e.PaidByMemberID = f.bobMemID
+		e.Splits = []domain.ExpenseSplit{
+			{MemberID: f.aliceMemID, ShareMinor: 5000},
+			{MemberID: "mem_missing", ShareMinor: 5000},
+		}
+	})); err == nil {
 		t.Fatalf("expected update with unknown member to fail")
 	}
 
@@ -524,37 +471,24 @@ func TestExpenseAuditOrderingTieBreakAndMemberLifecycle(t *testing.T) {
 	f := setupAuditFixture(t)
 	ctx := context.Background()
 
-	// Carol joins the group without backfill, so she has zero expense/split/settlement participation.
+	// Carol (users.name="Carol Account") joins with group alias "Carol" and no backfill.
 	_, carolMem, _, err := f.st.JoinGroupAsNewMember(ctx, f.inviteToken, f.carolUserID, "Carol", false)
 	if err != nil {
 		t.Fatalf("join Carol: %v", err)
 	}
 
 	aliceCtx := WithAuditActor(ctx, domain.AuditActor{UserID: f.aliceUserID, MemberID: f.aliceMemID, Name: "Alice"})
-	carolCtx := WithAuditActor(ctx, domain.AuditActor{UserID: f.carolUserID, MemberID: carolMem.ID, Name: "Carol"})
+	// Omit Name so snapshot resolution must pick group alias "Carol", never users.name "Carol Account".
+	carolCtx := WithAuditActor(ctx, domain.AuditActor{UserID: f.carolUserID, MemberID: carolMem.ID})
 
 	// Alice creates an expense with a future CreatedAt timestamp, then Carol edits twice at "now"
 	// (backward clock step relative to CreatedAt) to verify strict monotonic seq DESC ordering.
 	futureTS := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
-	exp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Lunch",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   2000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 2000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeSelectedMembers,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		CreatedAt:         futureTS,
-		UpdatedAt:         futureTS,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 1000},
-			{MemberID: f.bobMemID, ShareMinor: 1000},
-		},
-	})
+	exp, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Lunch", 2000, func(e *domain.Expense) {
+		e.SplitScope = domain.SplitScopeSelectedMembers
+		e.CreatedAt = futureTS
+		e.UpdatedAt = futureTS
+	}))
 	if err != nil {
 		t.Fatalf("CreateExpense: %v", err)
 	}
@@ -579,6 +513,9 @@ func TestExpenseAuditOrderingTieBreakAndMemberLifecycle(t *testing.T) {
 	if events[0].Action != domain.AuditActionUpdated || decodeChangesMap(t, events[0].Changes)["title"].(map[string]any)["to"] != "Lunch Edit 2" {
 		t.Fatalf("expected newest (Edit 2) first even with backward clock step, got %+v", events[0])
 	}
+	if events[0].ActorName != "Carol" {
+		t.Fatalf("expected alias 'Carol', got %q", events[0].ActorName)
+	}
 	if events[1].Action != domain.AuditActionUpdated || decodeChangesMap(t, events[1].Changes)["title"].(map[string]any)["to"] != "Lunch Edit 1" {
 		t.Fatalf("expected Edit 1 second, got %+v", events[1])
 	}
@@ -598,7 +535,8 @@ func TestExpenseAuditOrderingTieBreakAndMemberLifecycle(t *testing.T) {
 		t.Fatalf("expected live display_name 'Carol Renamed', got %q", events[0].ActorName)
 	}
 
-	// RemoveMember MUST succeed even though Carol audited/edited Alice's expense (ON DELETE SET NULL).
+	// RemoveMember MUST succeed even though Carol audited/edited Alice's expense (ON DELETE SET NULL),
+	// and actor_name must fall back to snapshot "Carol" (never leaking users.name "Carol Account").
 	if err := f.st.RemoveMember(ctx, f.groupID, carolMem.ID); err != nil {
 		t.Fatalf("RemoveMember Carol should succeed (ON DELETE SET NULL), got: %v", err)
 	}
@@ -616,12 +554,33 @@ func TestExpenseAuditOrderingTieBreakAndMemberLifecycle(t *testing.T) {
 	if events[0].ActorMemberID != nil {
 		t.Fatalf("expected actor_member_id to be NULL after RemoveMember, got %v", *events[0].ActorMemberID)
 	}
+	if events[0].ActorName != "Carol" {
+		t.Fatalf("expected removed member alias 'Carol' (never 'Carol Account'), got %q", events[0].ActorName)
+	}
 	var snapshot string
 	if err := f.st.DB().QueryRowContext(ctx, `SELECT actor_name_snapshot FROM expense_audit_events WHERE id = ?`, events[0].ID).Scan(&snapshot); err != nil {
 		t.Fatalf("query actor_name_snapshot: %v", err)
 	}
 	if snapshot != "Carol" {
 		t.Fatalf("expected preserved actor_name_snapshot='Carol', got %q", snapshot)
+	}
+
+	// Rejoin group under a new seat ("Carol Rejoined") -> historical event still shows "Carol", new edit shows "Carol Rejoined".
+	_, rejoinedMem, _, err := f.st.JoinGroupAsNewMember(ctx, f.inviteToken, f.carolUserID, "Carol Rejoined", false)
+	if err != nil {
+		t.Fatalf("rejoin Carol: %v", err)
+	}
+	rejoinedCtx := WithAuditActor(ctx, domain.AuditActor{UserID: f.carolUserID, MemberID: rejoinedMem.ID})
+	exp.Title = "Lunch Edit 3"
+	if _, err := f.st.UpdateExpense(rejoinedCtx, exp); err != nil {
+		t.Fatalf("UpdateExpense after rejoin: %v", err)
+	}
+	events, _, err = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp.ID, 50, 0)
+	if err != nil {
+		t.Fatalf("ListExpenseAuditEvents after rejoin: %v", err)
+	}
+	if events[0].ActorName != "Carol Rejoined" || events[1].ActorName != "Carol" {
+		t.Fatalf("expected new='Carol Rejoined' and prior='Carol', got %q / %q", events[0].ActorName, events[1].ActorName)
 	}
 
 	// Even if Carol's user account is also deleted (ON DELETE SET NULL), snapshot is returned as actor_name!
@@ -632,11 +591,11 @@ func TestExpenseAuditOrderingTieBreakAndMemberLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListExpenseAuditEvents after deleting user: %v", err)
 	}
-	if events[0].ActorUserID != nil || events[0].ActorMemberID != nil {
-		t.Fatalf("expected both actor FKs NULL, got user=%v member=%v", events[0].ActorUserID, events[0].ActorMemberID)
+	if events[1].ActorUserID != nil || events[1].ActorMemberID != nil {
+		t.Fatalf("expected both actor FKs NULL on prior removed-seat event, got user=%v member=%v", events[1].ActorUserID, events[1].ActorMemberID)
 	}
-	if events[0].ActorName != "Carol" {
-		t.Fatalf("expected snapshot fallback 'Carol', got %q", events[0].ActorName)
+	if events[1].ActorName != "Carol" {
+		t.Fatalf("expected snapshot fallback 'Carol', got %q", events[1].ActorName)
 	}
 	valid, err = f.st.VerifyExpenseAuditChain(ctx, f.groupID, exp.ID)
 	if err != nil || !valid {
@@ -656,123 +615,12 @@ func TestExpenseAuditOrderingTieBreakAndMemberLifecycle(t *testing.T) {
 	}
 }
 
-func TestExpenseAuditRemovedMemberAliasNeverLeaksUserName(t *testing.T) {
-	f := setupAuditFixture(t)
-	ctx := context.Background()
-
-	// Register Jane Smith with distinct account name vs group alias "Mom".
-	janeUserID := NewID("usr")
-	if _, err := f.st.DB().ExecContext(
-		ctx,
-		`INSERT INTO users (id, name, email, password_hash) VALUES (?, 'Jane Smith', 'jane@example.com', 'hashed')`,
-		janeUserID,
-	); err != nil {
-		t.Fatalf("insert Jane Smith: %v", err)
-	}
-
-	_, momMem, _, err := f.st.JoinGroupAsNewMember(ctx, f.inviteToken, janeUserID, "Mom", false)
-	if err != nil {
-		t.Fatalf("join Mom: %v", err)
-	}
-
-	aliceCtx := WithAuditActor(ctx, domain.AuditActor{UserID: f.aliceUserID, MemberID: f.aliceMemID, Name: "Alice"})
-	momCtx := WithAuditActor(ctx, domain.AuditActor{UserID: janeUserID, MemberID: momMem.ID})
-
-	exp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Groceries",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   5000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 5000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeSelectedMembers,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 2500},
-			{MemberID: f.bobMemID, ShareMinor: 2500},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateExpense: %v", err)
-	}
-
-	// Mom edits the expense (snapshot MUST capture "Mom", not "Jane Smith").
-	exp.Title = "Organic Groceries"
-	if _, err := f.st.UpdateExpense(momCtx, exp); err != nil {
-		t.Fatalf("UpdateExpense by Mom: %v", err)
-	}
-
-	events, _, err := f.st.ListExpenseAuditEvents(ctx, f.groupID, exp.ID, 50, 0)
-	if err != nil || events[0].ActorName != "Mom" {
-		t.Fatalf("expected actor_name='Mom', got %q err=%v", events[0].ActorName, err)
-	}
-
-	// Rename member to "Mommy" -> live alias updates.
-	if _, err := f.st.UpdateMember(ctx, f.groupID, momMem.ID, "Mommy"); err != nil {
-		t.Fatalf("UpdateMember: %v", err)
-	}
-	events, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp.ID, 50, 0)
-	if events[0].ActorName != "Mommy" {
-		t.Fatalf("expected live actor_name='Mommy', got %q", events[0].ActorName)
-	}
-
-	// Remove member -> actor_member_id becomes NULL; MUST fall back to snapshot "Mom" and NEVER leak "Jane Smith"!
-	if err := f.st.RemoveMember(ctx, f.groupID, momMem.ID); err != nil {
-		t.Fatalf("RemoveMember Mom: %v", err)
-	}
-	events, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp.ID, 50, 0)
-	if events[0].ActorMemberID != nil {
-		t.Fatalf("expected nil actor_member_id after removal, got %v", *events[0].ActorMemberID)
-	}
-	if events[0].ActorName != "Mom" {
-		t.Fatalf("expected removed member alias 'Mom' (never 'Jane Smith'), got %q", events[0].ActorName)
-	}
-
-	// Rejoin group under a new seat ("Jane") -> historical event still shows "Mom", new edit shows "Jane".
-	_, newJaneMem, _, err := f.st.JoinGroupAsNewMember(ctx, f.inviteToken, janeUserID, "Jane", false)
-	if err != nil {
-		t.Fatalf("rejoin Jane: %v", err)
-	}
-	rejoinedCtx := WithAuditActor(ctx, domain.AuditActor{UserID: janeUserID, MemberID: newJaneMem.ID})
-	exp.Title = "Farmers Market"
-	if _, err := f.st.UpdateExpense(rejoinedCtx, exp); err != nil {
-		t.Fatalf("UpdateExpense after rejoin: %v", err)
-	}
-
-	events, _, _ = f.st.ListExpenseAuditEvents(ctx, f.groupID, exp.ID, 50, 0)
-	if events[0].ActorName != "Jane" {
-		t.Fatalf("expected new event actor_name='Jane', got %q", events[0].ActorName)
-	}
-	if events[1].ActorName != "Mom" {
-		t.Fatalf("expected prior removed-seat event to remain 'Mom', got %q", events[1].ActorName)
-	}
-}
-
 func TestExpenseAuditImmutabilityTriggerAndHashChainTamperDetection(t *testing.T) {
 	f := setupAuditFixture(t)
 	ctx := context.Background()
 	aliceCtx := WithAuditActor(ctx, domain.AuditActor{UserID: f.aliceUserID, MemberID: f.aliceMemID, Name: "Alice"})
 
-	exp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Flight",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   30000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 30000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 15000},
-			{MemberID: f.bobMemID, ShareMinor: 15000},
-		},
-	})
+	exp, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Flight", 30000))
 	if err != nil {
 		t.Fatalf("CreateExpense: %v", err)
 	}
@@ -827,23 +675,7 @@ func TestExpenseAuditImmutabilityTriggerAndHashChainTamperDetection(t *testing.T
 
 	// Create a second expense, drop the trigger to simulate offline DB tampering, corrupt changes_json,
 	// and verify VerifyExpenseAuditChain catches the hash mismatch.
-	exp2, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Train",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   2000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 2000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 1000},
-			{MemberID: f.bobMemID, ShareMinor: 1000},
-		},
-	})
+	exp2, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Train", 2000))
 	if err != nil {
 		t.Fatalf("CreateExpense exp2: %v", err)
 	}
@@ -875,25 +707,17 @@ func TestExpenseAuditFXAndPercentageInputDiffsAndBulkRollback(t *testing.T) {
 	in60 := int64(6000)
 	in40 := int64(4000)
 
-	fxExp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Montreal Coffee",
-		PaidCurrency:      "CAD",
-		PaidAmountMinor:   1000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 740,
-		FXSource:          &fxManual,
-		FXRateMicros:      &rate1,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypePercentage,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
+	fxExp, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Montreal Coffee", 1000, func(e *domain.Expense) {
+		e.PaidCurrency = "CAD"
+		e.SettleAmountMinor = 740
+		e.FXSource = &fxManual
+		e.FXRateMicros = &rate1
+		e.SplitType = domain.SplitTypePercentage
+		e.Splits = []domain.ExpenseSplit{
 			{MemberID: f.aliceMemID, ShareMinor: 444, InputValueMinor: &in60},
 			{MemberID: f.bobMemID, ShareMinor: 296, InputValueMinor: &in40},
-		},
-	})
+		}
+	}))
 	if err != nil {
 		t.Fatalf("CreateExpense fxExp: %v", err)
 	}
@@ -936,23 +760,13 @@ func TestExpenseAuditFXAndPercentageInputDiffsAndBulkRollback(t *testing.T) {
 	// 2. Percentage-input-only update (60/40 -> 61/39 on a 2-cent expense where shares remain 1c / 1c).
 	in61 := int64(6100)
 	in39 := int64(3900)
-	pctExp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Tiny Fee",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   2,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 2,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypePercentage,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
+	pctExp, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Tiny Fee", 2, func(e *domain.Expense) {
+		e.SplitType = domain.SplitTypePercentage
+		e.Splits = []domain.ExpenseSplit{
 			{MemberID: f.aliceMemID, ShareMinor: 1, InputValueMinor: &in60},
 			{MemberID: f.bobMemID, ShareMinor: 1, InputValueMinor: &in40},
-		},
-	})
+		}
+	}))
 	if err != nil {
 		t.Fatalf("CreateExpense pctExp: %v", err)
 	}
@@ -983,23 +797,7 @@ func TestExpenseAuditFXAndPercentageInputDiffsAndBulkRollback(t *testing.T) {
 	}
 
 	// 3. Bulk update failure on 2nd expense rolls back BOTH 1st expense mutation AND its audit event.
-	plainExp, err := f.st.CreateExpense(aliceCtx, &domain.Expense{
-		GroupID:           f.groupID,
-		Title:             "Plain Coffee",
-		PaidCurrency:      "USD",
-		PaidAmountMinor:   1000,
-		SettleCurrency:    "USD",
-		SettleAmountMinor: 1000,
-		PaidByMemberID:    f.aliceMemID,
-		SplitType:         domain.SplitTypeEqual,
-		SplitScope:        domain.SplitScopeAllGroup,
-		ExpenseDate:       "2026-12-27",
-		CreatedBy:         f.aliceUserID,
-		Splits: []domain.ExpenseSplit{
-			{MemberID: f.aliceMemID, ShareMinor: 500},
-			{MemberID: f.bobMemID, ShareMinor: 500},
-		},
-	})
+	plainExp, err := f.st.CreateExpense(aliceCtx, f.newTestExpense("Plain Coffee", 1000))
 	if err != nil {
 		t.Fatalf("CreateExpense plainExp: %v", err)
 	}

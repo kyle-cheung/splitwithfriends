@@ -23,6 +23,9 @@ func TestNewSPAHandler(t *testing.T) {
 		"favicon.svg": {
 			Data: []byte("<svg></svg>"),
 		},
+		"manifest.webmanifest": {
+			Data: []byte(`{"display":"standalone"}`),
+		},
 	}
 
 	h := NewSPAHandler(distFS, "https://app.example.com")
@@ -81,6 +84,14 @@ func TestNewSPAHandler(t *testing.T) {
 		}
 	})
 
+	t.Run("serves /manifest.webmanifest with manifest Content-Type", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil))
+		if got := rec.Header().Get("Content-Type"); rec.Code != http.StatusOK || got != "application/manifest+json" {
+			t.Fatalf("manifest: status %d, Content-Type %q", rec.Code, got)
+		}
+	})
+
 	t.Run("falls back to index.html for client-side SPA routes", func(t *testing.T) {
 		for _, route := range []string{"/login", "/groups/grp_123", "/join/token_abc", "/terms", "/terms/", "/privacy", "/privacy/"} {
 			req := httptest.NewRequest(http.MethodGet, route, nil)
@@ -95,54 +106,6 @@ func TestNewSPAHandler(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestNewSPAHandler_SecretShareRoutesAreNoindex(t *testing.T) {
-	distFS := fstest.MapFS{
-		"index.html":           {Data: []byte("<!doctype html><html><body>Receipt Club</body></html>")},
-		"assets/app-abc123.js": {Data: []byte("console.log('app');")},
-		"robots.txt":           {Data: []byte("User-agent: *\n")},
-	}
-	h := NewSPAHandler(distFS, "https://app.example.com")
-
-	tests := []struct {
-		name        string
-		path        string
-		wantNoindex bool
-	}{
-		{name: "group invite token", path: "/join/inv_tok_abc", wantNoindex: true},
-		{name: "group invite token trailing slash", path: "/join/inv_tok_abc/", wantNoindex: true},
-		{name: "expense share token", path: "/e/shr_tok_abc", wantNoindex: true},
-		{name: "expense claim token", path: "/claim/shr_tok_abc", wantNoindex: true},
-		{name: "unclean token path", path: "/foo/../e/shr_tok_abc", wantNoindex: true},
-		{name: "landing page", path: "/", wantNoindex: false},
-		{name: "index.html", path: "/index.html", wantNoindex: false},
-		{name: "login", path: "/login", wantNoindex: false},
-		{name: "group route", path: "/groups/grp_123", wantNoindex: false},
-		{name: "legal page", path: "/terms", wantNoindex: false},
-		{name: "lookalike prefix", path: "/equipment", wantNoindex: false},
-		{name: "asset", path: "/assets/app-abc123.js", wantNoindex: false},
-		{name: "robots.txt", path: "/robots.txt", wantNoindex: false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s: expected 200, got %d", tc.path, rec.Code)
-			}
-			got := rec.Header().Get("X-Robots-Tag")
-			if tc.wantNoindex && got != "noindex, nofollow" {
-				t.Errorf("GET %s: X-Robots-Tag = %q, want %q", tc.path, got, "noindex, nofollow")
-			}
-			if !tc.wantNoindex && got != "" {
-				t.Errorf("GET %s: X-Robots-Tag = %q, want unset", tc.path, got)
-			}
-		})
-	}
 }
 
 func TestNewSPAHandler_CanonicalLinkOnPublicPagesOnly(t *testing.T) {
@@ -198,38 +161,6 @@ func TestNewSPAHandler_ServesOnlyTheRequestedPagesBlocks(t *testing.T) {
 	}
 }
 
-func TestRouter_PublicLegalRoutesAccessibleWithoutAuth(t *testing.T) {
-	st, err := store.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	distFS := fstest.MapFS{
-		"index.html": {
-			Data: []byte("<!doctype html><html><body>Receipt Club SPA</body></html>"),
-		},
-	}
-
-	router := NewRouter(st, config.Config{AppEnv: "test", BaseURL: "https://app.example.com"}, distFS)
-
-	for _, path := range []string{"/terms", "/terms/", "/privacy", "/privacy/"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s without auth: expected 200, got %d: %s", path, rec.Code, rec.Body.String())
-		}
-		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
-			t.Fatalf("GET %s: expected text/html Content-Type, got %q", path, ct)
-		}
-		if !strings.Contains(rec.Body.String(), "Receipt Club SPA") {
-			t.Fatalf("GET %s: unexpected body %q", path, rec.Body.String())
-		}
-	}
-}
-
 func TestNewSPAHandler_CloudflareWebAnalyticsInjection(t *testing.T) {
 	const token = "0123456789abcdef0123456789abcdef"
 	wantTag := `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef"}'></script>`
@@ -243,9 +174,10 @@ func TestNewSPAHandler_CloudflareWebAnalyticsInjection(t *testing.T) {
 	h := NewSPAHandlerWithAnalytics(distFS, "https://app.example.com", token)
 
 	cases := []struct {
-		name       string
-		path       string
-		wantBeacon bool
+		name        string
+		path        string
+		wantBeacon  bool
+		wantNoindex bool
 	}{
 		{name: "landing page", path: "/", wantBeacon: true},
 		{name: "how it works", path: "/how-it-works", wantBeacon: true},
@@ -256,17 +188,18 @@ func TestNewSPAHandler_CloudflareWebAnalyticsInjection(t *testing.T) {
 		{name: "terms", path: "/terms", wantBeacon: true},
 		{name: "group route", path: "/groups/grp_123", wantBeacon: true},
 		{name: "lookalike prefix", path: "/equipment", wantBeacon: true},
-		{name: "group invite token", path: "/join/inv_tok_abc", wantBeacon: false},
-		{name: "group invite token trailing slash", path: "/join/inv_tok_abc/", wantBeacon: false},
-		{name: "uppercase invite token", path: "/JOIN/inv_tok_abc", wantBeacon: false},
-		{name: "bare join prefix", path: "/join", wantBeacon: false},
-		{name: "expense share token", path: "/e/shr_tok_abc", wantBeacon: false},
-		{name: "uppercase share token", path: "/E/shr_tok_abc", wantBeacon: false},
-		{name: "expense claim token", path: "/claim/shr_tok_abc", wantBeacon: false},
-		{name: "uppercase claim token", path: "/CLAIM/shr_tok_abc", wantBeacon: false},
-		{name: "unclean traversal share path", path: "/foo/../e/shr_tok_abc", wantBeacon: false},
-		{name: "asset", path: "/assets/app-abc123.js", wantBeacon: false},
-		{name: "robots.txt", path: "/robots.txt", wantBeacon: false},
+		{name: "group invite token", path: "/join/inv_tok_abc", wantNoindex: true},
+		{name: "group invite token trailing slash", path: "/join/inv_tok_abc/", wantNoindex: true},
+		{name: "uppercase invite token", path: "/JOIN/inv_tok_abc", wantNoindex: true},
+		{name: "bare join prefix", path: "/join", wantNoindex: true},
+		{name: "expense share token", path: "/e/shr_tok_abc", wantNoindex: true},
+		{name: "uppercase share token", path: "/E/shr_tok_abc", wantNoindex: true},
+		{name: "expense claim token", path: "/claim/shr_tok_abc", wantNoindex: true},
+		{name: "uppercase claim token", path: "/CLAIM/shr_tok_abc", wantNoindex: true},
+		{name: "scan handoff token", path: "/scan/secret", wantNoindex: true},
+		{name: "unclean traversal share path", path: "/foo/../e/shr_tok_abc", wantNoindex: true},
+		{name: "asset", path: "/assets/app-abc123.js"},
+		{name: "robots.txt", path: "/robots.txt"},
 	}
 
 	for _, tc := range cases {
@@ -286,6 +219,13 @@ func TestNewSPAHandler_CloudflareWebAnalyticsInjection(t *testing.T) {
 				}
 			} else if hasBeacon {
 				t.Errorf("GET %s: must not inject Cloudflare Web Analytics beacon, got %q", tc.path, body)
+			}
+			gotRobots := rec.Header().Get("X-Robots-Tag")
+			if tc.wantNoindex && gotRobots != "noindex, nofollow" {
+				t.Errorf("GET %s: X-Robots-Tag = %q, want %q", tc.path, gotRobots, "noindex, nofollow")
+			}
+			if !tc.wantNoindex && gotRobots != "" {
+				t.Errorf("GET %s: X-Robots-Tag = %q, want unset", tc.path, gotRobots)
 			}
 		})
 	}
@@ -331,18 +271,16 @@ func TestNewSPAHandler_CloudflareWebAnalyticsInjection(t *testing.T) {
 			t.Fatalf("GET /: expected 200 with beacon tag, got %d body=%q", rootRec.Code, rootRec.Body.String())
 		}
 
-		for _, secretPath := range []string{"/join/secret_invite", "/e/secret_share", "/claim/secret_claim"} {
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, secretPath, nil))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s: expected 200, got %d", secretPath, rec.Code)
-			}
-			if strings.Contains(rec.Body.String(), "cloudflareinsights.com") {
-				t.Fatalf("GET %s: leaked beacon onto secret route: %q", secretPath, rec.Body.String())
-			}
-			if got := rec.Header().Get("X-Robots-Tag"); got != "noindex, nofollow" {
-				t.Fatalf("GET %s: expected X-Robots-Tag noindex, nofollow, got %q", secretPath, got)
-			}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/join/secret_invite", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /join/secret_invite: expected 200, got %d", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "cloudflareinsights.com") {
+			t.Fatalf("GET /join/secret_invite: leaked beacon onto secret route: %q", rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Robots-Tag"); got != "noindex, nofollow" {
+			t.Fatalf("GET /join/secret_invite: expected X-Robots-Tag noindex, nofollow, got %q", got)
 		}
 	})
 }

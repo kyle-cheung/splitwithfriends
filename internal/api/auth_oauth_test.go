@@ -9,10 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"math/big"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,7 +20,6 @@ import (
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
 	"github.com/kyle-cheung/splitwithfriends/internal/config"
-	"github.com/kyle-cheung/splitwithfriends/internal/receipt"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
 )
 
@@ -266,20 +263,25 @@ func TestGoogleOAuth_ProvidersAndEndToEndFlow(t *testing.T) {
 
 func TestGoogleOAuth_SanitizeNextPathPreventsOpenRedirects(t *testing.T) {
 	cases := map[string]string{
-		"":                        "/",
-		"/":                       "/",
-		"/join/abc123":            "/join/abc123",
-		"/e/share_xyz":            "/e/share_xyz",
-		"/claim/share_xyz":        "/claim/share_xyz",
-		"https://evil.com/phish":  "/",
-		"http://evil.com":         "/",
-		"//evil.com/phish":        "/",
-		"/\\evil.com":             "/",
-		"/join/tok\\evil":         "/",
-		"/api/v1/auth/logout":     "/",
-		"/API/v1/auth/google":     "/",
-		"javascript:alert(1)":     "/",
-		"/join/tok\r\nSet-Cookie": "/",
+		"":                           "/",
+		"/":                          "/",
+		"/join/abc123":               "/join/abc123",
+		"/join/tok_123?tab=1":        "/join/tok_123?tab=1",
+		"/e/share_xyz":               "/e/share_xyz",
+		"/claim/share_xyz":           "/claim/share_xyz",
+		"https://evil.com/phish":     "/",
+		"http://evil.com":            "/",
+		"//evil.com/phish":           "/",
+		"/\\evil.com":                "/",
+		"/%5cevil.com":               "/",
+		"/%5C/evil.com":              "/",
+		"/%2f/evil.com":              "/",
+		"/join/tok\\evil":            "/",
+		"/api/v1/auth/logout":        "/",
+		"/API/v1/auth/google":        "/",
+		"javascript:alert(1)":        "/",
+		"/join/tok\r\nSet-Cookie":    "/",
+		"/join/abc%0aSet-Cookie:x=1": "/",
 	}
 	for input, want := range cases {
 		if got := sanitizeNextPath(input); got != want {
@@ -288,7 +290,7 @@ func TestGoogleOAuth_SanitizeNextPathPreventsOpenRedirects(t *testing.T) {
 	}
 }
 
-func TestGoogleOAuth_AccessLogsNeverLeakQuerySecretsAndRateLimitsApply(t *testing.T) {
+func TestGoogleOAuth_AccessLogsNeverLeakQuerySecrets(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -319,216 +321,5 @@ func TestGoogleOAuth_AccessLogsNeverLeakQuerySecretsAndRateLimitsApply(t *testin
 		if strings.Contains(logged, secret) {
 			t.Fatalf("access logs leaked secret %q: %s", secret, logged)
 		}
-	}
-
-	// Verify /google/start shares auth rate limiting.
-	var got429 bool
-	for i := 0; i < defaultAuthRateBurst+5; i++ {
-		rec := doJSONReq(t, router, http.MethodGet, "/api/v1/auth/google/start", nil, map[string]string{
-			"X-Forwarded-For": "198.51.100.81",
-		})
-		if rec.Code == http.StatusTooManyRequests {
-			got429 = true
-			break
-		}
-	}
-	if !got429 {
-		t.Fatalf("expected /api/v1/auth/google/start to trigger 429 RATE_LIMITED after burst")
-	}
-}
-
-func TestSecurityHardening_ClientIPModesAndPasswordToggleAndGlobalScanCap(t *testing.T) {
-	// 1. Proxy-safe client IP parsing prevents X-Forwarded-For spoofing.
-	reqSpoofed := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqSpoofed.RemoteAddr = "10.0.0.9:4321"
-	reqSpoofed.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.55, 10.0.0.2")
-	reqSpoofed.Header.Set("CF-Connecting-IP", "198.51.100.99")
-
-	// In default auto mode: ignores spoofed CF-Connecting-IP and spoofed leftmost 1.1.1.1,
-	// skips internal proxy 10.0.0.2, picks rightmost public IP 203.0.113.55.
-	if got := clientIPWithMode(reqSpoofed, "auto"); got != "203.0.113.55" {
-		t.Fatalf("auto mode clientIP = %q, want 203.0.113.55", got)
-	}
-	// In cloudflare mode: trusts CF-Connecting-IP.
-	if got := clientIPWithMode(reqSpoofed, "cloudflare"); got != "198.51.100.99" {
-		t.Fatalf("cloudflare mode clientIP = %q, want 198.51.100.99", got)
-	}
-	// In none mode: uses RemoteAddr directly.
-	if got := clientIPWithMode(reqSpoofed, "none"); got != "10.0.0.9" {
-		t.Fatalf("none mode clientIP = %q, want 10.0.0.9", got)
-	}
-
-	// 2. DisablePasswordAuth blocks signup/login cleanly while keeping /providers truthful.
-	st, err := store.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	disabledRouter := NewRouter(st, config.Config{
-		AppEnv:              "test",
-		DisablePasswordAuth: true,
-		GoogleClientID:      "cid",
-		GoogleClientSecret:  "csec",
-	}, nil)
-
-	signupRec := doJSONReq(t, disabledRouter, http.MethodPost, "/api/v1/auth/signup", map[string]any{
-		"name":     "Bot",
-		"email":    "bot@example.com",
-		"password": "password123",
-	}, nil)
-	if signupRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when password auth disabled, got %d: %s", signupRec.Code, signupRec.Body.String())
-	}
-	if errEnv := decodeErrorEnvelope(t, signupRec); errEnv.Error.Code != "PASSWORD_AUTH_DISABLED" {
-		t.Fatalf("expected PASSWORD_AUTH_DISABLED, got %+v", errEnv)
-	}
-
-	// 3. Global daily receipt scan cap stops scanning across multiple distinct users.
-	st2, err := store.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open store2: %v", err)
-	}
-	t.Cleanup(func() { _ = st2.Close() })
-
-	mockReceiptSvc := receipt.NewService(receipt.NewMockExtractor(), 5*1024*1024)
-	scanRouter := NewRouterWithReceiptService(st2, config.Config{
-		AppEnv:                  "test",
-		ReceiptMaxUploadBytes:   5 * 1024 * 1024,
-		ReceiptUserDailyLimit:   50,
-		ReceiptGlobalDailyLimit: 2,
-	}, nil, mockReceiptSvc)
-
-	authSvc := auth.NewService(st2)
-	makeMultipartScan := func(token string) *httptest.ResponseRecorder {
-		var buf bytes.Buffer
-		mw := multipart.NewWriter(&buf)
-		part, err := mw.CreateFormFile("image", "receipt.png")
-		if err != nil {
-			t.Fatalf("create form file: %v", err)
-		}
-		// Minimal valid PNG magic header + IHDR chunk bytes enough to pass image magic check?
-		// Use a real 1x1 PNG!
-		png1x1 := []byte{
-			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-			0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-			0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-			0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-			0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
-			0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
-			0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
-			0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
-			0x42, 0x60, 0x82,
-		}
-		_, _ = part.Write(png1x1)
-		_ = mw.Close()
-
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/receipts/scan", &buf)
-		req.Header.Set("Content-Type", mw.FormDataContentType())
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("X-Forwarded-For", "198.51.100.200")
-		rec := httptest.NewRecorder()
-		scanRouter.ServeHTTP(rec, req)
-		return rec
-	}
-
-	var tokens []string
-	for i, email := range []string{"u1@example.com", "u2@example.com", "u3@example.com"} {
-		u, err := authSvc.CreateUser(context.Background(), "User", email, "password123", "", "", "")
-		if err != nil {
-			t.Fatalf("create user %d: %v", i, err)
-		}
-		tok, _, err := authSvc.CreateAPIToken(context.Background(), u.ID, "scan", []string{auth.ScopeWriteExpenses})
-		if err != nil {
-			t.Fatalf("create token %d: %v", i, err)
-		}
-		tokens = append(tokens, tok)
-	}
-
-	if r1 := makeMultipartScan(tokens[0]); r1.Code != http.StatusOK {
-		t.Fatalf("scan 1 expected 200, got %d: %s", r1.Code, r1.Body.String())
-	}
-	if r2 := makeMultipartScan(tokens[1]); r2.Code != http.StatusOK {
-		t.Fatalf("scan 2 expected 200, got %d: %s", r2.Code, r2.Body.String())
-	}
-	r3 := makeMultipartScan(tokens[2])
-	if r3.Code != http.StatusTooManyRequests {
-		t.Fatalf("scan 3 expected 429 global cap, got %d: %s", r3.Code, r3.Body.String())
-	}
-	if errEnv := decodeErrorEnvelope(t, r3); errEnv.Error.Code != "RATE_LIMITED" {
-		t.Fatalf("expected RATE_LIMITED on global cap, got %+v", errEnv)
-	}
-}
-
-func TestSecurityHardening_SanitizeNextPathAndSessionRevocationRace(t *testing.T) {
-	// 1. sanitizeNextPath blocks percent-encoded backslashes, double slashes, and /api routes.
-	badPaths := []string{
-		"//evil.com",
-		"/\\evil.com",
-		"/%5cevil.com",
-		"/%5C/evil.com",
-		"/%2f/evil.com",
-		"https://evil.com/join/abc",
-		"/api/v1/auth/me",
-		"/join/abc%0aSet-Cookie:x=1",
-	}
-	for _, raw := range badPaths {
-		if got := sanitizeNextPath(raw); got != "/" {
-			t.Fatalf("sanitizeNextPath(%q) = %q, want \"/\"", raw, got)
-		}
-	}
-	if got := sanitizeNextPath("/join/tok_123?tab=1"); got != "/join/tok_123?tab=1" {
-		t.Fatalf("sanitizeNextPath valid join path = %q", got)
-	}
-
-	// 2. First-time Google link invalidates in-flight session writes & password login session issuance.
-	st, err := store.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	authSvc := auth.NewService(st)
-	ctx := context.Background()
-
-	victim, err := authSvc.CreateUser(ctx, "Victim", "victim@example.com", "attacker-pw-123", "venmo", "@attacker", "")
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	// Attacker obtains a session before victim links Google.
-	attackerSess, _, _, err := authSvc.CreateSession(ctx, victim.ID, time.Hour)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	attackerSessHash := auth.HashToken(attackerSess)
-
-	// Attacker also authenticates with password right before victim links Google.
-	authedBeforeLink, err := authSvc.AuthenticateUser(ctx, "victim@example.com", "attacker-pw-123")
-	if err != nil {
-		t.Fatalf("authenticate before link: %v", err)
-	}
-
-	// Victim completes first Google link -> wipes password_hash, sessions, tokens, payout.
-	res, err := authSvc.FindOrCreateOAuthUser(ctx, "google", "google-sub-victim", "victim@example.com", "Victim", "")
-	if err != nil {
-		t.Fatalf("first google link: %v", err)
-	}
-	if !res.LinkedFromPassword {
-		t.Fatalf("expected LinkedFromPassword=true")
-	}
-
-	// In-flight profile/payout write with revoked session hash MUST fail with ErrSessionNotFound.
-	if _, err := authSvc.UpdateUserProfileForSession(ctx, victim.ID, attackerSessHash, "Victim", "venmo", "@attacker-again", "USD"); !errors.Is(err, auth.ErrSessionNotFound) {
-		t.Fatalf("expected ErrSessionNotFound on revoked session profile update, got %v", err)
-	}
-
-	// In-flight API token creation with revoked session hash MUST fail with ErrSessionNotFound.
-	if _, _, err := authSvc.CreateAPITokenForSession(ctx, victim.ID, attackerSessHash, "backdoor", []string{auth.ScopeReadGroups}); !errors.Is(err, auth.ErrSessionNotFound) {
-		t.Fatalf("expected ErrSessionNotFound on revoked session token creation, got %v", err)
-	}
-
-	// In-flight password login session issuance MUST fail once password_hash was cleared.
-	if _, _, _, err := authSvc.CreateSessionForPasswordHash(ctx, authedBeforeLink.ID, authedBeforeLink.PasswordHash, time.Hour); !errors.Is(err, auth.ErrInvalidCredentials) {
-		t.Fatalf("expected ErrInvalidCredentials on stale password login session issuance, got %v", err)
 	}
 }

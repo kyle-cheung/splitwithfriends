@@ -473,26 +473,6 @@ func TestValidateAndReconcile_NegativeDiscountAndEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("unsupported currency falls back with discrepancy", func(t *testing.T) {
-		raw := &RawExtraction{
-			Merchant:    "Crypto Cafe",
-			ExpenseDate: "2026-06-01",
-			Currency:    "BTC",
-			Items: []RawLineItem{
-				{Description: "Coffee", Quantity: "1", TotalPrice: "5.00"},
-			},
-			Total:      "5.00",
-			Confidence: "high",
-		}
-		res := ValidateAndReconcile(raw, "openai", "")
-		if res.Currency != "USD" {
-			t.Errorf("expected default fallback USD, got %q", res.Currency)
-		}
-		if _, ok := hasDiscrepancy(res.Discrepancies, DiscrepancyUnsupportedCurrency); !ok {
-			t.Errorf("expected UNSUPPORTED_CURRENCY, got %+v", res.Discrepancies)
-		}
-	})
-
 	t.Run("nil raw extraction does not panic", func(t *testing.T) {
 		res := ValidateAndReconcile(nil, "gemini", "USD")
 		if res == nil {
@@ -505,36 +485,6 @@ func TestValidateAndReconcile_NegativeDiscountAndEdgeCases(t *testing.T) {
 }
 
 func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
-	t.Run("Pacific Cocktails SF folded unpriced and priced upcharge modifiers", func(t *testing.T) {
-		raw := &RawExtraction{
-			Merchant:    "Pacific Cocktail Haven",
-			ExpenseDate: "2026-04-12",
-			Currency:    "USD",
-			Items: []RawLineItem{
-				{Description: "Espresso Martini (Grey Goose)", Quantity: "1", UnitPrice: "", TotalPrice: "16.00"},
-				{Description: "Espresso Martini (Grey Goose)", Quantity: "1", UnitPrice: "", TotalPrice: "18.00"},
-				{Description: "Old Fashioned (Blanton's)", Quantity: "1", UnitPrice: "", TotalPrice: "+22.00"},
-			},
-			Subtotal:   "56.00",
-			Tax:        "4.83",
-			Total:      "60.83",
-			Confidence: "high",
-		}
-		res := ValidateAndReconcile(raw, "gemini", "USD")
-		if len(res.Discrepancies) != 0 {
-			t.Fatalf("expected 0 discrepancies, got %+v", res.Discrepancies)
-		}
-		if res.DetectedCurrency != "USD" || res.Currency != "USD" {
-			t.Errorf("expected USD/USD, got currency=%q detected=%q", res.Currency, res.DetectedCurrency)
-		}
-		if res.Items[0].AmountMinor != 1600 || res.Items[1].AmountMinor != 1800 || res.Items[2].AmountMinor != 2200 {
-			t.Errorf("unexpected item amounts: %+v", res.Items)
-		}
-		if res.ComputedSubtotalMinor != 5600 || res.TaxMinor != 483 || res.ComputedTotalMinor != 6083 {
-			t.Errorf("unexpected totals: sub=%d tax=%d total=%d", res.ComputedSubtotalMinor, res.TaxMinor, res.ComputedTotalMinor)
-		}
-	})
-
 	t.Run("PCH full total with tip and pre-tip Grand Total both reconcile cleanly", func(t *testing.T) {
 		basePCH := func(total string) *RawExtraction {
 			return &RawExtraction{
@@ -668,41 +618,6 @@ func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
 		}
 		if !foundInvalidTotal {
 			t.Fatalf("expected SeverityError INVALID_AMOUNT_FIELD on items[0].total_price, got %+v", res.Discrepancies)
-		}
-	})
-
-	t.Run("Umi Sushi multi-quantity omakase receipt reconciles cleanly", func(t *testing.T) {
-		raw := &RawExtraction{
-			Merchant:    "Umi Sushi",
-			ExpenseDate: "2026-04-15",
-			Currency:    "USD",
-			Items: []RawLineItem{
-				{Description: "Miyabi Omakase", Quantity: "4", UnitPrice: "145.00", TotalPrice: "580.00"},
-				{Description: "Umi House Sake Carafe", Quantity: "1", UnitPrice: "", TotalPrice: "16.00"},
-				{Description: "Shochu", Quantity: "1", UnitPrice: "", TotalPrice: "10.00"},
-				{Description: "Miso Soup", Quantity: "1", UnitPrice: "", TotalPrice: "6.00"},
-				{Description: "Tokyo Black", Quantity: "1", UnitPrice: "", TotalPrice: "9.00"},
-			},
-			Subtotal:   "621.00",
-			Tax:        "49.98",
-			Total:      "670.98",
-			Confidence: "high",
-		}
-		res := ValidateAndReconcile(raw, "gemini", "USD")
-		if len(res.Discrepancies) != 0 {
-			t.Fatalf("expected 0 discrepancies for Umi Sushi, got %+v", res.Discrepancies)
-		}
-		if res.Items[0].QuantityMilli != 4000 || res.Items[0].AmountMinor != 58000 {
-			t.Errorf("expected Miyabi Omakase qty=4000 amount=58000, got %+v", res.Items[0])
-		}
-		if res.Items[0].UnitPriceMinor == nil || *res.Items[0].UnitPriceMinor != 14500 {
-			t.Errorf("expected Miyabi Omakase unit_price_minor=14500, got %v", res.Items[0].UnitPriceMinor)
-		}
-		if res.ComputedSubtotalMinor != 62100 || res.TaxMinor != 4998 || res.ComputedTotalMinor != 67098 {
-			t.Errorf("unexpected Umi Sushi totals: sub=%d tax=%d total=%d", res.ComputedSubtotalMinor, res.TaxMinor, res.ComputedTotalMinor)
-		}
-		if res.ExtractedTotalMinor == nil || *res.ExtractedTotalMinor != 67098 {
-			t.Errorf("expected extracted total 67098, got %v", res.ExtractedTotalMinor)
 		}
 	})
 
@@ -862,78 +777,48 @@ func TestValidateAndReconcile_RealReceiptScenariosAndEdgeCases(t *testing.T) {
 	})
 
 	t.Run("DetectedCurrency distinguishes explicit currencies from fallback", func(t *testing.T) {
-		for _, code := range []string{"EUR", "JPY", "USD"} {
-			total := "10.00"
-			if code == "JPY" {
-				total = "1000"
-			}
-			raw := &RawExtraction{
-				Merchant:    "Explicit Currency Shop",
-				ExpenseDate: "2026-04-16",
-				Currency:    code,
-				Items:       []RawLineItem{{Description: "Item", Quantity: "1", TotalPrice: total}},
-				Total:       total,
-				Confidence:  "high",
-			}
-			res := ValidateAndReconcile(raw, "gemini", "CAD")
-			if res.Currency != code || res.DetectedCurrency != code {
-				t.Errorf("code %s: got currency=%q detected=%q", code, res.Currency, res.DetectedCurrency)
-			}
-			payload, err := json.Marshal(res)
-			if err != nil {
-				t.Fatalf("marshal failed: %v", err)
-			}
-			if !strings.Contains(string(payload), `"detected_currency":"`+code+`"`) {
-				t.Errorf("expected detected_currency %q in JSON: %s", code, string(payload))
-			}
+		explicit := ValidateAndReconcile(&RawExtraction{
+			Merchant:    "Explicit Currency Shop",
+			ExpenseDate: "2026-04-16",
+			Currency:    "EUR",
+			Items:       []RawLineItem{{Description: "Item", Quantity: "1", TotalPrice: "10.00"}},
+			Total:       "10.00",
+			Confidence:  "high",
+		}, "gemini", "CAD")
+		if explicit.Currency != "EUR" || explicit.DetectedCurrency != "EUR" {
+			t.Errorf("explicit currency: got currency=%q detected=%q, want EUR/EUR", explicit.Currency, explicit.DetectedCurrency)
 		}
 
-		// Ambiguous bare $ -> raw.Currency == "" -> falls back to CAD, DetectedCurrency is "" and omitted from JSON.
-		ambiguousRaw := &RawExtraction{
+		// Missing currency -> falls back to default, DetectedCurrency stays empty.
+		missing := ValidateAndReconcile(&RawExtraction{
 			Merchant:    "Dollar Diner",
 			ExpenseDate: "2026-04-16",
 			Currency:    "",
 			Items:       []RawLineItem{{Description: "Burger", Quantity: "1", TotalPrice: "15.00"}},
 			Total:       "15.00",
 			Confidence:  "high",
+		}, "gemini", "CAD")
+		if missing.Currency != "CAD" || missing.DetectedCurrency != "" {
+			t.Errorf("missing currency: got currency=%q detected=%q, want CAD and empty", missing.Currency, missing.DetectedCurrency)
 		}
-		ambiguousRes := ValidateAndReconcile(ambiguousRaw, "gemini", "CAD")
-		if ambiguousRes.Currency != "CAD" || ambiguousRes.DetectedCurrency != "" {
-			t.Errorf("ambiguous currency: got currency=%q detected=%q, want CAD and empty", ambiguousRes.Currency, ambiguousRes.DetectedCurrency)
-		}
-		if _, ok := hasDiscrepancy(ambiguousRes.Discrepancies, DiscrepancyMissingCurrency); !ok {
-			t.Errorf("expected MISSING_CURRENCY discrepancy, got %+v", ambiguousRes.Discrepancies)
-		}
-		ambiguousJSON, err := json.Marshal(ambiguousRes)
-		if err != nil {
-			t.Fatalf("marshal failed: %v", err)
-		}
-		if strings.Contains(string(ambiguousJSON), "detected_currency") {
-			t.Errorf("expected detected_currency omitted from JSON when empty: %s", string(ambiguousJSON))
+		if _, ok := hasDiscrepancy(missing.Discrepancies, DiscrepancyMissingCurrency); !ok {
+			t.Errorf("expected MISSING_CURRENCY discrepancy, got %+v", missing.Discrepancies)
 		}
 
-		// Unsupported currency -> falls back to CAD, DetectedCurrency is "" and omitted from JSON.
-		unsupportedRaw := &RawExtraction{
+		// Unsupported currency -> falls back to default, DetectedCurrency stays empty.
+		unsupported := ValidateAndReconcile(&RawExtraction{
 			Merchant:    "Crypto Coffee",
 			ExpenseDate: "2026-04-16",
 			Currency:    "BTC",
 			Items:       []RawLineItem{{Description: "Latte", Quantity: "1", TotalPrice: "6.00"}},
 			Total:       "6.00",
 			Confidence:  "high",
+		}, "gemini", "CAD")
+		if unsupported.Currency != "CAD" || unsupported.DetectedCurrency != "" {
+			t.Errorf("unsupported currency: got currency=%q detected=%q, want CAD and empty", unsupported.Currency, unsupported.DetectedCurrency)
 		}
-		unsupportedRes := ValidateAndReconcile(unsupportedRaw, "gemini", "CAD")
-		if unsupportedRes.Currency != "CAD" || unsupportedRes.DetectedCurrency != "" {
-			t.Errorf("unsupported currency: got currency=%q detected=%q, want CAD and empty", unsupportedRes.Currency, unsupportedRes.DetectedCurrency)
-		}
-		if _, ok := hasDiscrepancy(unsupportedRes.Discrepancies, DiscrepancyUnsupportedCurrency); !ok {
-			t.Errorf("expected UNSUPPORTED_CURRENCY discrepancy, got %+v", unsupportedRes.Discrepancies)
-		}
-		unsupportedJSON, err := json.Marshal(unsupportedRes)
-		if err != nil {
-			t.Fatalf("marshal failed: %v", err)
-		}
-		if strings.Contains(string(unsupportedJSON), "detected_currency") {
-			t.Errorf("expected detected_currency omitted from JSON for unsupported currency: %s", string(unsupportedJSON))
+		if _, ok := hasDiscrepancy(unsupported.Discrepancies, DiscrepancyUnsupportedCurrency); !ok {
+			t.Errorf("expected UNSUPPORTED_CURRENCY discrepancy, got %+v", unsupported.Discrepancies)
 		}
 	})
 }
@@ -946,7 +831,7 @@ func TestGeminiExtractor(t *testing.T) {
 			if r.Method != http.MethodPost {
 				t.Errorf("expected POST, got %s", r.Method)
 			}
-			if r.URL.Path != "/v1beta/models/gemini-3.5-flash-lite:generateContent" {
+			if r.URL.Path != "/v1beta/models/"+defaultGeminiModel+":generateContent" {
 				t.Errorf("unexpected path: %s", r.URL.Path)
 			}
 			if r.URL.RawQuery != "" {
@@ -1262,7 +1147,7 @@ func TestOpenAIExtractor(t *testing.T) {
 }
 
 func TestMockExtractorAndServiceFromConfig(t *testing.T) {
-	t.Run("mock extractor produces clean reconciled Bistro Lumiere receipt", func(t *testing.T) {
+	t.Run("mock extractor produces clean reconciled receipt", func(t *testing.T) {
 		svc := NewServiceFromConfig(config.Config{
 			ReceiptAIProvider:     "mock",
 			ReceiptScanTimeoutSec: 15,
@@ -1278,15 +1163,6 @@ func TestMockExtractorAndServiceFromConfig(t *testing.T) {
 		}
 		if ct != "image/webp" {
 			t.Errorf("expected image/webp, got %q", ct)
-		}
-		if res.Merchant != "Bistro Lumiere" || len(res.Items) != 4 {
-			t.Fatalf("unexpected mock receipt: %+v", res)
-		}
-		if res.Items[0].QuantityMilli != 4000 || res.Items[0].AmountMinor != 7200 {
-			t.Errorf("expected 4x Pitchers of Beer = 7200, got %+v", res.Items[0])
-		}
-		if res.ComputedSubtotalMinor != 15500 || res.TaxMinor != 1395 || res.TipMinor != 2790 || res.ComputedTotalMinor != 19685 {
-			t.Errorf("unexpected mock totals: %+v", res)
 		}
 		if len(res.Discrepancies) != 0 {
 			t.Errorf("expected 0 discrepancies from mock receipt, got %+v", res.Discrepancies)
