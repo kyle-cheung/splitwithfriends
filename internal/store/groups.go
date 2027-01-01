@@ -260,11 +260,15 @@ func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]domain.
 
 // GetGroup retrieves a group by its ID.
 func (s *Store) GetGroup(ctx context.Context, groupID string) (*domain.Group, error) {
+	return getGroupWithExec(ctx, s.db, groupID)
+}
+
+func getGroupWithExec(ctx context.Context, exec queryExecutor, groupID string) (*domain.Group, error) {
 	groupID = strings.TrimSpace(groupID)
 	if groupID == "" {
 		return nil, ErrNotFound
 	}
-	row := s.db.QueryRowContext(
+	row := exec.QueryRowContext(
 		ctx,
 		`SELECT id, name, emoji, default_currency, available_currencies, default_split_type,
 		        invite_token, created_by, created_at
@@ -959,6 +963,10 @@ type GroupArchiveState struct {
 // (COALESCE(claimed_at, joined_at)), and the newest expense creation time in the group (including
 // soft-deleted expenses). Returns ErrNotFound if the user is not a full member of the group.
 func (s *Store) GetGroupArchiveState(ctx context.Context, groupID, userID string) (*GroupArchiveState, error) {
+	return getGroupArchiveStateWithExec(ctx, s.db, groupID, userID)
+}
+
+func getGroupArchiveStateWithExec(ctx context.Context, exec queryExecutor, groupID, userID string) (*GroupArchiveState, error) {
 	groupID = strings.TrimSpace(groupID)
 	userID = strings.TrimSpace(userID)
 	if groupID == "" || userID == "" {
@@ -970,7 +978,7 @@ func (s *Store) GetGroupArchiveState(ctx context.Context, groupID, userID string
 		memberSinceRaw any
 		lastExpenseRaw any
 	)
-	err := s.db.QueryRowContext(
+	err := exec.QueryRowContext(
 		ctx,
 		`SELECT gm.archived,
 		        COALESCE(gm.claimed_at, gm.joined_at),

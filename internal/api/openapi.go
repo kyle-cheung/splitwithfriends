@@ -431,6 +431,24 @@ func buildOpenAPISpec() map[string]any {
 					},
 				},
 			},
+			"/api/v1/groups/{id}/snapshot": map[string]any{
+				"get": map[string]any{
+					"tags":        []string{"Groups"},
+					"summary":     "Load group details, members, expenses, balances, and settlements from one snapshot",
+					"operationId": "getGroupSnapshot",
+					"security": []map[string]any{
+						{"bearerAuth": []string{auth.ScopeReadGroups, auth.ScopeReadBalances}},
+						{"sessionCookie": []string{}},
+					},
+					"parameters": []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Group snapshot", "content": jsonContent("GroupSnapshotResponse")},
+						"401": errorResponse("Authentication required"),
+						"403": errorResponse("Full group membership and both Bearer scopes are required"),
+						"404": errorResponse("Group not found"),
+					},
+				},
+			},
 			"/api/v1/groups/{id}/archive": map[string]any{
 				"put": map[string]any{
 					"tags":        []string{"Groups"},
@@ -1758,6 +1776,17 @@ func buildOpenAPISpec() map[string]any {
 						"amount_minor":   map[string]any{"type": "integer", "format": "int64", "minimum": 1, "description": "With expense_id: at most the share not yet paid toward it, which is also the default. Without: required, at most what the sender owes the group and the recipient is owed."},
 						"payment_method": map[string]any{"type": "string", "enum": []string{"etransfer", "venmo", "zelle", "cashapp", "cash"}, "default": "cash"},
 						"note":           map[string]any{"type": "string"},
+					},
+				},
+				"GroupSnapshotResponse": map[string]any{
+					"type":     "object",
+					"required": []string{"group", "members", "expenses", "balances", "settlements"},
+					"properties": map[string]any{
+						"group":       map[string]any{"$ref": "#/components/schemas/Group"},
+						"members":     map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/GroupMember"}},
+						"expenses":    map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Expense"}},
+						"balances":    map[string]any{"$ref": "#/components/schemas/GroupBalancesResponse"},
+						"settlements": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Settlement"}},
 					},
 				},
 				"GroupBalancesResponse": map[string]any{

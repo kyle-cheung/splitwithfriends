@@ -137,6 +137,16 @@ async function setupQuietGroupRoutes(
     await route.fulfill({ response, json });
   });
 
+  // The group screen loads through the snapshot, so its group must look quiet too.
+  await page.route(`**/api/v1/groups/${quietGroupId}/snapshot`, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (state.archived) {
+      json.group = { ...json.group, status: 'archived', last_activity_at: quietTime };
+    }
+    await route.fulfill({ response, json });
+  });
+
   await page.route(`**/api/v1/groups/${quietGroupId}/expenses`, async (route) => {
     if (route.request().method() !== 'POST') {
       await route.continue();
@@ -627,24 +637,32 @@ test.describe('desktop-specific archiving behaviors', () => {
 
     await openHome(page, activeGroup.name);
 
-    // Delay the expenses list on Ski Trip so refreshActiveGroup stays in flight when we click Unarchive.
-    let releaseExpenses!: () => void;
-    const expensesBlocked = new Promise<void>((resolve) => {
-      releaseExpenses = resolve;
+    // Read the Ski Trip snapshot while it is still archived, then hold it so refreshActiveGroup stays in flight
+    // across Unarchive and finally delivers a genuinely stale "archived" status.
+    let releaseSnapshot!: () => void;
+    const snapshotBlocked = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
     });
+    let staleStatus!: (status: unknown) => void;
+    const staleStatusRead = new Promise<unknown>((resolve) => (staleStatus = resolve));
     let intercepted = false;
-    await page.route(`**/api/v1/groups/${archivedGroup.id}/expenses`, async (route) => {
-      if (!intercepted && route.request().method() === 'GET') {
-        intercepted = true;
-        await expensesBlocked;
+    await page.route(`**/api/v1/groups/${archivedGroup.id}/snapshot`, async (route) => {
+      if (intercepted) {
+        await route.continue();
+        return;
       }
-      await route.continue();
+      intercepted = true;
+      const response = await route.fetch();
+      staleStatus((await response.json()).group?.status);
+      await snapshotBlocked;
+      await route.fulfill({ response });
     });
 
     await archivedTab(page).click();
     await sidebar(page).locator('.group-row', { hasText: 'Ski Trip' }).click();
     await expect(headerTitle(page)).toHaveText('Ski Trip');
     await expect(archivedChip(page)).toBeVisible();
+    expect(await staleStatusRead).toBe('archived');
 
     // Unarchive while the initial group load is still pending.
     const settings = await openGroupSettings(page);
@@ -652,8 +670,11 @@ test.describe('desktop-specific archiving behaviors', () => {
     await expect(archivedChip(page)).toHaveCount(0);
 
     // Release the delayed initial group load; its stale archived status must NOT revert the UI.
-    releaseExpenses();
-    await page.waitForTimeout(300);
+    const delivered = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(`/groups/${archivedGroup.id}/snapshot`));
+    releaseSnapshot();
+    await (await delivered).finished();
+    // The loading skeleton stays up until refreshActiveGroup has applied that snapshot.
+    await expect(page.locator('.et-skeleton-list')).toHaveCount(0);
     await expect(archivedChip(page)).toHaveCount(0);
     await expect(sidebar(page).locator('.sb-tab')).toHaveCount(0);
 

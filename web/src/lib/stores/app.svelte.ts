@@ -307,9 +307,17 @@ export class AppStore {
       const res = await api.groups.list();
       if (!this.user || epoch !== this.sessionEpoch || seq !== this.groupsSyncSeq) return;
       const existingById = new Map(this.groups.map((g) => [g.id, g]));
-      this.groups = res.groups.map((g) =>
-        this.mergeGroupFields(g, existingById.get(g.id)),
-      );
+      // The open group's settings (currencies, split type, members, spend) arrived in the same snapshot as the
+      // balances and expenses on screen. A newer copy from this list could pair, say, a changed default currency
+      // with balances computed under the old one, so keep the open group as its snapshot left it; the next
+      // snapshot brings any change. Other groups, and removal of the open group, still come from the list.
+      const activeId = this.activeGroupId;
+      const activeSnapshotLoaded = activeId !== null && this.lastGroupSyncAt > 0;
+      this.groups = res.groups.map((g) => {
+        const prev = existingById.get(g.id);
+        if (activeSnapshotLoaded && g.id === activeId && prev) return prev;
+        return this.mergeGroupFields(g, prev);
+      });
 
       // Reconcile selection if the open group was deleted or the user's seat was released.
       if (this.activeGroupId && !this.groups.some((g) => g.id === this.activeGroupId)) {
@@ -479,13 +487,9 @@ export class AppStore {
     }
 
     try {
-      const [group, membersRes, expensesRes, balancesRes, settlementsRes] = await Promise.all([
-        api.groups.get(groupId),
-        api.members.list(groupId),
-        api.expenses.list(groupId),
-        api.balances.getGroup(groupId),
-        api.settlements.list(groupId),
-      ]);
+      // One request, one consistent read: group, members, expenses, balances and settlements all
+      // reflect the same database state, so the screen never mixes data from before and after a write.
+      const snapshot = await api.groups.snapshot(groupId);
 
       // Discard stale responses if the user switched groups, signed out, or a newer refresh started mid-flight.
       if (epoch !== this.sessionEpoch || seq !== this.refreshSeq || this.activeGroupId !== groupId) {
@@ -493,7 +497,7 @@ export class AppStore {
       }
 
       const spendByCurrency: Record<string, number> = {};
-      for (const cur of balancesRes.currencies) {
+      for (const cur of snapshot.balances.currencies) {
         spendByCurrency[cur.currency] = cur.total_spend_minor;
       }
 
@@ -502,10 +506,11 @@ export class AppStore {
       const statusChangedMidFlight =
         (this.archiveMutationSeq.get(groupId) ?? 0) !== archiveSeqAtStart;
 
+      const group = snapshot.group;
       const mergedGroup: Group = {
         ...group,
         status: statusChangedMidFlight && currentEntry ? currentEntry.status : group.status,
-        members: membersRes.members,
+        members: snapshot.members,
         total_spend_by_currency:
           group.total_spend_by_currency && Object.keys(group.total_spend_by_currency).length > 0
             ? group.total_spend_by_currency
@@ -514,10 +519,10 @@ export class AppStore {
 
       this.upsertGroupInList(mergedGroup);
 
-      this.members = membersRes.members;
-      this.expenses = sortExpensesChronologically(expensesRes.expenses);
-      this.balances = balancesRes;
-      this.settlements = settlementsRes.settlements;
+      this.members = snapshot.members;
+      this.expenses = sortExpensesChronologically(snapshot.expenses);
+      this.balances = snapshot.balances;
+      this.settlements = snapshot.settlements;
       this.lastGroupSyncAt = Date.now();
 
       const validIds = new Set(this.expenses.map((e) => e.id));

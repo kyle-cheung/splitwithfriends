@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"encoding/base64"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 //go:embed migrations/*.sql
@@ -28,6 +29,13 @@ type Store struct {
 // Open initializes a SQLite database at dbPath, configures SQLite pragmas,
 // and applies any pending embedded SQL migrations idempotently.
 func Open(dbPath string) (*Store, error) {
+	return OpenWithConnector(dbPath, nil)
+}
+
+// OpenWithConnector opens a store with the same setup as Open. If wrap is
+// provided, it decorates the configured SQLite connector before any connection
+// is opened.
+func OpenWithConnector(dbPath string, wrap func(driver.Connector) driver.Connector) (*Store, error) {
 	if dbPath == "" {
 		return nil, fmt.Errorf("db path must not be empty")
 	}
@@ -41,11 +49,14 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	dsn := buildSQLiteDSN(dbPath)
-	db, err := sql.Open("sqlite", dsn)
+	connector, err := sqlite.NewConnector(buildSQLiteDSN(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", dbPath, err)
 	}
+	if wrap != nil {
+		connector = wrap(connector)
+	}
+	db := sql.OpenDB(connector)
 
 	// SQLite allows a single writer at a time; restricting MaxOpenConns(1)
 	// serializes writes safely. Connection-scoped pragmas are configured via DSN

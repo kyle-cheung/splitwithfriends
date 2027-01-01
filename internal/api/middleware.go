@@ -116,6 +116,14 @@ func Authenticate(authSvc *auth.Service, next http.Handler) http.Handler {
 // RequireAuth enforces authentication, session CSRF verification on mutating methods,
 // and Bearer token scope checks.
 func RequireAuth(requiredScope string, next http.HandlerFunc) http.HandlerFunc {
+	if requiredScope == "" {
+		return RequireAuthScopes(nil, next)
+	}
+	return RequireAuthScopes([]string{requiredScope}, next)
+}
+
+// RequireAuthScopes enforces authentication and requires every listed scope for Bearer tokens.
+func RequireAuthScopes(requiredScopes []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p := PrincipalFromContext(r.Context())
 		if p == nil || p.User == nil {
@@ -131,15 +139,17 @@ func RequireAuth(requiredScope string, next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 
-		if p.AuthMethod == AuthMethodBearer && requiredScope != "" && !p.Scopes[requiredScope] {
-			WriteError(
-				w,
-				http.StatusForbidden,
-				"INSUFFICIENT_SCOPE",
-				"API token lacks required scope",
-				map[string]any{"required_scope": requiredScope},
-			)
-			return
+		if p.AuthMethod == AuthMethodBearer {
+			for _, scope := range requiredScopes {
+				if strings.TrimSpace(scope) == "" {
+					continue
+				}
+				if !p.Scopes[scope] {
+					WriteError(w, http.StatusForbidden, "INSUFFICIENT_SCOPE", "API token lacks required scope",
+						map[string]any{"required_scope": scope})
+					return
+				}
+			}
 		}
 
 		next(w, r)

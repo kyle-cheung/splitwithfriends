@@ -269,6 +269,8 @@ export interface MemberBalance {
   currency: string;
   net_minor: number;
   formatted?: string;
+  payment_method?: PaymentMethod;
+  payment_handle?: string;
 }
 
 export interface SuggestedTransfer {
@@ -366,6 +368,16 @@ export interface GroupBalancesResponse {
   group_id: string;
   currencies: CurrencyBalances[];
   unified_summary?: UnifiedBalancesSummary;
+}
+
+// Everything the group screen needs, read in one consistent snapshot. Each field matches the
+// legacy single-resource endpoint (`/groups/{id}`, `/members`, `/expenses`, `/balances`, `/settlements`).
+export interface GroupSnapshotResponse {
+  group: Group;
+  members: GroupMember[];
+  expenses: Expense[];
+  balances: GroupBalancesResponse;
+  settlements: Settlement[];
 }
 
 export interface BalanceSearchItem {

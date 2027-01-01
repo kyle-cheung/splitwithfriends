@@ -38,6 +38,7 @@ func NewBalanceHandlersWithFX(st *store.Store, fxSvc *fx.Service) *BalanceHandle
 
 // RegisterRoutes registers all balance, search, and digest endpoints on mux.
 func (h *BalanceHandlers) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/groups/{id}/snapshot", RequireAuthScopes([]string{auth.ScopeReadGroups, auth.ScopeReadBalances}, h.GetGroupSnapshot))
 	mux.HandleFunc("GET /api/v1/groups/{id}/balances", RequireAuth(auth.ScopeReadBalances, h.GetGroupBalances))
 	mux.HandleFunc("GET /api/v1/balances/search", RequireAuth(auth.ScopeReadBalances, h.SearchBalances))
 	mux.HandleFunc("GET /api/v1/groups/{id}/digest", RequireAuth(auth.ScopeReadBalances, h.GetGroupDigest))

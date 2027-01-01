@@ -91,6 +91,7 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | `GET /api/v1/groups` | `read:groups` | Lists all of the caller's groups in `created_at DESC, id DESC` order (includes `status`, `last_activity_at`, `members` & `total_spend_by_currency`; no `invite_token`) |
 | `POST /api/v1/groups` | `manage:groups` + Idem | Creates group (with optional validated `emoji`) + owner + optional `initial_members` placeholders; returns full `Group` DTO with `status` and `last_activity_at` (`201`) |
 | `GET /api/v1/groups/{id}` | `read:groups` | Group detail DTO with caller's `status` and `last_activity_at` (full member check) |
+| `GET /api/v1/groups/{id}/snapshot` | `read:groups` **and** `read:balances` | Full members receive `{group, members, expenses, balances, settlements}` with the same field shapes and ordering as the corresponding individual endpoints |
 | `PATCH /api/v1/groups/{id}` | `manage:groups` | Updates name, `emoji` (validated via `domain.ValidateGroupEmoji`; `""` resets to auto-inferred), currencies, `default_split_type`; returns `Group` DTO |
 | `PUT /api/v1/groups/{id}/archive` | `manage:groups` | Sets caller's personal archive preference (`{"archived": true\|false}`) for any full group member (never affects other members; rejects missing/null `archived` with `400 VALIDATION_ERROR`); returns updated `Group` DTO (`200`) |
 | `DELETE /api/v1/groups/{id}` | `manage:groups` (owner) | Deletes group (`204`) |
@@ -99,6 +100,14 @@ Verified by [`internal/api/security_hardening_test.go`](../internal/api/security
 | `PATCH /api/v1/groups/{id}/members/{memberId}` | `manage:groups` | Updates `display_name`; `role` change requires owner (blocks demoting last owner) |
 | `POST /api/v1/groups/{id}/members/{memberId}/release` | `manage:groups` (owner) | Releases a claimed non-owner member seat back to an unclaimed placeholder (`user_id = NULL`, `claimed_at = NULL`, `archived = NULL`) while preserving historical ledger rows |
 | `DELETE /api/v1/groups/{id}/members/{memberId}` | `manage:groups` | Removes member (blocks if member has activity or is last owner) (`204`) |
+
+The snapshot checks full group membership and reads the group, members, active expenses, and non-voided settlements in one short SQLite read transaction. Group spend comes from the loaded expenses. The transaction closes before balance calculations, external historical FX lookups, and JSON encoding.
+
+The snapshot returns all active expenses, unfiltered and unpaginated, matching `GET /api/v1/groups/{id}/expenses` without query parameters.
+
+Bearer tokens need both read scopes. A missing scope returns `403 INSUFFICIENT_SCOPE` with the first missing required scope in `details.required_scope`. Sessions pass the scope check. Missing or invalid credentials return `401 UNAUTHORIZED`, non-members and `expense_only` guests receive `403 FORBIDDEN`, and a missing group returns `404 NOT_FOUND`.
+
+The response omits invite and share tokens and exposes share-link presence through `has_share_token`. The caller's archive state appears only as `group.status`. Member objects omit `archived`.
 
 ### Invites & Join (`internal/api/invites.go`)
 | Method & Path | Auth / Scope | Notes |

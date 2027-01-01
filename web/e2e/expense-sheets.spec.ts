@@ -8,7 +8,6 @@ const balances = (page: Page) => sheet(page, 'Group balances');
 const expense = (page: Page) => sheet(page, 'Expense details');
 const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
 const row = (page: Page, title: string) => page.locator('.et-mobile').getByText(title);
-const isSynced = (url: string, method: string) => method === 'GET' && /\/groups\/[^/]+\/expenses/.test(url);
 const saveBar = (root: Locator) => root.locator('.claim-save-bar');
 const saveClaims = (root: Locator) => saveBar(root).getByRole('button', { name: 'Save', exact: true }).click();
 const itemRow = (root: Locator, name: string) => root.locator('.ei-item').filter({ hasText: name });
@@ -94,12 +93,14 @@ test.describe('from the list', () => {
     await expectBackLeaves(page, '/privacy');
   });
 
-  test('background sync keeps running and the bar stays hidden while a sheet is open', async ({ page }) => {
+  test('background sync keeps running and the bar stays hidden while a sheet is open', async ({ page, group }) => {
     await openBalances(page);
     await expect(bar(page)).toBeHidden();
     // Syncs are skipped until the last one is five seconds old.
     await page.waitForTimeout(5200);
-    const synced = page.waitForRequest((r) => isSynced(r.url(), r.method()));
+    const synced = page.waitForRequest(
+      (r) => r.method() === 'GET' && new URL(r.url()).pathname === `/api/v1/groups/${group.id}/snapshot`,
+    );
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await synced;
   });
