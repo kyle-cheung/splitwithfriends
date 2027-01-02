@@ -203,7 +203,7 @@ test('signing up from a shared expense lands back on it, even after a reload', a
   expect(scriptLoads).toEqual([]);
 
   const email = newEmail();
-  await page.getByRole('tab', { name: 'Create account' }).click();
+  await page.getByRole('button', { name: 'Sign up', exact: true }).click();
   await fillForm(page, email);
   await submit(page);
   await expect(codeHeading(page)).toBeVisible();
@@ -328,14 +328,14 @@ test('a code emailed after switching to log in is still there after a reload', a
 test('a shared expense tells Cloudflare nothing until someone uses the email form', async ({ page, scriptLoads }) => {
   await offerGoogle(page);
   await openSharedExpense(page);
-  await page.getByRole('tab', { name: 'Create account' }).click();
-  await expect(page.getByLabel('Your name')).toBeVisible();
-  // Tapping an item sends focus to the form, which isn't the person choosing email.
+  await page.getByRole('button', { name: 'Sign up', exact: true }).click();
+  // Tapping an item sends focus to sign-in, which isn't the person choosing email.
   await page.getByText('Pho bo tai').click();
-  await expect(page.getByLabel('Your name')).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeFocused();
   await page.waitForTimeout(300);
   expect(scriptLoads).toEqual([]);
 
+  await page.getByRole('button', { name: 'Continue with email' }).click();
   await fillForm(page, newEmail());
   await expect.poll(() => scriptLoads.length).toBe(1);
   await submit(page);

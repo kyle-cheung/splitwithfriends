@@ -5456,12 +5456,21 @@
   }
 
   /* The multi-quantity toggle keeps the rounds grid behind a quiet name and chevron */
+  /* A multi-unit row starts with the 44px toggle, so it needs less padding above */
+  .ei-pr:has(> .ei-pr-line) {
+    padding-top: 2px;
+  }
+
   .ei-pr .ei-qty {
     flex: 1;
     justify-content: flex-start;
     min-height: 44px;
-    margin: -7px 0 -7px -6px;
+    margin-left: -6px;
     padding: 4px 6px;
+  }
+
+  .ei-pr .ei-qty-open {
+    background: transparent;
   }
 
   .ei-pr-amt {
@@ -5487,9 +5496,9 @@
     display: none;
   }
 
-  /* Clear of the toggle's 44px tap area above */
+  /* The circles' tap areas reach 7px above them: keep them clear of the toggle */
   .ei-pr-line + .ei-pr-sub {
-    margin-top: 10px;
+    margin-top: 8px;
   }
 
   .ei-pr-qty {
