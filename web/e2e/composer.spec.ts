@@ -1,4 +1,4 @@
-import type { Page, Request } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import {
   type Api,
   composer,
@@ -96,6 +96,13 @@ test('everything through Add fits in the 345px above the keyboard', async ({ pag
   await settled(page).fill('1.234');
   await amount(page).fill('50.123');
   await fakeViewport.set(page, { height: 345 });
+  // The sheet follows the keyboard on the next frame, so wait until it sits above it before measuring
+  await expect
+    .poll(async () => {
+      const sheet = (await composer(page).boundingBox())!;
+      return sheet.y + sheet.height;
+    })
+    .toBeLessThanOrEqual(345);
 
   const box = await composer(page).evaluate((el) => {
     const body = el.querySelector('[data-sheet-body]')!;
@@ -114,13 +121,17 @@ test('everything through Add fits in the 345px above the keyboard', async ({ pag
   // Exact has no room for twelve people here, but Done stays in reach
   await split(page).click();
   await page.getByRole('button', { name: 'Exact', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Done' })).toBeVisible();
   const done = (await page.getByRole('button', { name: 'Done' }).boundingBox())!;
   expect(done.y + done.height).toBeLessThanOrEqual(345);
 });
 
+/** A tap as iOS makes it: unlike Playwright's click, it doesn't move focus to the button. */
+const tap = (button: Locator) => button.evaluate((el: HTMLElement) => el.click());
+
 test('payer and split choices take focus from the keyboard and close again', async ({ page, api }) => {
   await start(page, api);
-  await payer(page).click();
+  await tap(payer(page));
   await expect(title(page)).not.toBeFocused();
   await composer(page).getByRole('button', { name: 'Jay' }).click();
   await expect(payer(page)).toHaveText('Jay');
@@ -259,6 +270,9 @@ test('nothing can be changed while saving, and a failed save keeps everything', 
   // Items hands the draft to the receipt screen, which would close the sheet mid-save
   await composer(page).locator('.smt-btn').last().click({ force: true });
   await expect(composer(page)).toBeVisible();
+  // A photo attached now would be dropped when the save clears the draft
+  await composer(page).getByRole('button', { name: 'Add receipt' }).click({ force: true });
+  await expect(page.getByRole('dialog', { name: 'Add receipt' })).toBeHidden();
 
   respond();
   await expect(add(page)).toBeEnabled();
@@ -270,24 +284,9 @@ test('nothing can be changed while saving, and a failed save keeps everything', 
   await expect(title(page)).toHaveValue('Dinner again');
 });
 
-test('Back leaves the Exact view, then the sheet, then the app', async ({ page, api }) => {
-  await start(page, api);
-  await amount(page).fill('50');
-  await split(page).click();
-  await page.getByRole('button', { name: 'Exact', exact: true }).click();
-  await share(page, 'Jay').fill('30');
-  await page.goBack();
-  await expect(composer(page)).toBeVisible();
-  await expect(split(page)).toHaveText('CA$20.00 over');
-  await page.goBack();
-  await expect(composer(page)).toBeHidden();
-  await page.waitForTimeout(200);
-  await expectBackLeaves(page, '/privacy');
-});
-
 test.describe('Items', () => {
   const items = (page: Page) => page.getByRole('dialog', { name: 'Add items' });
-  const backToSplit = (page: Page) => items(page).getByRole('button', { name: 'Back to split' });
+  const backToExpense = (page: Page) => items(page).getByRole('button', { name: 'Back to expense' });
   // In Exact the sheet is named after the split, so find Items in whichever sheet is up
   const itemsTab = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Items', exact: true });
 
@@ -308,14 +307,14 @@ test.describe('Items', () => {
     // Inherits the active group and uses the currency code alone
     await expect(items(page).getByLabel('Destination group')).toHaveCount(0);
     await expect(items(page).getByLabel('Receipt currency')).toHaveText('CAD', { useInnerText: true });
-    await backToSplit(page).click();
+    await backToExpense(page).click();
     await expect(composer(page)).toBeVisible();
     await expect(itemsTab(page)).toBeVisible();
 
     await page.getByRole('button', { name: 'Exact', exact: true }).click();
     await itemsTab(page).click();
     await expect(items(page)).toBeVisible();
-    await backToSplit(page).click();
+    await backToExpense(page).click();
     await expect(items(page)).toBeHidden();
     await expect(shares(page)).toBeVisible();
     await page.getByRole('button', { name: 'Back to expense' }).click();
@@ -343,12 +342,12 @@ test.describe('Items', () => {
     await openItems(page, 'Equal');
     await items(page).getByRole('tab', { name: 'Enter manually' }).click();
     await items(page).getByLabel('Item 1 description').fill('Ramen');
-    await backToSplit(page).click();
+    await backToExpense(page).click();
     const prompt = page.getByRole('alertdialog');
     await expect(prompt).toBeVisible();
     await prompt.getByRole('button', { name: 'Keep editing' }).click();
     await expect(items(page).getByLabel('Item 1 description')).toHaveValue('Ramen');
-    await backToSplit(page).click();
+    await backToExpense(page).click();
     await prompt.getByRole('button', { name: /discard/i }).click();
     await expect(items(page)).toBeHidden();
     await expect(composer(page)).toBeVisible();

@@ -1207,7 +1207,7 @@
   {open}
   {onClose}
   {onBack}
-  backLabel="Back to split"
+  backLabel="Back to expense"
   mobile="sheet"
   {dirty}
   busy={submitting}

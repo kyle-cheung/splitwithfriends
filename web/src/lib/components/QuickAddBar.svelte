@@ -102,6 +102,10 @@
   let receiptUploadSeq = 0;
   let receiptUploadAbort: AbortController | null = null;
   let barDragDepth = 0;
+  // The capture sheet is showing `Receipt added` for a photo already staged here
+  let receiptChoiceOpen = false;
+  // Items was opened from the split, so Back from it reopens the split
+  let splitOnReturn = false;
 
   let composerView = $state<ComposerView>('form');
   let composerRef = $state<{ returnToForm: () => Promise<void>; showSplitChoices: () => void } | null>(null);
@@ -479,7 +483,13 @@
     receiptId: string;
     previewUrl: string;
     file: File;
+    choosing: boolean;
   }): Promise<void> {
+    // Finished after the capture sheet closed: don't stage it or reopen anything
+    if (!captureModalOpen) {
+      revokeStagedPreview(result.previewUrl);
+      return;
+    }
     abortReceiptUpload();
     revokeStagedPreview(stagedPreviewUrl);
     if (committedPreviewUrl && committedPreviewUrl !== stagedPreviewUrl) {
@@ -488,8 +498,32 @@
     committedPreviewUrl = result.previewUrl;
     stagedReceiptId = result.receiptId;
     stagedPreviewUrl = result.previewUrl;
+    if (result.choosing) {
+      receiptChoiceOpen = true;
+      return;
+    }
     captureModalOpen = false;
     await focusAfterReceiptStaged();
+  }
+
+  /** Every way out of the capture sheet. From `Receipt added` it lands in the add-expense sheet. */
+  function closeCapture(): void {
+    captureModalOpen = false;
+    if (!receiptChoiceOpen) return;
+    receiptChoiceOpen = false;
+    if (!mobileSheetOpen) showSheet();
+  }
+
+  function justAttachReceipt(): void {
+    // iOS opens the keyboard only for a focus inside the tap, so mount the sheet now and focus at once
+    flushSync(closeCapture);
+    if (!title.trim()) mobileTitleEl?.focus({ preventScroll: true });
+  }
+
+  function splitReceiptByItem(): void {
+    receiptChoiceOpen = false;
+    captureModalOpen = false;
+    openItemizedModal('scan', false, true);
   }
 
   function hasDraggedFiles(e: DragEvent): boolean {
@@ -568,11 +602,15 @@
     }
   }
 
-  /** `fromSplit`: Items in the split itemizes this expense, and Back on a phone comes back to the split. */
-  function openItemizedModal(initialTab: 'scan' | 'manual', fromSplit = false): void {
+  /**
+   * `fromSplit`: Items in the split itemizes this expense, and Back on a phone comes back to the split.
+   * `fromPhoto`: `Split by item` on `Receipt added` itemizes this expense too, and Back comes to the sheet.
+   */
+  function openItemizedModal(initialTab: 'scan' | 'manual', fromSplit = false, fromPhoto = false): void {
     if (submitting || uploadingReceipt) return;
     const fromSheet = mobileSheetOpen;
     mobileSheetOpen = false;
+    splitOnReturn = fromSplit;
     onOpenScanReceipt?.({
       initialTab,
       title: title.trim() || undefined,
@@ -581,8 +619,8 @@
       receiptId: stagedReceiptId ?? undefined,
       previewUrl: stagedPreviewUrl ?? undefined,
       fromQuickAdd: true,
-      fromComposer: fromSplit,
-      backToComposer: fromSplit && fromSheet,
+      fromComposer: fromSplit || fromPhoto,
+      backToComposer: (fromSplit && fromSheet) || fromPhoto,
       camera: initialTab === 'scan' && !stagedReceiptId,
     });
   }
@@ -590,11 +628,12 @@
   const openItemsFromSplit = (): void =>
     openItemizedModal(stagedReceiptId ? 'scan' : 'manual', true);
 
-  /** Back from Items: the sheet again, at the split Items was opened from, draft as it was. */
+  /** Back from Items: the sheet again, draft as it was, at the split if Items was opened from there. */
   export async function returnFromItems(): Promise<void> {
-    mobileSheetOpen = true;
+    if (splitOnReturn) mobileSheetOpen = true;
+    else showSheet();
     await tick();
-    if (composerView === 'form') composerRef?.showSplitChoices();
+    if (splitOnReturn && composerView === 'form') composerRef?.showSplitChoices();
   }
 
   export async function openSheet(): Promise<void> {
@@ -1221,6 +1260,19 @@
   <SharesFooter editor={splitEditor} disabled={submitting} onDone={leaveShares} />
 {/snippet}
 
+{#snippet receiptButton()}
+  <ReceiptSlot
+    receiptId={stagedReceiptId}
+    previewUrl={stagedPreviewUrl}
+    uploading={uploadingReceipt}
+    disabled={submitting}
+    variant="glass"
+    ariaLabel={stagedReceiptId || stagedPreviewUrl ? 'View staged receipt' : 'Add receipt'}
+    title={stagedReceiptId || stagedPreviewUrl ? 'View receipt' : 'Add receipt'}
+    onclick={handleReceiptSlotClick}
+  />
+{/snippet}
+
 <Sheet
   open={mobileSheetOpen}
   onClose={() => (mobileSheetOpen = false)}
@@ -1248,22 +1300,6 @@
         </button>
       {/if}
       <h2 class="qa-sheet-title">{sheetTitle}</h2>
-      {#if composerView === 'form' && !containedSheet}
-        <ReceiptSlot
-          receiptId={stagedReceiptId}
-          previewUrl={stagedPreviewUrl}
-          uploading={uploadingReceipt}
-          disabled={submitting}
-          variant="header"
-          ariaLabel={stagedReceiptId || stagedPreviewUrl
-            ? 'View staged receipt'
-            : 'Add receipt'}
-          title={stagedReceiptId || stagedPreviewUrl
-            ? 'View receipt'
-            : 'Add receipt'}
-          onclick={handleReceiptSlotClick}
-        />
-      {/if}
       <button
         type="button"
         class="btn-icon qa-sheet-nav"
@@ -1311,6 +1347,7 @@
       onTitleKeydown={(e) => handleTitleKeydown(e, mobileAmountEl)}
       onAmountKeydown={(e) => handleAmountKeydown(e, mobileTitleEl)}
       onSelectItemized={onOpenScanReceipt ? openItemsFromSplit : undefined}
+      receipt={containedSheet ? undefined : receiptButton}
     />
   </form>
 </Sheet>
@@ -1319,8 +1356,10 @@
   <ReceiptCaptureModal
     open={captureModalOpen}
     title={stagedReceiptId ? 'Replace receipt' : 'Add receipt'}
-    onClose={() => (captureModalOpen = false)}
+    onClose={closeCapture}
     onUploaded={handleCaptureUploaded}
+    onSplitByItem={onOpenScanReceipt ? splitReceiptByItem : undefined}
+    onJustAttach={justAttachReceipt}
   />
 
   <ReceiptLightbox

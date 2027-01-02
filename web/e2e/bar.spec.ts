@@ -13,12 +13,8 @@ test.describe('bottom bar', () => {
     await expect(bar(page)).toBeVisible();
   });
 
-  test('hides while a sheet or drawer overlay is open and returns when closed', async ({ page }) => {
-    await openComposer(page);
-    await expect(bar(page)).toBeHidden();
-    await page.goBack();
-    await expect(bar(page)).toBeVisible();
-
+  // Sheets hiding it are covered by the focus test below
+  test('hides while the groups drawer is open and returns when it closes', async ({ page }) => {
     await page.getByLabel('Open groups menu').click();
     await expect(bar(page)).toBeHidden();
     await page.goBack();

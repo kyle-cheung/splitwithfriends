@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { amountPlaceholder, getCurrencyInfo } from '../../currency';
   import type { SplitEditor } from '../../splitEditor.svelte';
   import type { DefaultSplitType } from '../../types';
@@ -42,6 +42,8 @@
     onTitleKeydown: (e: KeyboardEvent) => void;
     onAmountKeydown: (e: KeyboardEvent) => void;
     onSelectItemized?: () => void;
+    /** The receipt photo button, beside Add. Without it Add takes the whole row. */
+    receipt?: Snippet;
   }
 
   let {
@@ -67,6 +69,7 @@
     onTitleKeydown,
     onAmountKeydown,
     onSelectItemized,
+    receipt,
   }: Props = $props();
 
   type Choices = 'payer' | 'split';
@@ -238,6 +241,7 @@
         <GlassButton type="submit" data-demo="qa-submit" disabled={!canSubmit}>
           {submitting ? 'Adding...' : 'Add expense'}
         </GlassButton>
+        {@render receipt?.()}
       </div>
     </div>
 
@@ -480,12 +484,15 @@
   }
 
   .cc-submit {
-    --glass-button-radius: 13px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
     height: 48px;
   }
 
-  .cc-submit :global(button) {
-    width: 100%;
+  .cc-submit :global(.glass-button) {
+    flex: 1;
+    min-width: 0;
     height: 100%;
     font-size: 16px;
   }
