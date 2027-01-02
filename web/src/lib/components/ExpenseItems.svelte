@@ -36,6 +36,7 @@
   import { mobileViewport } from '../overlays/viewport';
   import type { EditState } from '../editState';
   import { remainingShareMinor } from '../payments';
+  import { inertWhileClosing, reveal } from '../reveal';
   import type {
     BatchClaimInput,
     ExpenseItem,
@@ -523,11 +524,18 @@
     return () => window.removeEventListener('resize', handleViewportResize);
   });
 
+  // Switching expense closes what was open at once: only a tap opens or closes with motion.
+  let skipMotion = $state(false);
+
   // Reset transient UI when switching to a different expense
   $effect(() => {
     const id = detail.expense.id;
     if (id !== lastExpenseId) {
       lastExpenseId = id;
+      skipMotion = true;
+      requestAnimationFrame(() => {
+        skipMotion = false;
+      });
       stagedClaims = new Map();
       picker = null;
       pickerAddOpen = false;
@@ -2393,150 +2401,152 @@
     </button>
 
     {#if extrasOpen}
-      {#if canAssignOthers && onUpdateCharges}
-        <form class="ei-extras-form" onsubmit={handleSaveCharges}>
-          <div class="ei-extras-grid">
-            <div class="ei-field">
-              <label for="ei-tax-{detail.expense.id}">Tax</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-                <input
-                  bind:this={taxInputEl}
-                  id="ei-tax-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftTax}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
+      <div transition:reveal={{ instant: skipMotion }} {@attach inertWhileClosing}>
+        {#if canAssignOthers && onUpdateCharges}
+          <form class="ei-extras-form" onsubmit={handleSaveCharges}>
+            <div class="ei-extras-grid">
+              <div class="ei-field">
+                <label for="ei-tax-{detail.expense.id}">Tax</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                  <input
+                    bind:this={taxInputEl}
+                    id="ei-tax-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftTax}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div class="ei-field">
+                <label for="ei-tip-{detail.expense.id}">Tip</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                  <input
+                    id="ei-tip-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftTip}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div class="ei-field">
+                <label for="ei-fee-{detail.expense.id}">Fees</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                  <input
+                    id="ei-fee-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftFee}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div class="ei-field">
+                <label for="ei-disc-{detail.expense.id}">Discount</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>−{currencySymbol}</span>
+                  <input
+                    id="ei-disc-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num ei-inp-disc"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftDiscount}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
               </div>
             </div>
-            <div class="ei-field">
-              <label for="ei-tip-{detail.expense.id}">Tip</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-                <input
-                  id="ei-tip-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftTip}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
-              </div>
+            <div class="ei-extras-actions">
+              <button type="button" class="ei-btn ei-btn-sm" onclick={cancelCharges}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                class="ei-btn ei-btn-sm ei-btn-primary"
+                disabled={savingCharges || !chargesDirty}
+              >
+                {savingCharges ? 'Saving…' : 'Save'}
+              </button>
             </div>
-            <div class="ei-field">
-              <label for="ei-fee-{detail.expense.id}">Fees</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-                <input
-                  id="ei-fee-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftFee}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
-              </div>
+          </form>
+        {:else}
+          <div class="ei-extras-readonly">
+            <div class="ei-ro-row">
+              <span>Items subtotal</span>
+              <span class="mono-num">
+                {formatMinor(detail.summary.items_subtotal_minor, paidCurrency)}
+              </span>
             </div>
-            <div class="ei-field">
-              <label for="ei-disc-{detail.expense.id}">Discount</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>−{currencySymbol}</span>
-                <input
-                  id="ei-disc-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num ei-inp-disc"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftDiscount}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
+            {#if detail.summary.tax_minor > 0}
+              <div class="ei-ro-row">
+                <span>Tax</span>
+                <span class="mono-num">
+                  +{formatMinor(detail.summary.tax_minor, paidCurrency)}
+                </span>
               </div>
-            </div>
+            {/if}
+            {#if detail.summary.tip_minor > 0}
+              <div class="ei-ro-row">
+                <span>Tip</span>
+                <span class="mono-num">
+                  +{formatMinor(detail.summary.tip_minor, paidCurrency)}
+                </span>
+              </div>
+            {/if}
+            {#if detail.summary.fee_minor > 0}
+              <div class="ei-ro-row">
+                <span>Fees</span>
+                <span class="mono-num">
+                  +{formatMinor(detail.summary.fee_minor, paidCurrency)}
+                </span>
+              </div>
+            {/if}
+            {#if detail.summary.discount_minor > 0}
+              <div class="ei-ro-row">
+                <span>Discount</span>
+                <span class="mono-num">
+                  −{formatMinor(detail.summary.discount_minor, paidCurrency)}
+                </span>
+              </div>
+            {/if}
           </div>
-          <div class="ei-extras-actions">
-            <button type="button" class="ei-btn ei-btn-sm" onclick={cancelCharges}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              class="ei-btn ei-btn-sm ei-btn-primary"
-              disabled={savingCharges || !chargesDirty}
-            >
-              {savingCharges ? 'Saving…' : 'Save'}
-            </button>
-          </div>
-        </form>
-      {:else}
-        <div class="ei-extras-readonly">
-          <div class="ei-ro-row">
-            <span>Items subtotal</span>
-            <span class="mono-num">
-              {formatMinor(detail.summary.items_subtotal_minor, paidCurrency)}
-            </span>
-          </div>
-          {#if detail.summary.tax_minor > 0}
-            <div class="ei-ro-row">
-              <span>Tax</span>
-              <span class="mono-num">
-                +{formatMinor(detail.summary.tax_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-          {#if detail.summary.tip_minor > 0}
-            <div class="ei-ro-row">
-              <span>Tip</span>
-              <span class="mono-num">
-                +{formatMinor(detail.summary.tip_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-          {#if detail.summary.fee_minor > 0}
-            <div class="ei-ro-row">
-              <span>Fees</span>
-              <span class="mono-num">
-                +{formatMinor(detail.summary.fee_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-          {#if detail.summary.discount_minor > 0}
-            <div class="ei-ro-row">
-              <span>Discount</span>
-              <span class="mono-num">
-                −{formatMinor(detail.summary.discount_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-        </div>
-      {/if}
+        {/if}
+      </div>
     {/if}
   </div>
 
@@ -2615,7 +2625,7 @@
       </button>
 
       {#if peopleOpen}
-        <div class="ei-people-list-self">
+        <div class="ei-people-list-self" transition:reveal={{ instant: skipMotion }} {@attach inertWhileClosing}>
           {#each personRows as row (row.member.id)}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
@@ -2854,7 +2864,7 @@
 {/snippet}
 
 {#snippet roundsGrid(row: ItemRowViewModel)}
-  <div class="ei-rounds-wrap">
+  <div class="ei-rounds-wrap" transition:reveal={{ instant: skipMotion }} {@attach inertWhileClosing}>
     <ItemRoundsGrid
       item={row.item}
       members={roundsMembersFor(row.item)}
@@ -3387,6 +3397,8 @@
 
 <style>
   .ei-sheet {
+    /* Sections open and close in this time (`REVEAL_MS`), and their chevrons turn with them. */
+    --reveal-duration: 200ms;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -4040,7 +4052,6 @@
 
   .ei-rounds-wrap {
     margin-top: 10px;
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-pill {
@@ -4348,7 +4359,7 @@
     align-items: center;
     color: var(--ink-muted);
     flex-shrink: 0;
-    transition: transform var(--dur-normal) var(--ease-out);
+    transition: transform var(--reveal-duration) var(--ease-out);
   }
 
   .ei-qty:hover .ei-chev {
@@ -4661,7 +4672,7 @@
 
   .ei-extras-row :global(.ei-extras-chev) {
     color: var(--ink-muted);
-    transition: transform var(--dur-normal) var(--ease-out);
+    transition: transform var(--reveal-duration) var(--ease-out);
   }
 
   .ei-extras-open .ei-extras-row :global(.ei-extras-chev) {
@@ -4670,7 +4681,6 @@
 
   .ei-extras-form {
     padding: 2px 18px 14px;
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-extras-grid {
@@ -4701,7 +4711,6 @@
     gap: 5px;
     font-size: 12px;
     color: var(--ink-secondary);
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-ro-row {
@@ -4867,7 +4876,7 @@
 
   .ei-people-toggle :global(.ei-people-chev) {
     color: var(--ink-muted);
-    transition: transform var(--dur-normal) var(--ease-out);
+    transition: transform var(--reveal-duration) var(--ease-out);
   }
 
   .ei-people-open .ei-people-toggle :global(.ei-people-chev) {
@@ -4876,7 +4885,6 @@
 
   .ei-people-list-self {
     padding: 0 8px 12px;
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-person-self {
@@ -5340,13 +5348,14 @@
       animation: none;
     }
 
-    .ei-rounds-wrap,
     .ei-inline-add-form,
     .ei-pk-add-form {
       animation: none;
     }
 
-    .ei-chev {
+    .ei-chev,
+    .ei-extras-row :global(.ei-extras-chev),
+    .ei-people-toggle :global(.ei-people-chev) {
       transition: none;
     }
   }

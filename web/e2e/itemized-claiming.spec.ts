@@ -122,6 +122,7 @@ test.describe('on mobile', () => {
     await expect(pip(item, 'Jay', 2)).toHaveAttribute('aria-pressed', 'true');
     await expect(pip(item, 'Alex Tester', 2)).toHaveAttribute('aria-pressed', 'false');
     await item.getByRole('button', { name: 'Collapse 2 units of Bia hoi' }).click();
+    await expect(item.locator('.irg')).toHaveCount(0);
     await expect(personAmt(panel, 'Alex Tester')).toHaveText('CA$3.00');
     await expect(personAmt(panel, 'Jay')).toHaveText('CA$3.00');
 
