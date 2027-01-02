@@ -14,12 +14,21 @@
     open: boolean;
     title?: string;
     onClose: () => void;
+    /**
+     * The preview URL belongs to the receiver from here on. `choosing`: this sheet stays open as the `Receipt added`
+     * step, so don't close it.
+     */
     onUploaded: (result: {
       receiptId: string;
       previewUrl: string;
       file: File;
+      choosing: boolean;
     }) => void | Promise<void>;
     autoOpenPicker?: boolean;
+    /** Opt-in: on a phone, an uploaded photo is offered for splitting by item before this closes. */
+    onSplitByItem?: () => void;
+    /** `Just attach photo` on that step. Must close this sheet. */
+    onJustAttach?: () => void;
   }
 
   let {
@@ -28,6 +37,8 @@
     onClose,
     onUploaded,
     autoOpenPicker = false,
+    onSplitByItem,
+    onJustAttach,
   }: Props = $props();
 
   const phoneLayout = new MediaQuery('max-width: 767px');
@@ -36,6 +47,8 @@
   let dragActive = $state(false);
   let uploadError = $state<string | null>(null);
   let pendingAttempt = $state<{ file: File; skipCompression: boolean } | null>(null);
+  /** Shown on the `Receipt added` step. Owned by the receiver of `onUploaded`, so never revoked here. */
+  let choicePreviewUrl = $state<string | null>(null);
 
   let captureMode = $state<'none' | 'phone' | 'webcam'>('none');
   let webcamStream = $state<MediaStream | null>(null);
@@ -77,6 +90,7 @@
     dragActive = false;
     uploadError = null;
     pendingAttempt = null;
+    choicePreviewUrl = null;
   }
 
   function isMobileCameraDevice(): boolean {
@@ -112,6 +126,7 @@
       abortPendingUpload();
       stopCapture();
       dragActive = false;
+      choicePreviewUrl = null;
     }
   });
 
@@ -124,7 +139,7 @@
 
   // Clipboard image paste support while modal is open in dropzone state
   $effect(() => {
-    if (!open || uploading || captureMode !== 'none') return;
+    if (!open || uploading || captureMode !== 'none' || choicePreviewUrl) return;
 
     const handlePaste = (e: ClipboardEvent) => {
       const data = e.clipboardData;
@@ -254,11 +269,14 @@
 
       createdPreviewUrl = URL.createObjectURL(prepared);
       handedOff = true;
+      const choosing = Boolean(onSplitByItem && phoneLayout.current);
       await onUploaded({
         receiptId: res.receipt_id,
         previewUrl: createdPreviewUrl,
         file: prepared,
+        choosing,
       });
+      if (choosing && open && seq === uploadSeq) choicePreviewUrl = createdPreviewUrl;
     } catch (err) {
       if (handedOff && createdPreviewUrl) {
         URL.revokeObjectURL(createdPreviewUrl);
@@ -307,7 +325,7 @@
 <Modal
   {open}
   {onClose}
-  {title}
+  title={choicePreviewUrl ? 'Receipt added' : title}
   size="sm"
   mobile="sheet"
   busy={uploading}
@@ -317,6 +335,23 @@
       <div class="rcm-uploading" role="status" aria-live="polite">
         <span class="rcm-spinner" aria-hidden="true"></span>
         <p class="rcm-uploading-title">Uploading…</p>
+      </div>
+    {:else if choicePreviewUrl}
+      <div class="rcm-choice">
+        <img class="rcm-choice-photo" src={choicePreviewUrl} alt="Receipt" />
+        <div class="rcm-take-photo">
+          <GlassButton onclick={onSplitByItem}>
+            <Icon name="receipt" size={18} />
+            <span>Split by item</span>
+          </GlassButton>
+        </div>
+        <button type="button" class="btn rcm-phone-btn" onclick={onJustAttach ?? onClose}>
+          Just attach photo
+        </button>
+        <p class="rcm-ai-note">
+          Split by item sends the photo to an AI provider to read items. Cover card numbers and private details.
+          <a href="/privacy#receipt-scanning" target="_blank" rel="noopener noreferrer">Learn more</a>
+        </p>
       </div>
     {:else if captureMode === 'phone'}
       <div class="rcm-phone-wrap">
@@ -563,6 +598,38 @@
     width: 100%;
     height: 100%;
     font-size: 14.5px;
+  }
+
+  .rcm-choice {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 0;
+  }
+
+  .rcm-choice-photo {
+    display: block;
+    align-self: center;
+    max-width: 100%;
+    max-height: 240px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-hairline);
+    object-fit: contain;
+  }
+
+  .rcm-ai-note {
+    margin: 2px 0 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--ink-secondary);
+    text-align: center;
+  }
+
+  .rcm-ai-note a {
+    color: var(--ink-secondary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-color: var(--border-strong);
   }
 
   /* Stack PhoneHandoffPanel vertically inside size="sm" modal width */

@@ -62,12 +62,12 @@
       <button
         type="button"
         class="mab-icon-btn"
-        aria-label={scanLabel}
+        aria-label="Balances"
         aria-haspopup="dialog"
-        data-demo="bar-scan"
-        onclick={(e) => run(e, onScan)}
+        data-demo="bar-balances"
+        onclick={(e) => run(e, onBalances)}
       >
-        <Icon name="camera" size={22} strokeWidth={1.9} />
+        <Icon name="scale" size={22} strokeWidth={1.9} />
       </button>
     </GlassSurface>
   </div>
@@ -84,12 +84,12 @@
       <button
         type="button"
         class="mab-icon-btn"
-        aria-label="Balances"
+        aria-label={scanLabel}
         aria-haspopup="dialog"
-        data-demo="bar-balances"
-        onclick={(e) => run(e, onBalances)}
+        data-demo="bar-scan"
+        onclick={(e) => run(e, onScan)}
       >
-        <Icon name="scale" size={22} strokeWidth={1.9} />
+        <Icon name="camera" size={22} strokeWidth={1.9} />
       </button>
     </GlassSurface>
   </div>

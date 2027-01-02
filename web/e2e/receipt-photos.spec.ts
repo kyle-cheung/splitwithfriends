@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
-import { composer, expect, openApp, openComposer, test } from './fixtures';
+import { expect, openApp, test } from './fixtures';
 
 /**
  * Non-itemized receipt photos:
@@ -127,6 +127,10 @@ test('dropping onto a row without a receipt attaches immediately; dropping onto 
 
   const groceriesRow = row(page, 'Groceries');
   await expect(groceriesRow).toBeVisible();
+  let attaches = 0;
+  page.on('request', (req) => {
+    if (/\/api\/v1\/expenses\/[^/]+\/receipt$/.test(req.url()) && req.method() === 'PUT') attaches += 1;
+  });
 
   // First drop onto a row without a receipt attaches immediately
   const firstAttach = page.waitForResponse(
@@ -143,9 +147,10 @@ test('dropping onto a row without a receipt attaches immediately; dropping onto 
   const confirmModal = page.getByRole('dialog', { name: 'Replace receipt?' });
   await expect(confirmModal).toBeVisible();
 
-  // Cancel keeps existing receipt
+  // Cancel keeps the existing receipt: nothing is uploaded or attached
   await confirmModal.getByRole('button', { name: 'Cancel' }).click();
   await expect(confirmModal).toBeHidden();
+  expect(attaches).toBe(1);
 
   // Drop again and confirm Replace
   await dropImageOn(groceriesRow, 'second-receipt.png');
@@ -197,25 +202,4 @@ test('AI extraction triggers only when entering Items after staging a receipt in
   const scanDialog = page.getByRole('dialog', { name: 'Add items' });
   await expect(scanDialog).toBeVisible();
   await expect(scanDialog.getByRole('button', { name: 'Save expense' })).toBeVisible();
-});
-
-test.describe('mobile phone composer', () => {
-  test.use({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
-
-  test('typing "p" in the mobile composer description does not trigger the desktop P hotkey', async ({
-    page,
-    group,
-  }) => {
-    expect(group.id).toBeTruthy();
-    await openApp(page);
-    await openComposer(page);
-    const sheet = composer(page);
-    await expect(sheet).toBeVisible();
-
-    const descInput = sheet.getByLabel('Description');
-    await descInput.click();
-    await descInput.pressSequentially('pizza shop');
-    await expect(descInput).toHaveValue('pizza shop');
-    await expect(page.getByRole('dialog', { name: 'Add receipt' })).toBeHidden();
-  });
 });

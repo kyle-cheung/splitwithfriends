@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import GlassSurface from './glass/GlassSurface.svelte';
   import { getReceiptImageUrl } from '../api/client';
 
   interface Props {
@@ -7,7 +8,7 @@
     previewUrl?: string | null;
     uploading?: boolean;
     disabled?: boolean;
-    variant?: 'bar' | 'header' | 'inspector';
+    variant?: 'bar' | 'glass' | 'inspector';
     ariaLabel?: string;
     title?: string;
     onclick: () => void;
@@ -45,48 +46,65 @@
 
   let resolvedAriaLabel = $derived(ariaLabel ?? defaultLabel);
   let resolvedTitle = $derived(title ?? defaultLabel);
-  let iconSize = $derived(variant === 'inspector' ? 15 : 14);
+  let iconSize = $derived(variant === 'glass' ? 21 : variant === 'inspector' ? 15 : 14);
 </script>
 
-<button
-  type="button"
-  class={[
-    'rs-btn',
-    `rs-${variant}`,
-    isFilled && 'rs-filled',
-    uploading && 'rs-uploading',
-  ]}
-  disabled={disabled || uploading}
-  aria-label={resolvedAriaLabel}
-  aria-busy={uploading ? 'true' : undefined}
-  title={resolvedTitle}
-  {onclick}
->
-  <span class="rs-frame">
-    {#if hasImage && imgSrc}
-      <img
-        src={imgSrc}
-        alt=""
-        class={['rs-thumb', uploading && 'rs-thumb-dim']}
-        loading="lazy"
-        decoding="async"
-        onerror={() => {
-          imgFailed = true;
-        }}
-      />
-    {/if}
+{#snippet slot()}
+  <button
+    type="button"
+    class={[
+      'rs-btn',
+      `rs-${variant}`,
+      isFilled && 'rs-filled',
+      uploading && 'rs-uploading',
+    ]}
+    disabled={disabled || uploading}
+    aria-label={resolvedAriaLabel}
+    aria-busy={uploading ? 'true' : undefined}
+    title={resolvedTitle}
+    {onclick}
+  >
+    <span class="rs-frame">
+      {#if hasImage && imgSrc}
+        <img
+          src={imgSrc}
+          alt=""
+          class={['rs-thumb', uploading && 'rs-thumb-dim']}
+          loading="lazy"
+          decoding="async"
+          onerror={() => {
+            imgFailed = true;
+          }}
+        />
+      {/if}
 
-    {#if uploading}
-      <span class={['rs-upload-overlay', !hasImage && 'rs-shimmer']} aria-hidden="true">
-        <span class="rs-spinner"></span>
-      </span>
-    {:else if !hasImage}
-      <span class="rs-icon" aria-hidden="true">
-        <Icon name={isFilled ? 'receipt' : 'camera'} size={iconSize} />
-      </span>
-    {/if}
+      {#if uploading}
+        <span
+          class={['rs-upload-overlay', !hasImage && (variant === 'glass' ? 'rs-clear' : 'rs-shimmer')]}
+          aria-hidden="true"
+        >
+          <span class="rs-spinner"></span>
+        </span>
+      {:else if !hasImage}
+        <span class="rs-icon" aria-hidden="true">
+          <Icon
+            name={isFilled ? 'receipt' : 'camera'}
+            size={iconSize}
+            strokeWidth={variant === 'glass' ? 1.9 : undefined}
+          />
+        </span>
+      {/if}
+    </span>
+  </button>
+{/snippet}
+
+{#if variant === 'glass'}
+  <span class="rs-glass-wrap">
+    <GlassSurface>{@render slot()}</GlassSurface>
   </span>
-</button>
+{:else}
+  {@render slot()}
+{/if}
 
 <style>
   .rs-btn {
@@ -169,36 +187,41 @@
     border-color: var(--ink-secondary);
   }
 
-  /* Variant: header (mobile CompactComposer sheet header, 44x44 tap target) */
-  .rs-header {
-    width: 44px;
-    height: 44px;
+  /* Variant: glass (phone add-expense sheet, beside Add): a 48px white glass circle, as in the phone bar */
+  .rs-glass-wrap {
+    --glass-fill: 0.84;
+    display: block;
+    flex: none;
+    width: 48px;
+    height: 48px;
   }
 
-  .rs-header .rs-frame {
-    width: 28px;
-    height: 28px;
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-sidebar);
-  }
-
-  .rs-header:hover:not(:disabled) {
+  .rs-glass {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     color: var(--ink-primary);
   }
 
-  .rs-header:hover:not(:disabled) .rs-frame {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
+  .rs-glass:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
   }
 
-  .rs-header.rs-filled .rs-frame {
-    border: 1px solid var(--border-strong);
-    background: var(--bg-subtle);
-    box-shadow: var(--shadow-xs);
+  .rs-glass .rs-frame {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
   }
 
-  .rs-header.rs-filled:hover:not(:disabled) .rs-frame {
-    border-color: var(--ink-secondary);
+  .rs-glass .rs-spinner {
+    width: 18px;
+    height: 18px;
+    border-width: 2px;
+  }
+
+  .rs-clear {
+    background: none;
   }
 
   /* Variant: inspector (ExpenseInspector top-right header slot) */
