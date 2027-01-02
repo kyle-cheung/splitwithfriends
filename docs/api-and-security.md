@@ -25,7 +25,7 @@ Bearer tokens are strictly forbidden on:
 ### Idempotency (`internal/api/idempotency.go`)
 `WithIdempotency` wraps key creation and action routes (`POST /groups`, `POST /groups/{id}/members`, `POST /groups/{id}/invites/rotate`, `POST /groups/{id}/expenses`, `POST /groups/{id}/expenses/itemized`, `POST /groups/{id}/settlements`, `POST /receipts/create-expense`, `POST /expenses/{id}/items`, `POST /expenses/{id}/share-link`, `PUT /expenses/{id}/claims`):
 - Triggered when `Idempotency-Key` header is present (max 256 chars).
-- Keyed by `(key, user_id)` in `idempotency_keys`; stores `(method, path, response_code, response_body)` for all `< 500` responses.
+- Keyed by `(key, user_id)` in `idempotency_keys`; stores `(method, path, response_code, response_body)` for all `< 500` responses except `401` and `403`. Those are authorization refusals that wrote nothing, so a caller that fixes its credentials or scopes (for example adding `manage:invites` for `create_share_token`) can retry with the same key.
 - Reusing a key on a different method/path returns `409 IDEMPOTENCY_CONFLICT`.
 - Replays return the cached status/body with header `X-Idempotent-Replay: true`.
 - Membership is verified before cache lookups. The group and expense POST routes require full group membership. `PUT /api/v1/expenses/{id}/claims` accepts full group membership or an active grant for that expense. The batch route rejects a cached success if the caller now occupies a different seat or would see full-group data as a guest. Concurrent requests sharing `(key, user_id)` serialize.

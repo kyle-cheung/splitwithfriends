@@ -232,7 +232,10 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 		statusCode := rec.statusCode
 		bodyBytes := rec.body.Bytes()
 
-		if statusCode < http.StatusInternalServerError {
+		// 401 and 403 are authorization refusals that wrote nothing. Leaving them unstored lets a
+		// caller retry with the same key once its credentials or scopes are fixed.
+		authRefused := statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden
+		if statusCode < http.StatusInternalServerError && !authRefused {
 			// Detach from request cancellation so a dropped client connection after DB commit
 			// still persists the idempotency record for safe retries.
 			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), idempotencyPersistTTL)

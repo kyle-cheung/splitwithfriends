@@ -1559,6 +1559,14 @@ func TestShareLinkTokensRequireManageInvites(t *testing.T) {
 	wantManageInvites("share-link", doJSONReq(t, env.handler, http.MethodPost, shareLink, map[string]any{}, bearer(writeOnly, "")))
 
 	withInvites := env.createBearerToken(t, alice, []string{auth.ScopeWriteExpenses, auth.ScopeManageInvites})
+
+	// The refusal is not cached: after fixing its token, an agent can retry with the same key.
+	wantManageInvites("keyed create", doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", receiptBody(true), bearer(writeOnly, "share-scope-retry")))
+	retry := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", receiptBody(true), bearer(withInvites, "share-scope-retry"))
+	if retry.Code != http.StatusCreated || retry.Header().Get(IdempotentReplayHeader) != "" || !strings.Contains(retry.Body.String(), `"share_token"`) {
+		t.Fatalf("expected the same-key retry with manage:invites to create the expense, got %d: %s", retry.Code, retry.Body.String())
+	}
+
 	if rec := doJSONReq(t, env.handler, http.MethodPost, shareLink, map[string]any{}, bearer(withInvites, "")); rec.Code != http.StatusOK {
 		t.Fatalf("expected share-link with manage:invites to succeed, got %d: %s", rec.Code, rec.Body.String())
 	}
