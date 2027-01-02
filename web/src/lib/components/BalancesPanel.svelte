@@ -1847,7 +1847,7 @@
   <div class="bp-ledger-row">
     <div class="bp-ledger-main">
       <span
-        class="bp-peer-avatar"
+        class="bp-peer-avatar glass-chip"
         style={peer.avatarStyle}
         aria-hidden="true"
       >
@@ -2250,7 +2250,7 @@
                 onclick={() => void handleRowClick(row.member.member_id)}
               >
                 <span class="bp-member-left">
-                  <span class="bp-avatar" style={row.avatarStyle} aria-hidden="true">{row.initials}</span>
+                  <span class="bp-avatar glass-chip" style={row.avatarStyle} aria-hidden="true">{row.initials}</span>
                   <span class="bp-member-identity">
                     <span class="bp-member-name-row">
                       <span class="bp-member-name" title={row.member.display_name}>
@@ -2934,9 +2934,6 @@
   .bp-avatar,
   :global(.bp-peer-avatar) {
     border-radius: 50%;
-    background: var(--av-bg);
-    color: var(--av-ink);
-    border: 1px solid var(--av-ring);
     display: inline-flex;
     align-items: center;
     justify-content: center;

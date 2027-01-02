@@ -393,7 +393,7 @@
       >
         <div class="friend-chips">
           {#each friends as friend, idx (friend)}
-            <span class="friend-chip">
+            <span class="friend-chip glass-chip is-clear">
               <span>{friend}</span>
               <button
                 type="button"
@@ -729,6 +729,7 @@
   }
 
   .friend-chip {
+    --chip-ink: var(--ink-primary);
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -736,11 +737,8 @@
     max-width: 100%;
     padding: 0 3px 0 8px;
     border-radius: var(--radius-full);
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
     font-size: 12px;
     font-weight: 500;
-    color: var(--ink-primary);
     line-height: 1;
   }
 

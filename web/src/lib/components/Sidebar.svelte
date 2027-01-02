@@ -10,6 +10,7 @@
     getInitials,
     getPaymentMethodLabel,
   } from '../stores/app.svelte';
+  import { ACCOUNT_BADGE_STYLE } from '../memberBadges';
   import type { Group } from '../types';
 
   interface Props {
@@ -629,7 +630,7 @@
         onclick={handleOpenSettings}
         title="Profile & API settings"
       >
-        <span class="user-avatar" aria-hidden="true">
+        <span class="user-avatar glass-chip" style={ACCOUNT_BADGE_STYLE} aria-hidden="true">
           {getInitials(appState.user.name)}
         </span>
         <span class="user-meta">
@@ -1066,9 +1067,6 @@
     width: 26px;
     height: 26px;
     border-radius: var(--radius-full);
-    background: var(--bg-accent-soft);
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-primary);
     font-size: 10.5px;
     font-weight: 600;
     display: inline-flex;

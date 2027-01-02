@@ -6,7 +6,7 @@
   export interface RoundsMember {
     member: GroupMember;
     initials: string;
-    style: string; // from memberBadges.ts: --av-bg, --av-ink, --av-ring, --av-dot, --av-border
+    style: string; // from memberBadges.ts: --av-ink, --av-ring, --av-dot
     count: number; // 0..qty
     interactive: boolean; // false for non-viewer rows on shared link
     dimmed: boolean; // true when another member is focused from Breakdown or non-viewer on shared link
@@ -299,7 +299,7 @@
 {#snippet allToggle()}
   <button
     type="button"
-    class={`irg-all-btn${allFull ? ' irg-all-btn--active' : ''}`}
+    class={`irg-all-btn glass-chip is-clear${allFull ? ' irg-all-btn--active' : ''}`}
     title={allFull ? 'Clear everyone from all units' : 'Everyone on all units'}
     aria-pressed={allFull}
     {disabled}
@@ -379,7 +379,7 @@
         style={row.style}
       >
         <span class="irg-step-who">
-          <span class="irg-avatar" aria-hidden="true">{row.initials}</span>
+          <span class="irg-avatar glass-chip" aria-hidden="true">{row.initials}</span>
           <span class="irg-name">{row.member.display_name}</span>
         </span>
         <button
@@ -460,12 +460,12 @@
             {disabled}
             onclick={() => handlePersonClick(row)}
           >
-            <span class="irg-avatar" aria-hidden="true">{row.initials}</span>
+            <span class="irg-avatar glass-chip" aria-hidden="true">{row.initials}</span>
             <span class="irg-name">{row.member.display_name}</span>
           </button>
         {:else}
           <span class="irg-person irg-person--static" title={personTitle(row)}>
-            <span class="irg-avatar" aria-hidden="true">{row.initials}</span>
+            <span class="irg-avatar glass-chip" aria-hidden="true">{row.initials}</span>
             <span class="irg-name">{row.member.display_name}</span>
           </span>
         {/if}
@@ -658,9 +658,6 @@
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    background: var(--av-bg, #f3f4f6);
-    color: var(--av-ink, #4b5563);
-    border: 1px solid var(--av-ring, #d1d5db);
     font-size: 8.5px;
     font-weight: 700;
     display: inline-grid;
@@ -852,22 +849,11 @@
     border-radius: var(--radius-full, 9999px);
     font-size: 12px;
     font-weight: 600;
-    color: var(--ink-muted);
     flex: none;
-    transition:
-      background 0.13s ease,
-      color 0.13s ease,
-      box-shadow 0.13s ease;
   }
-  .irg-all-btn:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-  .irg-all-btn--active,
-  .irg-all-btn--active:hover {
-    background: var(--irg-accent-soft);
-    color: var(--irg-accent);
-    box-shadow: inset 0 0 0 1px var(--irg-accent-ring);
+  .irg-all-btn--active {
+    --chip-ink: var(--accent-ink);
+    --chip-line: var(--accent-border-strong);
   }
   .irg-add-row {
     padding-top: 4px;

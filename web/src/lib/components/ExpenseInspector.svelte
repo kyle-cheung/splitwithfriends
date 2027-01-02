@@ -1257,7 +1257,7 @@
             {#each participantRows as row (row.sp.member_id)}
               <div class="ei-part-row">
                 <div class="ei-part-left">
-                  <span class="ei-part-avatar" style={row.badge.style} aria-hidden="true">
+                  <span class="ei-part-avatar glass-chip" style={row.badge.style} aria-hidden="true">
                     {row.badge.initials}
                   </span>
                   <div class="ei-part-text">
@@ -1864,10 +1864,7 @@
     box-sizing: border-box;
     width: 24px;
     height: 24px;
-    border: 1px solid var(--av-ring);
     border-radius: 50%;
-    background: var(--av-bg);
-    color: var(--av-ink);
     font-size: 9.5px;
     font-weight: 600;
     line-height: 1;

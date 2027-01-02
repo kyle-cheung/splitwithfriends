@@ -685,7 +685,7 @@
       >
         <div class="chip-flow">
           {#each pendingNames as name, idx (name)}
-            <span class="name-chip">
+            <span class="name-chip glass-chip is-clear">
               <span>{name}</span>
               <button
                 type="button"
@@ -784,14 +784,14 @@
           {#each visibleStackMembers as member (member.id)}
             {const badge = $derived(memberBadgeMap.get(member.id) ?? FALLBACK_MEMBER_BADGE)}
             <span
-              class="inv-avatar {!member.user_id ? 'unclaimed' : ''}"
+              class="inv-avatar {member.user_id ? 'glass-chip' : 'seat-chip'}"
               style={member.user_id ? badge.style : undefined}
             >
               {badge.initials}
             </span>
           {/each}
           {#if overflowMemberCount > 0}
-            <span class="inv-avatar unclaimed">+{overflowMemberCount}</span>
+            <span class="inv-avatar glass-chip is-clear">+{overflowMemberCount}</span>
           {/if}
         </span>
 
@@ -819,7 +819,7 @@
               {const badge = $derived(memberBadgeMap.get(member.id) ?? FALLBACK_MEMBER_BADGE)}
               <div class="inv-member-row">
                 <span
-                  class="inv-avatar {!member.user_id ? 'unclaimed' : ''}"
+                  class="inv-avatar {member.user_id ? 'glass-chip' : 'seat-chip'}"
                   style={member.user_id ? badge.style : undefined}
                 >
                   {badge.initials}
@@ -1096,6 +1096,7 @@
   }
 
   .name-chip {
+    --chip-ink: var(--ink-primary);
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -1103,13 +1104,8 @@
     max-width: 100%;
     padding: 0 4px 0 9px;
     border-radius: var(--radius-full);
-    background: var(--bg-canvas);
-    box-shadow:
-      var(--shadow-xs),
-      0 0 0 1px var(--border-hairline);
     font-size: 12px;
     font-weight: 500;
-    color: var(--ink-primary);
     line-height: 1;
   }
 
@@ -1388,19 +1384,10 @@
     justify-content: center;
     font-size: 9.5px;
     font-weight: 600;
-    background: var(--av-bg);
-    color: var(--av-ink);
-    border: 1px solid var(--av-ring);
-  }
-
-  .inv-avatar.unclaimed {
-    background: var(--bg-canvas);
-    border: 1px dashed var(--border-strong);
-    color: var(--ink-secondary);
   }
 
   .avatar-stack .inv-avatar {
-    box-shadow: 0 0 0 2px var(--bg-canvas);
+    --chip-gap: 0 0 0 2px var(--bg-canvas);
   }
 
   .avatar-stack .inv-avatar + .inv-avatar {

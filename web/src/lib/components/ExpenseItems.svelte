@@ -1896,7 +1896,7 @@
               Paid by
               {#if payer}
                 <span
-                  class="ei-av ei-av-on ei-av-xs"
+                  class="ei-av glass-chip ei-av-xs"
                   style={getMemberBadge(payer.id).style}
                   aria-hidden="true"
                 >
@@ -2376,7 +2376,7 @@
             if (hoveredMemberId === row.member.id) hoveredMemberId = null;
           }}
         >
-          <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
+          <span class="ei-av glass-chip ei-av-md" style={row.style} aria-hidden="true">
             {row.initials}
           </span>
 
@@ -2445,7 +2445,7 @@
                 if (hoveredMemberId === row.member.id) hoveredMemberId = null;
               }}
             >
-              <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
+              <span class="ei-av glass-chip ei-av-md" style={row.style} aria-hidden="true">
                 {row.initials}
               </span>
 
@@ -2686,7 +2686,7 @@
         <button
           type="button"
           data-demo="ei-claim-all"
-          class={['ei-pill', scope.allOn && 'ei-pill-on']}
+          class={['ei-pill', 'glass-chip', 'is-clear', scope.allOn && 'ei-pill-on']}
           aria-pressed={scope.allOn}
           title={scope.allOn
             ? `Clear everyone from ${scope.label}`
@@ -2720,14 +2720,14 @@
       {/each}
       {@const hidden = selfStripHiddenCount(scope)}
       {#if hidden > 0}
-        <span class="ei-av ei-av-more ei-av-static mono-num" role="img" title="{hidden} more" aria-label="{hidden} more">
+        <span class="ei-av glass-chip is-clear ei-av-static mono-num" role="img" title="{hidden} more" aria-label="{hidden} more">
           +{hidden}
         </span>
       {/if}
     {:else if scope.allOn}
       <button
         type="button"
-        class={['ei-pill', 'ei-pill-on']}
+        class="ei-pill glass-chip is-clear ei-pill-on"
         aria-pressed={true}
         title="Clear everyone from {scope.label}"
         onclick={(e) => {
@@ -2758,7 +2758,7 @@
     {:else if scope.singleExcluded}
       <button
         type="button"
-        class={['ei-pill', 'ei-pill-except']}
+        class="ei-pill glass-chip is-clear ei-pill-except"
         title="Everyone except {scope.singleExcluded.member.display_name}. Tap to adjust"
         onclick={(e) => {
           e.stopPropagation();
@@ -2773,7 +2773,7 @@
       </button>
       <button
         type="button"
-        class={['ei-pill']}
+        class="ei-pill glass-chip is-clear"
         aria-pressed={false}
         title="Everyone shared {scope.label}"
         onclick={(e) => {
@@ -2807,7 +2807,7 @@
       {#if scope.extraClaimedCount > 0}
         <button
           type="button"
-          class={['ei-av', 'ei-av-more', 'mono-num']}
+          class={['ei-av', 'glass-chip', 'is-clear', 'mono-num']}
           title="{scope.extraClaimedCount} more · tap to see everyone"
           onclick={(e) => {
             e.stopPropagation();
@@ -2819,7 +2819,7 @@
       {/if}
       <button
         type="button"
-        class={['ei-pill']}
+        class="ei-pill glass-chip is-clear"
         aria-pressed={false}
         title="Everyone shared {scope.label}"
         onclick={(e) => {
@@ -2856,9 +2856,8 @@
       class={[
         'ei-av',
         'ei-av-static',
-        entry.state === 'on' && 'ei-av-on',
+        entry.state !== 'off' && 'glass-chip',
         entry.state === 'off' && 'ei-av-off',
-        entry.state === 'part' && 'ei-av-part',
         isDimmedByHover(entry.member.id) && 'dim',
       ]}
       style={entry.style}
@@ -2878,10 +2877,9 @@
         data-demo="ei-claim-{entry.member.id}"
         class={[
           'ei-av',
-          entry.state === 'on' && 'ei-av-on',
+          entry.state !== 'off' && 'glass-chip',
           entry.state === 'off' && 'ei-av-off',
-          entry.state === 'part' && 'ei-av-part',
-          isDimmedByHover(entry.member.id) && 'dim',
+            isDimmedByHover(entry.member.id) && 'dim',
         ]}
         style={entry.style}
         title={entry.title}
@@ -3022,7 +3020,7 @@
             class={[
               'ei-av',
               'ei-av-sm',
-              row.state !== 'off' ? 'ei-av-on' : 'ei-av-off',
+              row.state !== 'off' ? 'glass-chip' : 'ei-av-off',
             ]}
             style={row.style}
             aria-hidden="true"
@@ -3427,12 +3425,6 @@
       box-shadow var(--dur-normal) var(--ease-out);
   }
 
-  .ei-av-on {
-    background: var(--av-bg);
-    color: var(--av-ink);
-    border: 1.5px var(--av-border, solid) var(--av-ring);
-  }
-
   .ei-av-off {
     background: var(--bg-canvas);
     color: var(--ink-muted);
@@ -3442,10 +3434,6 @@
   button.ei-av-off:hover {
     border-color: var(--av-ring);
     color: var(--av-ink);
-  }
-
-  button.ei-av-on:hover {
-    border-color: var(--av-dot);
   }
 
   button.ei-av:active {
@@ -3459,12 +3447,6 @@
   .ei-av-static {
     opacity: 0.55;
     cursor: default;
-  }
-
-  .ei-av-part {
-    background: color-mix(in srgb, var(--av-bg) 70%, #ffffff);
-    color: var(--av-ink);
-    border: 1px solid transparent;
   }
 
   .ei-av-wrap {
@@ -3609,7 +3591,6 @@
     --size: 20px;
     font-size: 7.5px;
     letter-spacing: 0;
-    border-width: 1px;
   }
 
   .ei-av-md {
@@ -3634,18 +3615,6 @@
     border-style: solid;
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 3px var(--focus-ring-soft);
-  }
-
-  .ei-av-more {
-    background: var(--bg-subtle);
-    color: var(--ink-secondary);
-    border: 1px solid var(--border-hairline);
-    font-size: 10px;
-  }
-
-  button.ei-av-more:hover {
-    border-color: var(--border-strong);
-    color: var(--ink-primary);
   }
 
   /* ---------- Pills & Strip ---------- */
@@ -3761,11 +3730,8 @@
     min-width: 44px;
     padding: 0 10px;
     border-radius: var(--radius-full);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
     font-size: 11.5px;
     font-weight: 500;
-    color: var(--ink-secondary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -3774,16 +3740,10 @@
     flex-shrink: 0;
     user-select: none;
     -webkit-user-select: none;
-    transition:
-      background var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast) var(--ease-out);
   }
 
-  button.ei-pill:hover {
-    border-color: var(--border-strong);
-    color: var(--ink-primary);
+  button.ei-pill {
+    transition: transform var(--dur-fast) var(--ease-out);
   }
 
   button.ei-pill:active {
@@ -3791,18 +3751,12 @@
   }
 
   .ei-pill-on {
-    background: var(--bg-selected);
-    border-color: var(--accent-border);
-    color: var(--accent-ink);
-  }
-
-  button.ei-pill-on:hover {
-    border-color: var(--accent-border-strong);
-    color: #1e40af;
+    --chip-ink: var(--accent-ink);
+    --chip-line: var(--accent-border-strong);
   }
 
   .ei-pill-except {
-    color: var(--ink-primary);
+    --chip-ink: var(--ink-primary);
     padding-left: 10px;
     padding-right: 6px;
     gap: 5px;
