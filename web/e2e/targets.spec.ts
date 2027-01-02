@@ -49,7 +49,7 @@ test.describe('360px wide', () => {
       await page.goto('/how-it-works');
       await check('how it works', page.locator('body'));
       await page.goto('/login');
-      await expect(page.getByPlaceholder('Email address')).toBeVisible();
+      await expect(page.getByLabel('Email address')).toBeVisible();
       await check('sign in', page.locator('body'));
       await page.goto('/signup');
       await expect(page.getByPlaceholder('Your name')).toBeVisible();
@@ -62,7 +62,7 @@ test.describe('360px wide', () => {
       const { invite_token } = await api.call<{ invite_token: string }>('GET', `/groups/${group.id}/invites`);
       await asGuest(page, baseURL!, false);
       await page.goto(`/join/${invite_token}`);
-      await expect(page.getByPlaceholder('Email address')).toBeVisible();
+      await expect(page.getByLabel('Email address')).toBeVisible();
       await check('join, signed out', page.locator('body'));
       await asGuest(page, baseURL!, true);
       await page.goto(`/join/${invite_token}`);
