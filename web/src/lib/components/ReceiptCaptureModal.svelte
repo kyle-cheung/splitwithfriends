@@ -560,10 +560,6 @@
   }
 
   .rcm-take-photo :global(button) {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
     width: 100%;
     height: 100%;
     font-size: 14.5px;

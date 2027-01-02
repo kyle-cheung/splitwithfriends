@@ -233,7 +233,7 @@
         {/if}
 
         <div class="sh-actions">
-          <div class="sh-take-photo">
+          <div class="sh-main">
             <GlassButton onclick={() => cameraInputEl?.click()}>
               <Icon name="camera" size={18} />
               <span>Take photo</span>
@@ -307,16 +307,16 @@
           Check your connection and try again to connect to your computer.
         </p>
         <div class="sh-actions">
-          <button
-            type="button"
-            class="btn btn-primary sh-btn-lg"
-            onclick={() => {
-              retryNonce += 1;
-            }}
-          >
-            <Icon name="refresh" size={16} />
-            <span>Try again</span>
-          </button>
+          <div class="sh-main">
+            <GlassButton
+              onclick={() => {
+                retryNonce += 1;
+              }}
+            >
+              <Icon name="refresh" size={16} />
+              <span>Try again</span>
+            </GlassButton>
+          </div>
         </div>
       </div>
     {:else}
@@ -484,17 +484,13 @@
     border-radius: 13px;
   }
 
-  .sh-take-photo {
+  .sh-main {
     --glass-button-radius: 13px;
     width: 100%;
     height: 50px;
   }
 
-  .sh-take-photo :global(button) {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 9px;
+  .sh-main :global(button) {
     width: 100%;
     height: 100%;
     font-size: 15px;

@@ -3,6 +3,7 @@
   import BrandMark from './BrandMark.svelte';
   import ExpenseItems from './ExpenseItems.svelte';
   import GoogleContinueButton from './GoogleContinueButton.svelte';
+  import GlassButton from './glass/GlassButton.svelte';
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
   import PaymentWarningModal from './PaymentWarningModal.svelte';
@@ -845,17 +846,15 @@
                   {#if authMode === 'register' && signupFormUsed && turnstileSiteKey}
                     <TurnstileCheck bind:this={turnstile} siteKey={turnstileSiteKey} />
                   {/if}
-                  <button
-                    type="submit"
-                    class="btn btn-primary se-auth-submit"
-                    disabled={authSubmitting}
-                  >
-                    {#if authSubmitting}
-                      {authMode === 'login' ? 'Signing in…' : 'Creating account…'}
-                    {:else}
-                      {authMode === 'login' ? 'Sign in' : 'Create account'}
-                    {/if}
-                  </button>
+                  <div class="se-auth-submit">
+                    <GlassButton type="submit" disabled={authSubmitting}>
+                      {#if authSubmitting}
+                        {authMode === 'login' ? 'Signing in…' : 'Creating account…'}
+                      {:else}
+                        {authMode === 'login' ? 'Sign in' : 'Create account'}
+                      {/if}
+                    </GlassButton>
+                  </div>
                 </div>
               </form>
             {/if}
@@ -1461,8 +1460,15 @@
   }
 
   .se-auth-submit {
+    --glass-button-radius: 12px;
     width: 100%;
-    height: 36px;
+    height: 40px;
+  }
+
+  .se-auth-submit :global(button) {
+    width: 100%;
+    height: 100%;
+    font-size: 14px;
   }
 
   .se-inline-err {

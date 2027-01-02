@@ -193,13 +193,7 @@
   />
 
   <div class="code-submit">
-    {#if compact}
-      <button type="submit" class="btn btn-primary" disabled={busy}>
-        {verifying ? 'Checking…' : 'Continue'}
-      </button>
-    {:else}
-      <GlassButton type="submit" disabled={busy}>{verifying ? 'Checking…' : 'Continue'}</GlassButton>
-    {/if}
+    <GlassButton type="submit" disabled={busy}>{verifying ? 'Checking…' : 'Continue'}</GlassButton>
   </div>
 
   <div class="code-links">
@@ -363,9 +357,11 @@
     margin-top: 8px;
   }
 
-  .compact .btn {
+  .compact .code-submit :global(button) {
+    --glass-button-radius: 12px;
     width: 100%;
-    height: 36px;
+    height: 40px;
+    font-size: 14px;
   }
 
   .compact .code-links {
@@ -373,9 +369,8 @@
   }
 
   @media (max-width: 767px) {
-    .compact .btn {
-      height: 46px;
-      font-size: 14px;
+    .compact .code-submit :global(button) {
+      height: 44px;
     }
 
     .code-link {
