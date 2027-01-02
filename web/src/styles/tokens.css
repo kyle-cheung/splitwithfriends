@@ -1,4 +1,6 @@
-:root {
+/* Declared again on the landing demo's phone, so it keeps the app's colours inside landing-tokens.css */
+:root,
+.phone-screen {
   /* Surfaces */
   --bg-canvas: #ffffff;
   --bg-cream: #faf3eb; /* Sign-in and every page reached from a link */
@@ -55,7 +57,9 @@
   --warn-ink: #b83a12;
   --warn-bg: #fff1ea;
   --warn-border: #fbcbb5;
+}
 
+:root {
   /* Fonts */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-serif: 'Instrument Serif', 'Iowan Old Style', Georgia, serif;
