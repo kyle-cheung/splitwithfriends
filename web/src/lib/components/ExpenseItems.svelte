@@ -1411,9 +1411,11 @@
     inlineAddName = '';
     if (restoreFocus && itemId) {
       void tick().then(() => {
-        document
-          .querySelector<HTMLElement>(`[data-inline-add-trigger="${itemId}"]`)
-          ?.focus();
+        // An open grid hides the strip and its + button, so go to the item's own toggle instead
+        const target = expandedItemIds[itemId]
+          ? `[data-expand-trigger="${itemId}"]`
+          : `[data-inline-add-trigger="${itemId}"]`;
+        document.querySelector<HTMLElement>(target)?.focus();
       });
     }
   }
@@ -2055,6 +2057,7 @@
               <button
                 type="button"
                 class={['ei-qty', row.isExpanded && 'ei-qty-open']}
+                data-expand-trigger={row.item.id}
                 aria-expanded={row.isExpanded}
                 aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
                 onclick={(e) => {
@@ -2083,9 +2086,12 @@
             </span>
           </div>
 
-          <div class="ei-item-sub">
-            {@render organizerStrip(row.item, row.scope)}
-          </div>
+          <!-- The open grid lists the same people, with its own All and Add person -->
+          {#if !row.isExpanded || inlineAddItemId === row.item.id}
+            <div class="ei-item-sub" transition:reveal={{ instant: skipMotion }} {@attach inertWhileClosing}>
+              {@render organizerStrip(row.item, row.scope)}
+            </div>
+          {/if}
 
           {#if row.isExpanded}
             {@render roundsGrid(row)}
@@ -3790,15 +3796,17 @@
   }
 
   .ei-item {
+    --ei-item-surface: var(--bg-canvas);
     position: relative;
     padding: 10px 10px 11px;
     border-bottom: 1px solid var(--border-subtle);
     border-radius: 8px;
+    background: var(--ei-item-surface);
     transition: background var(--dur-fast) var(--ease-out);
   }
 
   .ei-item:hover {
-    background: var(--bg-sidebar);
+    --ei-item-surface: var(--bg-sidebar);
   }
 
   .ei-unclaimed-icon {

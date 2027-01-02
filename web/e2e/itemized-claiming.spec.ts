@@ -30,6 +30,8 @@ const circle = (item: Locator, name: string) => item.getByRole('button', { name:
 const chip = (btn: Locator) => btn.locator('.ei-av-cnt');
 const pip = (item: Locator, name: string, unit: number) =>
   item.locator('.irg').getByRole('button', { name: `${name} · unit ${unit}`, exact: true });
+const unitCount = (item: Locator, name: string) =>
+  item.locator('.irg-row').filter({ hasText: name }).locator('.irg-count');
 const colHead = (item: Locator, unit: number) =>
   item.locator('.irg').getByRole('button', { name: `Toggle everyone on unit ${unit}`, exact: true });
 
@@ -458,6 +460,8 @@ test.describe('on desktop', () => {
     await item.getByRole('button', { name: 'Expand 5 units of Pitchers' }).click();
     const grid = item.locator('.irg');
     await expect(grid).toBeVisible();
+    // The open grid replaces the chip strip, so each person is listed once.
+    await expect(item.locator('.ei-strip')).toHaveCount(0);
 
     // Everyone on rounds 1, 2, 3 from the column headers.
     for (const unit of [1, 2, 3]) {
@@ -472,11 +476,11 @@ test.describe('on desktop', () => {
         await expect(pip(item, name, unit)).toHaveAttribute('aria-pressed', 'true');
       }
     }
-    await expectChip(circle(item, 'Alex Tester'), '5', true);
-    await expectChip(circle(item, 'Jay'), '5', true);
-    await expectChip(circle(item, 'Eric'), '5', true);
-    await expectChip(circle(item, 'Mai'), '3');
-    await expectChip(circle(item, 'Linh'), '3');
+    await expect(unitCount(item, 'Alex Tester')).toHaveText('5');
+    await expect(unitCount(item, 'Jay')).toHaveText('5');
+    await expect(unitCount(item, 'Eric')).toHaveText('5');
+    await expect(unitCount(item, 'Mai')).toHaveText('3');
+    await expect(unitCount(item, 'Linh')).toHaveText('3');
     await expect(personAmt(panel, 'Alex Tester')).toHaveText('CA$6.36');
     await expect(personAmt(panel, 'Jay')).toHaveText('CA$6.32');
     await expect(personAmt(panel, 'Eric')).toHaveText('CA$6.32');
@@ -500,7 +504,7 @@ test.describe('on desktop', () => {
     await page.mouse.up();
     await expect(pip(item, 'Mai', 4)).toHaveAttribute('aria-pressed', 'true');
     await expect(pip(item, 'Mai', 5)).toHaveAttribute('aria-pressed', 'true');
-    await expectChip(circle(item, 'Mai'), '5', true);
+    await expect(unitCount(item, 'Mai')).toHaveText('5');
     await expect(personAmt(panel, 'Mai')).toHaveText('CA$5.50');
     await expect(personAmt(panel, 'Jay')).toHaveText('CA$5.50');
 
@@ -508,11 +512,11 @@ test.describe('on desktop', () => {
     await colHead(item, 1).click();
     await expect(colHead(item, 1)).not.toHaveClass(/irg-col--full/);
     await expect(colHead(item, 1)).toHaveAttribute('aria-pressed', 'false');
-    await expectChip(circle(item, 'Alex Tester'), '4');
-    await expectChip(circle(item, 'Jay'), '4');
-    await expectChip(circle(item, 'Eric'), '4');
-    await expectChip(circle(item, 'Mai'), '4');
-    await expectChip(circle(item, 'Linh'), '2');
+    await expect(unitCount(item, 'Alex Tester')).toHaveText('4');
+    await expect(unitCount(item, 'Jay')).toHaveText('4');
+    await expect(unitCount(item, 'Eric')).toHaveText('4');
+    await expect(unitCount(item, 'Mai')).toHaveText('4');
+    await expect(unitCount(item, 'Linh')).toHaveText('2');
     await expect(personAmt(panel, 'Alex Tester')).toHaveText('CA$4.50');
     await expect(personAmt(panel, 'Linh')).toHaveText('CA$2.00');
     await expect(personAmt(panel, 'Unclaimed')).toHaveText('CA$5.00');
