@@ -143,8 +143,9 @@
 
   let voidingSettlementId = $state<string | null>(null);
 
-  // Non-itemized receipt photo controls (Inspector header slot)
+  // Receipt photo controls (Inspector header slot for both itemized and non-itemized expenses)
   let receiptCaptureOpen = $state(false);
+  let receiptCaptureTarget = $state<{ expenseId: string; expectedReceiptId: string } | null>(null);
   let receiptLightboxOpen = $state(false);
   let receiptBusy = $state(false);
 
@@ -201,21 +202,42 @@
       lastExpenseId = expense.id;
       mobileEditing = false;
       receiptCaptureOpen = false;
+      receiptCaptureTarget = null;
       receiptLightboxOpen = false;
       receiptBusy = false;
     }
   });
 
-  let effectiveReceiptId = $derived(
-    expense.receipt_id ?? itemizedDetail?.receipt_id ?? null,
-  );
+  let effectiveReceiptId = $derived(expense.receipt_id ?? null);
+
+  function syncItemizedReceiptState(targetExpenseId: string, newReceiptId: string | null): void {
+    if (itemizedDetail && itemizedDetail.expense.id === targetExpenseId) {
+      itemizedDetail = {
+        ...itemizedDetail,
+        has_receipt: Boolean(newReceiptId),
+        receipt_id: newReceiptId ?? undefined,
+        expense: {
+          ...itemizedDetail.expense,
+          receipt_id: newReceiptId,
+        },
+      };
+    }
+  }
+
+  function openInspectorReceiptCapture(): void {
+    receiptCaptureTarget = {
+      expenseId: expense.id,
+      expectedReceiptId: effectiveReceiptId ?? '',
+    };
+    receiptCaptureOpen = true;
+  }
 
   function handleInspectorReceiptSlotClick(): void {
     if (receiptBusy || saving) return;
     if (effectiveReceiptId) {
       receiptLightboxOpen = true;
     } else if (onSetReceipt) {
-      receiptCaptureOpen = true;
+      openInspectorReceiptCapture();
     }
   }
 
@@ -227,15 +249,22 @@
     if (!onSetReceipt) {
       URL.revokeObjectURL(result.previewUrl);
       receiptCaptureOpen = false;
+      receiptCaptureTarget = null;
       return;
     }
-    const targetExpenseId = expense.id;
-    const expectedReceiptId = expense.receipt_id ?? '';
+    const target = receiptCaptureTarget ?? {
+      expenseId: expense.id,
+      expectedReceiptId: effectiveReceiptId ?? '',
+    };
+    const targetExpenseId = target.expenseId;
+    const expectedReceiptId = target.expectedReceiptId;
     const hadExisting = Boolean(expectedReceiptId);
     receiptBusy = true;
     try {
       await onSetReceipt(targetExpenseId, result.receiptId, expectedReceiptId);
+      syncItemizedReceiptState(targetExpenseId, result.receiptId);
       receiptCaptureOpen = false;
+      receiptCaptureTarget = null;
       toast.success(hadExisting ? 'Receipt replaced' : 'Receipt attached');
     } catch (err) {
       toast.error(extractErrorMessage(err, 'Could not attach receipt photo'));
@@ -262,6 +291,7 @@
         uploadedId = uploaded.receipt_id;
       }
       await restoreReceipt(targetExpenseId, uploadedId, '');
+      syncItemizedReceiptState(targetExpenseId, uploadedId);
     } catch (err) {
       const isConflict = err instanceof APIError && err.code === 'RECEIPT_CONFLICT';
       toast.error(extractErrorMessage(err, 'Could not restore receipt photo'), {
@@ -308,6 +338,7 @@
 
     try {
       await onDeleteReceipt(targetExpenseId, oldReceiptId);
+      syncItemizedReceiptState(targetExpenseId, null);
       receiptLightboxOpen = false;
       const restoreReceipt = onSetReceipt;
       toast.success('Receipt removed', {
@@ -1373,8 +1404,11 @@
 {#if onSetReceipt || effectiveReceiptId}
   <ReceiptCaptureModal
     open={receiptCaptureOpen}
-    title={effectiveReceiptId ? 'Replace receipt' : 'Add receipt'}
-    onClose={() => (receiptCaptureOpen = false)}
+    title={receiptCaptureTarget?.expectedReceiptId ? 'Replace receipt' : 'Add receipt'}
+    onClose={() => {
+      receiptCaptureOpen = false;
+      receiptCaptureTarget = null;
+    }}
     onUploaded={handleInspectorReceiptUploaded}
   />
 
@@ -1389,7 +1423,7 @@
     onReplace={onSetReceipt
       ? () => {
           receiptLightboxOpen = false;
-          receiptCaptureOpen = true;
+          openInspectorReceiptCapture();
         }
       : undefined}
     onRemove={onDeleteReceipt ? () => void handleInspectorReceiptRemove() : undefined}

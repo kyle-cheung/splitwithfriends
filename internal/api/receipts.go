@@ -588,7 +588,25 @@ func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Charge per-user and global scan quotas only after upload validation and group authorization succeed.
+	// Validate image and strip EXIF/XMP/GPS metadata before checking quotas or calling the AI provider.
+	contentType, err := receipt.ValidateImage(imageBytes, maxUploadBytes)
+	if err != nil {
+		h.writeReceiptScanError(w, err, maxUploadBytes)
+		return
+	}
+	imageBytes = receipt.StripImageMetadata(imageBytes, contentType)
+
+	// Check pending-receipt capacity before charging AI scan quotas.
+	if err := h.store.CheckPendingReceiptCapacity(r.Context(), p.User.ID); err != nil {
+		if errors.Is(err, store.ErrTooManyPendingReceipts) {
+			WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many unattached receipt uploads — attach or wait for older uploads to expire", nil)
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify receipt upload capacity", nil)
+		return
+	}
+
+	// Charge per-user and global scan quotas only after upload validation, group auth, and capacity checks succeed.
 	if !h.chargeScanQuotas(w, p.User.ID) {
 		return
 	}
@@ -598,8 +616,6 @@ func (h *ItemizedHandlers) ScanReceipt(w http.ResponseWriter, r *http.Request) {
 		h.writeReceiptScanError(w, err, maxUploadBytes)
 		return
 	}
-
-	imageBytes = receipt.StripImageMetadata(imageBytes, contentType)
 
 	extractionBytes, err := json.Marshal(storedReceiptExtraction{
 		ValidatedExtraction: *validated,

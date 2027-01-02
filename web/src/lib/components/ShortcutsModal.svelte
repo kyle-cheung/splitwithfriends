@@ -26,7 +26,7 @@
 
   const actionShortcuts: ShortcutRow[] = [
     { keys: ['C'], description: 'Focus new expense input' },
-    { keys: ['P'], description: 'Add / view receipt in composer' },
+    { keys: ['P'], description: 'Add / view receipt (when Add bar focused)' },
     { keys: ['R'], description: 'Scan receipt' },
     { keys: ['Z'], description: 'Undo recent removal' },
     { keys: ['Backspace'], description: 'Delete focused or selected' },

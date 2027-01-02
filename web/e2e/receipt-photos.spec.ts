@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
-import { expect, openApp, test } from './fixtures';
+import { composer, expect, openApp, openComposer, test } from './fixtures';
 
 /**
  * Non-itemized receipt photos:
@@ -197,4 +197,25 @@ test('AI extraction triggers only when entering Items after staging a receipt in
   const scanDialog = page.getByRole('dialog', { name: 'Add items' });
   await expect(scanDialog).toBeVisible();
   await expect(scanDialog.getByRole('button', { name: 'Save expense' })).toBeVisible();
+});
+
+test.describe('mobile phone composer', () => {
+  test.use({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
+
+  test('typing "p" in the mobile composer description does not trigger the desktop P hotkey', async ({
+    page,
+    group,
+  }) => {
+    expect(group.id).toBeTruthy();
+    await openApp(page);
+    await openComposer(page);
+    const sheet = composer(page);
+    await expect(sheet).toBeVisible();
+
+    const descInput = sheet.getByLabel('Description');
+    await descInput.click();
+    await descInput.pressSequentially('pizza shop');
+    await expect(descInput).toHaveValue('pizza shop');
+    await expect(page.getByRole('dialog', { name: 'Add receipt' })).toBeHidden();
+  });
 });

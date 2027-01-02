@@ -71,6 +71,49 @@ type ReceiptBlobStore interface {
 // Compile-time check that *Store implements ReceiptBlobStore.
 var _ ReceiptBlobStore = (*Store)(nil)
 
+// CheckPendingReceiptCapacity verifies that uploadedBy is below MaxPendingReceiptsPerUser
+// (reclaiming expired unattached orphans for that user if needed) without persisting a row.
+func (s *Store) CheckPendingReceiptCapacity(ctx context.Context, uploadedBy string) error {
+	uploadedBy = strings.TrimSpace(uploadedBy)
+	if uploadedBy == "" {
+		return ErrReceiptInvalidData
+	}
+	var pendingCount int
+	if err := s.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM expense_receipts WHERE uploaded_by = ? AND expense_id IS NULL`,
+		uploadedBy,
+	).Scan(&pendingCount); err != nil {
+		return fmt.Errorf("count pending receipts: %w", err)
+	}
+	if pendingCount < MaxPendingReceiptsPerUser {
+		return nil
+	}
+	cutoff := time.Now().UTC().Truncate(time.Second).Add(-pendingReceiptOrphanTTL)
+	if _, err := s.db.ExecContext(
+		ctx,
+		`DELETE FROM expense_receipts
+		 WHERE uploaded_by = ?
+		   AND expense_id IS NULL
+		   AND datetime(created_at) < datetime(?)`,
+		uploadedBy,
+		formatStoreTime(cutoff),
+	); err != nil {
+		return fmt.Errorf("reclaim expired pending receipts: %w", err)
+	}
+	if err := s.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM expense_receipts WHERE uploaded_by = ? AND expense_id IS NULL`,
+		uploadedBy,
+	).Scan(&pendingCount); err != nil {
+		return fmt.Errorf("recount pending receipts: %w", err)
+	}
+	if pendingCount >= MaxPendingReceiptsPerUser {
+		return ErrTooManyPendingReceipts
+	}
+	return nil
+}
+
 // SaveReceipt persists a receipt image blob and optional extraction JSON in expense_receipts.
 func (s *Store) SaveReceipt(ctx context.Context, receipt *domain.ExpenseReceipt) (*domain.ExpenseReceipt, error) {
 	if receipt == nil {

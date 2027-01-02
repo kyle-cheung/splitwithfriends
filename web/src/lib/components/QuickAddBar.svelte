@@ -918,6 +918,8 @@
   function handleFormKeydown(e: KeyboardEvent): void {
     if (e.isComposing) return;
     if (
+      !forceMobile &&
+      !mobileSheetOpen &&
       !containedSheet &&
       !submitting &&
       !uploadingReceipt &&
@@ -933,6 +935,7 @@
       const target = e.target as HTMLElement | null;
       const isTitleTyping =
         target === desktopTitleEl ||
+        target === mobileTitleEl ||
         target?.tagName === 'TEXTAREA' ||
         Boolean(target?.isContentEditable);
       if (
@@ -1103,6 +1106,7 @@
       <div class="qa-actions">
         {#if !containedSheet}
           <span class="qa-photo-wrap">
+            <kbd class="qa-photo-kbd" aria-hidden="true">P</kbd>
             <ReceiptSlot
               receiptId={stagedReceiptId}
               previewUrl={stagedPreviewUrl}
@@ -1117,7 +1121,6 @@
                 : 'Add receipt (P)'}
               onclick={handleReceiptSlotClick}
             />
-            <kbd class="qa-photo-kbd" aria-hidden="true">P</kbd>
           </span>
         {/if}
 
@@ -1588,7 +1591,7 @@
     min-width: 0;
     height: 16px;
     padding: 0;
-    margin-left: 0;
+    margin-right: 0;
     font-family: var(--font-mono);
     font-size: 9.5px;
     font-weight: 500;
@@ -1607,14 +1610,14 @@
     user-select: none;
     transition:
       max-width 170ms cubic-bezier(0.16, 1, 0.3, 1),
-      margin-left 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      margin-right 170ms cubic-bezier(0.16, 1, 0.3, 1),
       opacity 170ms cubic-bezier(0.16, 1, 0.3, 1),
       transform 170ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .qa-bar:focus-within:not(:has(.qa-title-input:focus)):not(:has(.ps-trigger.open)) .qa-photo-kbd {
     max-width: 16px;
-    margin-left: 4px;
+    margin-right: 4px;
     opacity: 1;
     transform: scale(1);
   }

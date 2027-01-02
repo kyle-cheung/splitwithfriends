@@ -428,12 +428,12 @@ export const api = {
       });
     },
     deleteReceipt(expenseId: string, expectedReceiptId?: string): Promise<Expense> {
-      return request<Expense>(`/expenses/${encodeURIComponent(expenseId)}/receipt`, {
+      const suffix =
+        expectedReceiptId !== undefined
+          ? `?expected_receipt_id=${encodeURIComponent(expectedReceiptId)}`
+          : '';
+      return request<Expense>(`/expenses/${encodeURIComponent(expenseId)}/receipt${suffix}`, {
         method: 'DELETE',
-        query:
-          expectedReceiptId !== undefined
-            ? { expected_receipt_id: expectedReceiptId }
-            : undefined,
       });
     },
     bulkUpdate(
