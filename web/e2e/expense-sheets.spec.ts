@@ -986,6 +986,43 @@ test('joining from a bill link stays on it through a refresh, then Go to the gro
   await context.close();
 });
 
+test('a failed re-read after signing in can be retried, and the joined group is there back home', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.13' } });
+  const guest = new Api(context.request, baseURL!);
+  const email = await registerAs(guest, 'Nora');
+  // Already in a group, so home has a list to go stale.
+  await guest.createGroup('Book club', []);
+  await context.clearCookies();
+
+  const page = await context.newPage();
+  await page.goto(`/e/${share_token}`);
+  await expect(page.getByText('Pho bo tai')).toBeVisible();
+  let failing = true;
+  await page.route(`**/api/v1/shared/${share_token}`, async (route) => {
+    if (!failing) return route.continue();
+    await route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE', message: 'Try later' } } });
+  });
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password').fill('password123!');
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  const retry = page.getByRole('button', { name: 'Try again' });
+  await expect(retry).toBeVisible();
+  failing = false;
+  await retry.click();
+
+  await joinFromLink(page, 'Nora');
+  await page.getByRole('link', { name: /Receipt Club/ }).click();
+  await expect(row(page, 'Night market')).toBeVisible();
+  await context.close();
+});
+
 test('a guest from before claiming joined groups joins when they go to the group', async ({
   api,
   group,

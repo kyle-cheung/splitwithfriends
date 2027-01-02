@@ -25,10 +25,12 @@
     token: string;
     currentUser: User | null;
     onEnterGroupExpense: (groupId: string, expenseId: string) => void;
+    /** They joined the group but stay on the receipt. */
+    onJoined: (groupId: string) => void;
     onGoHome: () => void;
   }
 
-  let { token, currentUser, onEnterGroupExpense, onGoHome }: Props = $props();
+  let { token, currentUser, onEnterGroupExpense, onJoined, onGoHome }: Props = $props();
 
   type Step = 'signin' | 'checking' | 'seat' | 'claim';
 
@@ -306,6 +308,7 @@
       reqSeq += 1;
       lastRefreshAt = Date.now();
       shared = res;
+      onJoined(res.group_id);
     } catch (err) {
       joinError = seatErrorMessage(err);
     } finally {
@@ -462,7 +465,14 @@
           />
         </div>
       {:else if step === 'checking'}
-        <p class="link-status" role="status">Signing you in…</p>
+        {#if loadError}
+          <p class="link-error" role="alert">{loadError}</p>
+          <div class="link-buttons">
+            <GlassButton onclick={() => loadShared(token, true)}>Try again</GlassButton>
+          </div>
+        {:else}
+          <p class="link-status" role="status">Signing you in…</p>
+        {/if}
       {:else if step === 'seat'}
         <section class="seat-step" bind:this={seatSectionEl} aria-labelledby="seat-heading">
           <h2 id="seat-heading" class="link-heading" tabindex="-1" bind:this={seatHeadingEl}>Who are you?</h2>

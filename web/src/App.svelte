@@ -689,6 +689,14 @@
     pathname = targetPath;
   }
 
+  /** Someone joined from a shared bill and is still on it: have the group ready for when they leave. */
+  function handleSharedJoined(groupId: string): void {
+    appState.loadGroups(groupId).catch((err: unknown) => {
+      // `Go to <group>` loads the groups again, so this only matters if they go home instead.
+      console.error('Could not load groups after joining from a shared bill', err);
+    });
+  }
+
   async function handleEnterGroupExpense(
     groupId: string,
     expenseId: string,
@@ -1807,6 +1815,7 @@
     token={sharedToken}
     currentUser={appState.user}
     onEnterGroupExpense={(gid: string, eid: string) => void handleEnterGroupExpense(gid, eid)}
+    onJoined={handleSharedJoined}
     onGoHome={handleNavigateHome}
   />
 {:else if !appState.user}
