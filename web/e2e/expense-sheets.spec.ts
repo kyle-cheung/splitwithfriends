@@ -12,6 +12,9 @@ const balances = (page: Page) => sheet(page, 'Group balances');
 const expense = (page: Page) => sheet(page, 'Expense details');
 const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
 const row = (page: Page, title: string) => page.locator('.et-mobile').getByText(title);
+/** A person's circle on an item row of an itemized bill. */
+const circle = (page: Page, item: string, name: string) =>
+  page.locator('.ei-item').filter({ hasText: item }).getByRole('button', { name: new RegExp(`^${name} ·`) });
 const saveBar = (root: Locator) => root.locator('.claim-save-bar');
 const saveClaims = (root: Locator) => saveBar(root).getByRole('button', { name: 'Save', exact: true }).click();
 const itemRow = (root: Locator, name: string) => root.locator('.ei-item').filter({ hasText: name });
@@ -932,7 +935,6 @@ test('a free item is flagged and can be restored after closing the sheet', async
 test('the receipt photo on the public page closes on Back', async ({ api, group, browser, baseURL }) => {
   const { id } = await api.addItemizedExpense(group, 'Night market');
   const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
-  // Someone who only has the link joins from the page and stays on it: members who open it are sent into the app.
   const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.9' } });
   await registerAs(new Api(context.request, baseURL!), 'Nora');
 
@@ -942,9 +944,8 @@ test('the receipt photo on the public page closes on Back', async ({ api, group,
   await joinFromLink(page, 'Nora');
   await page.getByRole('button', { name: 'Receipt', exact: true }).click();
   await expect(sheet(page, 'Receipt photo')).toBeVisible();
-  // Neither is offered here: a guest can only claim for themselves.
+  // The bill link has no expense menu: resetting the link or deleting stays in the group.
   await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
-  await expect(page.locator('.ei-av-plus')).toHaveCount(0);
   await page.goBack();
   await expect(sheet(page, 'Receipt photo')).toBeHidden();
   await expect(page.getByText('Pho bo tai')).toBeVisible();
@@ -970,7 +971,7 @@ test('joining from a bill link stays on it through a refresh, then Go to the gro
   const share = page.getByRole('region', { name: 'Your share' });
 
   // Mid-claim, coming back to the tab re-reads the bill, which now says Nora is a member. She stays put.
-  await page.getByText('Pho bo tai').click();
+  await circle(page, 'Pho bo tai', 'Nora').click();
   await expect(share).toContainText('1 unsaved change');
   await page.clock.fastForward(5000);
   const reread = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(`/shared/${share_token}`));
@@ -983,6 +984,56 @@ test('joining from a bill link stays on it through a refresh, then Go to the gro
   await share.getByRole('button', { name: `Go to ${group.name}` }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(expense(page).locator('.ei-title')).toHaveText('Night market');
+  await context.close();
+});
+
+test('a member who opens the bill link stays on the bill, and can put someone else on an item', async ({
+  page,
+  api,
+  group,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  await page.goto(`/e/${share_token}`);
+  const share = page.getByRole('region', { name: 'Your share' });
+  await expect(share).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
+
+  await circle(page, 'Grilled squid', 'Jay').click();
+  const claimed = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`));
+  await share.getByRole('button', { name: 'Save', exact: true }).click();
+  expect((await claimed).ok()).toBe(true);
+  const stored = await api.call<{ items: { description: string; claims?: { member_id: string }[] }[] }>(
+    'GET',
+    `/expenses/${id}/itemized`,
+  );
+  const jayId = group.members.find((m) => m.display_name === 'Jay')!.id;
+  expect(stored.items.find((it) => it.description === 'Grilled squid')?.claims?.map((c) => c.member_id)).toEqual([jayId]);
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
+});
+
+test('signed out in another tab, Save on the bill goes back to sign-in and drops the draft', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.14' } });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
+  const page = await context.newPage();
+  await page.goto(`/e/${share_token}`);
+  await joinFromLink(page, 'Nora');
+  const share = page.getByRole('region', { name: 'Your share' });
+  await circle(page, 'Pho bo tai', 'Nora').click();
+  await expect(share).toContainText('1 unsaved change');
+
+  await context.clearCookies();
+  await share.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in to claim your items' })).toBeVisible();
+  await expect(share).toHaveCount(0);
+  await expect(circle(page, 'Pho bo tai', 'Nora')).toHaveAttribute('aria-pressed', 'false');
   await context.close();
 });
 
@@ -1075,7 +1126,6 @@ test('a guest stages their own claim and sees the payable amount after Save', as
   await joinFromLink(page, 'Nora');
   const share = page.getByRole('region', { name: 'Your share' });
   await expect(share).toContainText('nothing claimed yet');
-  await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
   const noraShare = page.locator('.ei-person').filter({ hasText: 'Nora' }).locator('.ei-amt');
   await expect(noraShare).toHaveText('CA$0.00');
 
@@ -1084,13 +1134,18 @@ test('a guest stages their own claim and sees the payable amount after Save', as
     if (request.method() === 'PUT' && request.url().endsWith('/claims')) claims.push(request.url());
   });
   const save = share.getByRole('button', { name: 'Save', exact: true });
-  await page.getByText('Pho bo tai').click();
+  await circle(page, 'Pho bo tai', 'Nora').click();
   await expect(share).toContainText('1 unsaved change');
   await expect(noraShare).toHaveText('CA$29.00');
   expect(claims).toEqual([]);
 
   await page.goBack();
   await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+  await expect(save).toBeVisible();
+  // The logo asks the same question.
+  await page.getByRole('link', { name: /Receipt Club/ }).click();
+  await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
   await expect(save).toBeVisible();
 
   // Hold the re-read back so the updating state stays observable until the refreshed shared receipt lands.

@@ -280,7 +280,7 @@ test.describe('on mobile', () => {
     expect((await item.boundingBox())!.height).toBe(heightBefore);
   });
 
-  test('shared link parity: guest claims qty 1, walks qty 2 and toggles rounds', async ({ api, group, browser, baseURL }) => {
+  test('on the bill link a member claims and assigns others with the dashboard rows', async ({ api, group, browser, baseURL }) => {
     const created = await api.call<{ expense: { id: string }; items: { id: string; description: string }[] }>(
       'POST',
       `/groups/${group.id}/expenses/itemized`,
@@ -298,7 +298,7 @@ test.describe('on mobile', () => {
       },
     );
     const id = created.expense.id;
-    // Jay already holds pitchers round 4, so his row shows up read-only in Maya's grid.
+    // Jay already holds pitchers round 4.
     const pitchersId = created.items.find((i) => i.description === 'Pitchers')!.id;
     const jayId = group.members.find((m) => m.display_name === 'Jay')!.id;
     await api.call('PUT', `/expenses/${id}/claims`, {
@@ -314,50 +314,34 @@ test.describe('on mobile', () => {
     });
 
     const page = await context.newPage();
-    await page.goto('/privacy');
     await page.goto(`/e/${share_token}`);
     await page.getByRole('button', { name: 'I’m new, join as Maya' }).click();
     await expect(page.getByText('Pho bo tai')).toBeVisible();
-    await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
-    const mayaAmt = page.locator('.ei-person').filter({ hasText: 'Maya' }).locator('.ei-amt');
+    // Breakdown starts open on the bill link.
+    const mayaAmt = personAmt(page.locator('body'), 'Maya');
+    const jayAmt = personAmt(page.locator('body'), 'Jay');
     await expect(mayaAmt).toHaveText('CA$0.00');
     const share = page.getByRole('region', { name: 'Your share' });
     await expect(share.locator('.share-amt')).toHaveText('CA$0.00');
 
-    // Qty 1 keeps the whole-row tap (including the right-side check circle).
-    const pho = itemRow(page, 'Pho bo tai');
-    await pho.locator('.ei-sc-check').click();
+    await circle(itemRow(page, 'Pho bo tai'), 'Maya').click();
     await expect(mayaAmt).toHaveText('CA$29.00');
     await expect(share).toContainText('1 unsaved change');
 
-    // Qty 2 walks one unit at a time from Maya's own circle.
-    const bia = itemRow(page, 'Bia hoi');
-    const maya = circle(bia, 'Maya');
-    await expect(maya).toHaveAccessibleName('Maya · tap to add');
-    await maya.click();
-    await expectChip(maya, '1');
-    await maya.click();
-    await expectChip(maya, '2', true);
-    await expect(mayaAmt).toHaveText('CA$35.00');
+    // Anyone's circle works, as in the dashboard: Maya puts Jay on both beers.
+    const jay = circle(itemRow(page, 'Bia hoi'), 'Jay');
+    await jay.click();
+    await jay.click();
+    await expectChip(jay, '2', true);
 
-    // Qty 5: Maya toggles her own rounds; everyone else's pips and the headers stay read-only.
     const pitchers = itemRow(page, 'Pitchers');
     await pitchers.getByRole('button', { name: 'Expand 5 units of Pitchers' }).click();
-    for (const unit of [1, 2, 3]) {
-      await pip(pitchers, 'Maya', unit).click();
-      await expect(pip(pitchers, 'Maya', unit)).toHaveAttribute('aria-pressed', 'true');
-    }
-    await expect(pitchers.locator('.irg-row').filter({ hasText: 'Maya' }).locator('.irg-count')).toHaveText('3');
-    await expectChip(circle(pitchers, 'Maya'), '3');
-    await expect(mayaAmt).toHaveText('CA$50.00');
-    const jayPip = pitchers.locator('.irg-row').filter({ hasText: 'Jay' }).locator('.irg-pip').first();
-    await expect(jayPip).toHaveClass(/irg-pip--static/);
-    expect(await jayPip.evaluate((el) => el.tagName)).toBe('SPAN');
-    await expect(
-      pitchers.locator('.irg-row').filter({ hasText: 'Jay' }).locator('.irg-pip').nth(3),
-    ).toHaveClass(/irg-pip--on/);
-    await expect(pitchers.locator('.irg').getByRole('button', { name: 'Jay · unit 4', exact: true })).toHaveCount(0);
-    expect(await pitchers.locator('.irg-col').first().evaluate((el) => el.tagName)).toBe('SPAN');
+    for (const unit of [1, 2, 3]) await pip(pitchers, 'Maya', unit).click();
+    await pip(pitchers, 'Jay', 5).click();
+    await expect(pip(pitchers, 'Jay', 5)).toHaveAttribute('aria-pressed', 'true');
+    await expect(mayaAmt).toHaveText('CA$44.00');
+    await expect(jayAmt).toHaveText('CA$16.00');
+    await expect(share.locator('.share-amt')).toHaveText('CA$44.00');
 
     const saved = page.waitForResponse(
       (r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`),
@@ -365,15 +349,15 @@ test.describe('on mobile', () => {
     await share.getByRole('button', { name: 'Save', exact: true }).click();
     expect((await saved).ok()).toBe(true);
     await expect(share.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
-    await expect(mayaAmt).toHaveText('CA$50.00');
-    await expect(share.locator('.share-amt')).toHaveText('CA$50.00');
+    await expect(share.locator('.share-amt')).toHaveText('CA$44.00');
 
-    // Saved for real: Maya is a member now, so she can read the expense from the group.
     const stored = await guest.call<{ summary: { members: { member_id: string; total_minor: number }[] }; viewer_member_id: string }>(
       'GET',
       `/expenses/${id}/itemized`,
     );
-    expect(stored.summary.members.find((m) => m.member_id === stored.viewer_member_id)?.total_minor).toBe(5000);
+    const totalOf = (memberId: string) => stored.summary.members.find((m) => m.member_id === memberId)?.total_minor;
+    expect(totalOf(stored.viewer_member_id)).toBe(4400);
+    expect(totalOf(jayId)).toBe(1600);
     await context.close();
   });
 });

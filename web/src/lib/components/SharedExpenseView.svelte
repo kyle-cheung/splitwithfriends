@@ -1,7 +1,7 @@
 <!--
   The shared bill at /e/{token}: the bill on a receipt slip, and beside or below it what you can do about it.
   Signed out: sign in (claiming joins the group). Signed in without a seat: pick your name. Then claim, save, and go
-  to the group or pay. Members who open the link go straight to the group; someone who joins here stays to claim.
+  to the group or pay. Everyone stays on the bill, members and the payer included: `Go to <group>` is the way in.
 -->
 <script lang="ts">
   import { tick, untrack } from 'svelte';
@@ -18,8 +18,8 @@
   import { formatMinor } from '../currency';
   import { buildMemberBadgeMap, getFallbackBadge, type MemberBadge } from '../memberBadges';
   import { useOverlay } from '../overlays/stack.svelte';
-  import { extractErrorMessage } from '../stores/app.svelte';
-  import type { BatchClaimInput, GroupMember, Settlement, SharedExpenseResponse, User } from '../types';
+  import { appState, extractErrorMessage } from '../stores/app.svelte';
+  import type { BatchClaimInput, GroupMember, ItemizedSummary, Settlement, SharedExpenseResponse, User } from '../types';
 
   interface Props {
     token: string;
@@ -69,11 +69,13 @@
   let answeredSeq = 0;
   // Set from a claim change until a fresh preview says what the viewer still has to pay.
   let payStale = $state(false);
-  /**
-   * The link and person whose first load has happened. Only that first load sends a member into the group: someone
-   * who joins here, or is mid-claim when the tab regains focus, stays on the receipt.
-   */
-  let arrivedFor = '';
+  /** Who the bill on screen was read for: a user id, or '' when signed out. Another person's copy isn't theirs. */
+  let sharedFor = $state('');
+  /** Set once they leave the page, so replies that land later do nothing. */
+  let left = false;
+  $effect(() => () => {
+    left = true;
+  });
   let paymentWarning = $state<{ payments: Settlement[]; resolve: (proceed: boolean) => void } | null>(null);
 
   let expenseItemsRef = $state<ReturnType<typeof ExpenseItems> | null>(null);
@@ -92,7 +94,7 @@
   /** Below 900px the actions stack under the slip and the share area is pinned to the bottom. */
   const stacked = new MediaQuery('max-width: 899px');
 
-  useOverlay(() => ({
+  const claimsGuard = useOverlay(() => ({
     open: hasClaimChanges,
     back: 'always',
     dirty: true,
@@ -103,6 +105,13 @@
       onGoHome();
     },
   }));
+
+  /** The logo asks the same question as Back before dropping unsaved claims, and waits while they save. */
+  function handleGoHome(): void {
+    if (saving) return;
+    if (hasClaimChanges) claimsGuard.requestBack();
+    else onGoHome();
+  }
 
   // Seat picker and the way into the group
   let joiningSeat = $state(false);
@@ -120,25 +129,19 @@
     notFound = false;
     loadError = '';
 
+    const readFor = currentUser?.id ?? '';
     try {
-      const arrival = `${activeToken}\n${currentUser?.id ?? ''}`;
       const res = await api.shared.get(activeToken);
-      if (seq !== reqSeq || startMutationSeq !== mutationSeq) return;
+      if (left || seq !== reqSeq || startMutationSeq !== mutationSeq) return;
       loadedToken = activeToken;
       lastRefreshAt = Date.now();
-      const firstLoad = arrivedFor !== arrival;
-      arrivedFor = arrival;
-
-      // Members who open the link (or sign in on it) go straight to the group.
-      if (res.is_group_member && firstLoad) {
-        onEnterGroupExpense(res.group_id, res.expense.id);
-        return;
-      }
-
       shared = res;
+      sharedFor = readFor;
       if (claimsAnswered) payStale = false;
+      // Signed in here, but not to the server: signed out elsewhere, or the session ran out.
+      if (readFor && !res.authenticated) void recheckSession();
     } catch (err) {
-      if (seq !== reqSeq || startMutationSeq !== mutationSeq) return;
+      if (left || seq !== reqSeq || startMutationSeq !== mutationSeq) return;
       if (err instanceof APIError && (err.status === 404 || err.status === 410)) {
         shared = null;
         notFound = true;
@@ -181,6 +184,7 @@
       if (Date.now() - lastRefreshAt < FOCUS_REFRESH_THROTTLE_MS) return;
       lastRefreshAt = Date.now();
       void loadShared(activeToken, true);
+      if (currentUser) void verifySession(currentUser.id);
     };
 
     window.addEventListener('focus', handleReturnRefresh);
@@ -190,6 +194,32 @@
       document.removeEventListener('visibilitychange', handleReturnRefresh);
     };
   });
+
+  /** Another tab may have signed out or into someone else: ask the server who this is. */
+  async function verifySession(expectedUserId: string): Promise<void> {
+    try {
+      const { user } = await api.auth.me();
+      if (!left && user?.id !== expectedUserId) await recheckSession();
+    } catch (err) {
+      if (err instanceof APIError && err.status === 401) await recheckSession();
+    }
+  }
+
+  /** Brings the app's session in line with the server's: signed out shows sign-in; someone else, their name. */
+  let recheckingSession = false;
+  async function recheckSession(): Promise<void> {
+    if (left || recheckingSession) return;
+    recheckingSession = true;
+    try {
+      await appState.init();
+    } finally {
+      recheckingSession = false;
+    }
+  }
+
+  function isSignedOutError(err: unknown): boolean {
+    return err instanceof APIError && err.status === 401;
+  }
 
   // Derived view models
   let badgeMap = $derived(buildMemberBadgeMap(shared?.members ?? []));
@@ -210,7 +240,14 @@
   });
 
   let canViewReceipt = $derived(Boolean(shared?.has_receipt && shared?.receipt_id && shared.can_access_receipt));
-  let viewerMemberId = $derived(shared?.viewer_member_id ?? null);
+  /** What the actions show. `checking` is the moment after signing in, before the bill is re-read for them. */
+  let step = $derived.by<Step>(() => {
+    if (!currentUser) return 'signin';
+    if (!shared?.authenticated || sharedFor !== currentUser.id) return 'checking';
+    return shared.viewer_member_id ? 'claim' : 'seat';
+  });
+  let viewerMemberId = $derived(step === 'claim' ? (shared?.viewer_member_id ?? null) : null);
+  let canAssignOthers = $derived(step === 'claim' && Boolean(shared?.can_assign_others));
   let paidCurrency = $derived(shared?.expense.paid_currency || shared?.expense.settle_currency || 'USD');
   let settleCurrency = $derived(shared?.expense.settle_currency || paidCurrency);
   let isForeignFx = $derived(paidCurrency.trim().toUpperCase() !== settleCurrency.trim().toUpperCase());
@@ -227,33 +264,45 @@
       : '',
   );
 
-  /** What the actions show. `checking` is the moment after signing in, before the bill is re-read for them. */
-  let step = $derived.by<Step>(() => {
-    if (!currentUser) return 'signin';
-    if (!shared?.authenticated) return 'checking';
-    return viewerMemberId ? 'claim' : 'seat';
-  });
-
   let draftTotalMinor = $derived.by<number | null>(() => {
     if (!hasClaimChanges || !viewerMemberId || !expenseItemsRef) return null;
     const preview = expenseItemsRef.previewSummary();
     return preview.members.find((m) => m.member_id === viewerMemberId)?.total_minor ?? 0;
   });
 
-  // On phones, while sign-in is off screen, a pinned button takes people there.
-  let authInView = $state(true);
-  let showPinnedSignIn = $derived(step === 'signin' && stacked.current && !authInView);
+  // A draft belongs to one person in one seat. Signing out, switching account or losing the seat drops it.
+  let draftOwner: string | null = null;
+  $effect(() => {
+    const owner = viewerMemberId;
+    if (draftOwner && owner !== draftOwner) untrack(() => expenseItemsRef?.discardClaims());
+    draftOwner = owner;
+  });
+
+  // On phones, while sign-in or the name list is off screen, a pinned button takes people there.
+  let identityInView = $state(true);
+  let pinnedLabel = $derived(
+    step === 'signin' ? 'Sign in to claim your items' : step === 'seat' ? 'Pick your name to claim' : '',
+  );
+  /** Rendered (and measured) for the whole step, so the page keeps room under it; shown only while needed. */
+  let pinnable = $derived(Boolean(pinnedLabel) && stacked.current);
+  let showPinned = $derived(pinnable && !identityInView);
+  let pinHeight = $state(0);
+  let bottomClearance = $derived.by(() => {
+    if (!stacked.current) return undefined;
+    const height = step === 'claim' ? shareHeight : pinnable ? pinHeight : 0;
+    return height ? `${height}px` : undefined;
+  });
 
   $effect(() => {
-    const el = authBlockEl;
+    const el = step === 'signin' ? authBlockEl : step === 'seat' ? seatSectionEl : null;
     if (!el) {
-      authInView = true;
+      identityInView = true;
       return;
     }
     const observer = new IntersectionObserver(
       ([entry]) => {
         // Only while it's below the fold: someone who scrolled past it doesn't need a way back down.
-        authInView = entry.isIntersecting || entry.boundingClientRect.top <= 0;
+        identityInView = entry.isIntersecting || entry.boundingClientRect.top <= 0;
       },
       { rootMargin: '0px 0px -40px 0px' },
     );
@@ -302,14 +351,17 @@
     joiningSeat = true;
     joinError = '';
     try {
+      const joinedAs = currentUser.id;
       const res = await api.shared.join(activeToken, seatId ? { member_id: seatId } : { display_name: currentUser.name });
-      if (token !== activeToken) return;
+      if (left || token !== activeToken || currentUser?.id !== joinedAs) return;
       // A preview requested before joining still says there's no seat: drop it.
       reqSeq += 1;
       lastRefreshAt = Date.now();
       shared = res;
+      sharedFor = joinedAs;
       onJoined(res.group_id);
     } catch (err) {
+      if (isSignedOutError(err)) void recheckSession();
       joinError = seatErrorMessage(err);
     } finally {
       joiningSeat = false;
@@ -338,7 +390,7 @@
     groupError = '';
     try {
       const res = await api.shared.join(activeToken, {});
-      if (token !== activeToken) return;
+      if (left || token !== activeToken) return;
       if (res.is_group_member) {
         onEnterGroupExpense(res.group_id, res.expense.id);
         return;
@@ -346,6 +398,8 @@
       shared = res;
       groupError = `Couldn't open ${res.group_name}. Try again in a moment.`;
     } catch (err) {
+      if (left) return;
+      if (isSignedOutError(err)) void recheckSession();
       groupError = extractErrorMessage(err, `Couldn't open ${shared?.group_name ?? 'the group'}.`);
     } finally {
       goingToGroup = false;
@@ -353,9 +407,11 @@
   }
 
   async function handleSave(): Promise<void> {
-    if (!expenseItemsRef) return;
-    await expenseItemsRef.saveClaims();
-    if (expenseItemsRef.claimCount() > 0) return;
+    const editor = expenseItemsRef;
+    if (!editor) return;
+    await editor.saveClaims();
+    // The bill may have gone (link reset, expense deleted) or they left while it saved.
+    if (left || expenseItemsRef !== editor || editor.claimCount() > 0) return;
     announcement = 'Saved';
     await tick();
     shareRef?.focusPrimary();
@@ -367,19 +423,17 @@
     shareRef?.focusPrimary();
   }
 
-  // Changing a claim moves the shares of the viewer and of everyone else on that item. If any of
-  // them already paid, the payment stays while the share moves, so ask first.
-  function confirmClaimImpact(changed: BatchClaimInput[]): Promise<boolean> {
-    if (!shared) return Promise.resolve(false);
-    const { expense, items } = shared;
-    const changedIds = new Set(changed.map((op) => op.item_id));
-    const affected = new Set([
-      viewerMemberId,
-      ...items.filter((it) => changedIds.has(it.id)).flatMap((it) => (it.claims ?? []).map((c) => c.member_id)),
-    ]);
+  // Saving moves the share of everyone whose claims changed, the viewer's or anyone else's. If any of them already
+  // paid, the payment stays while the share moves, so ask first.
+  function confirmClaimImpact(): Promise<boolean> {
+    if (!shared || !expenseItemsRef) return Promise.resolve(false);
+    const { expense, summary } = shared;
+    const shareOf = (splits: ItemizedSummary['splits']) => new Map(splits.map((sp) => [sp.member_id, sp.share_minor]));
+    const before = shareOf(summary.splits);
+    const after = shareOf(expenseItemsRef.previewSummary().splits);
     // This page only knows how much each member paid the payer, not the separate payments.
     const payments = expense.splits
-      .filter((sp) => sp.paid_minor > 0 && affected.has(sp.member_id))
+      .filter((sp) => sp.paid_minor > 0 && (before.get(sp.member_id) ?? 0) !== (after.get(sp.member_id) ?? 0))
       .map(
         (sp) =>
           ({
@@ -403,11 +457,25 @@
     pending?.resolve(proceed);
   }
 
+  /** `+` on a row adds someone to the group, as in the dashboard. */
+  async function handleAddPerson(displayName: string): Promise<void> {
+    const name = displayName.trim();
+    if (!name || !shared) return;
+    const activeToken = token;
+    try {
+      await api.members.add(shared.group_id, { display_name: name });
+    } catch (err) {
+      if (isSignedOutError(err)) void recheckSession();
+      throw err;
+    }
+    if (!left && token === activeToken) await loadShared(activeToken, true);
+  }
+
   async function handleBatchSaveClaims(items: BatchClaimInput[]): Promise<boolean> {
     if (!shared) return false;
     const targetExpenseId = shared.expense.id;
     const activeToken = token;
-    if (!(await confirmClaimImpact(items)) || token !== activeToken) return false;
+    if (!(await confirmClaimImpact()) || left || token !== activeToken) return false;
 
     const seq = ++mutationSeq;
     const isLatest = () => seq === mutationSeq && token === activeToken;
@@ -415,13 +483,16 @@
     loadError = '';
     try {
       const updated = await api.itemized.batchClaims(targetExpenseId, items);
-      if (isLatest() && shared?.expense.id === targetExpenseId) {
+      if (!left && isLatest() && shared?.expense.id === targetExpenseId) {
         shared = { ...shared, ...updated };
       }
       return true;
+    } catch (err) {
+      if (isSignedOutError(err)) void recheckSession();
+      throw err;
     } finally {
       // Claim responses don't say what the viewer still has to pay, so re-read it.
-      if (isLatest()) {
+      if (!left && isLatest()) {
         answeredSeq = seq;
         void loadShared(activeToken, true);
       }
@@ -432,8 +503,8 @@
 {#if shared}
   <LinkPage
     layout="split"
-    {onGoHome}
-    bottomClearance={step === 'claim' && stacked.current && shareHeight ? `${shareHeight}px` : undefined}
+    onGoHome={handleGoHome}
+    {bottomClearance}
   >
     {#snippet slip()}
       <ReceiptSlip bind:this={slipRef} title={shared!.expense.title} headerExtra={billHeader}>
@@ -441,12 +512,14 @@
           bind:this={expenseItemsRef}
           detail={shared!}
           currentMemberId={viewerMemberId}
-          canAssignOthers={false}
+          {canAssignOthers}
           canSelfClaim={Boolean(viewerMemberId)}
+          claimsLocked={goingToGroup}
           variant="sheet"
           hideHeader={true}
           paper
           onBatchSaveClaims={handleBatchSaveClaims}
+          onAddPerson={canAssignOthers || !viewerMemberId ? handleAddPerson : undefined}
           onNeedIdentity={handleNeedIdentity}
         />
       </ReceiptSlip>
@@ -558,9 +631,9 @@
   </LinkPage>
 {/if}
 
-{#if showPinnedSignIn}
-  <div class="pin">
-    <GlassButton onclick={handleNeedIdentity}>Sign in to claim your items</GlassButton>
+{#if pinnable && shared}
+  <div class={['pin', !showPinned && 'pin-hidden']} inert={!showPinned} bind:offsetHeight={pinHeight}>
+    <GlassButton onclick={handleNeedIdentity}>{pinnedLabel}</GlassButton>
   </div>
 {/if}
 
@@ -813,7 +886,7 @@
     color: var(--ink-secondary);
   }
 
-  /* ---------- Pinned sign-in on phones ---------- */
+  /* ---------- Pinned sign-in or name picking on phones ---------- */
   .pin {
     position: fixed;
     left: 0;
@@ -827,6 +900,10 @@
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     border-top: 1px solid var(--border-paper);
+  }
+
+  .pin-hidden {
+    visibility: hidden;
   }
 
   .pin :global(.glass-button) {
