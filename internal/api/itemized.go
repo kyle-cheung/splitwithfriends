@@ -835,8 +835,6 @@ func writeItemizedStoreError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusForbidden, "FORBIDDEN", "You do not have permission to attach this receipt", nil)
 	case errors.Is(err, store.ErrReceiptAlreadyAttached):
 		WriteError(w, http.StatusConflict, "RECEIPT_ALREADY_ATTACHED", "Receipt is already attached to another expense", nil)
-	case errors.Is(err, store.ErrSeatRequiresGroupInvite):
-		WriteError(w, http.StatusConflict, "SEAT_REQUIRES_GROUP_INVITE", "That member seat has activity on other group expenses and requires a group invite link to claim", nil)
 	case errors.Is(err, store.ErrSeatMergeConflict):
 		WriteError(w, http.StatusConflict, "SEAT_MERGE_CONFLICT", "Cannot merge your guest seat into this member because both have activity on the same expense or settlement", nil)
 	case errors.Is(err, store.ErrCannotPromoteExpenseOnly):

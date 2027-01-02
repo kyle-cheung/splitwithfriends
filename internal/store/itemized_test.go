@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,6 +106,59 @@ func setupItemizedTestEnv(t *testing.T) *itemizedTestEnv {
 		joshMemID:   joshMemID,
 		bobMemID:    bobMemID,
 	}
+}
+
+// insertTestUser adds a user row for tests that need more people than the fixture provides.
+func (env *itemizedTestEnv) insertTestUser(t *testing.T, name string) string {
+	t.Helper()
+	id := NewID("usr")
+	if _, err := env.s.DB().ExecContext(
+		context.Background(),
+		`INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, 'hashed')`,
+		id, name, id+"@example.com",
+	); err != nil {
+		t.Fatalf("insert user %s: %v", name, err)
+	}
+	return id
+}
+
+// seedLegacyShareGuest recreates a bill-only (expense_only) guest the way share links made them
+// before claiming on a bill link joined the group. Share links no longer create these seats, but
+// existing ones stay until the guest joins again, so the checks that confine them still matter.
+// claimMemberID picks an unclaimed seat to take over; empty creates a new seat called name.
+func (env *itemizedTestEnv) seedLegacyShareGuest(t *testing.T, expenseID, userID, claimMemberID, name string) *domain.GroupMember {
+	t.Helper()
+	ctx := context.Background()
+	memberID := claimMemberID
+	if memberID != "" {
+		res, err := env.s.DB().ExecContext(ctx,
+			`UPDATE group_members SET user_id = ?, claimed_at = CURRENT_TIMESTAMP, access_scope = 'expense_only'
+			 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+			userID, memberID, env.groupID)
+		if err != nil {
+			t.Fatalf("seed legacy guest on seat: %v", err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("seed legacy guest: seat %s is not an unclaimed placeholder", memberID)
+		}
+	} else {
+		memberID = NewID("mem")
+		if _, err := env.s.DB().ExecContext(ctx,
+			`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, claimed_at)
+			 VALUES (?, ?, ?, ?, 'member', 'expense_only', CURRENT_TIMESTAMP)`,
+			memberID, env.groupID, userID, name); err != nil {
+			t.Fatalf("seed legacy guest seat: %v", err)
+		}
+	}
+	if _, err := env.s.DB().ExecContext(ctx,
+		`INSERT INTO expense_share_grants (expense_id, member_id) VALUES (?, ?)`, expenseID, memberID); err != nil {
+		t.Fatalf("seed legacy guest grant: %v", err)
+	}
+	m, err := env.s.GetMemberByID(ctx, env.groupID, memberID)
+	if err != nil {
+		t.Fatalf("reload legacy guest: %v", err)
+	}
+	return m
 }
 
 // ownerViewer is Kyle's full group seat, as an access check would return it.
@@ -490,23 +544,13 @@ func TestDurableShareTokenResetAndExpenseOnlyIsolation(t *testing.T) {
 	if strings.Contains(string(previewJSON), "inv_secret_token_999") || strings.Contains(string(previewJSON), tok1) {
 		t.Fatalf("SECURITY VIOLATION: sensitive token leaked in SharedExpensePreview JSON")
 	}
-	// Preview lists clean placeholder Bob as claimable and excludes active placeholder Josh.
-	hasBob, hasJosh := false, false
-	for _, id := range preview.ClaimableMemberIDs {
-		if id == env.bobMemID {
-			hasBob = true
-		}
-		if id == env.joshMemID {
-			hasJosh = true
-		}
+	// Every unclaimed seat is claimable, including Josh, who has activity on another expense.
+	// The preview names him but carries nothing from that other expense.
+	if got := strings.Join(preview.ClaimableMemberIDs, ","); !strings.Contains(got, env.bobMemID) || !strings.Contains(got, env.joshMemID) {
+		t.Fatalf("expected Bob and Josh to be claimable, got %v", preview.ClaimableMemberIDs)
 	}
-	if !hasBob || hasJosh {
-		t.Fatalf("expected ClaimableMemberIDs to contain Bob and exclude Josh, got %v", preview.ClaimableMemberIDs)
-	}
-	for _, m := range preview.Detail.Members {
-		if m.ID == env.joshMemID {
-			t.Fatalf("expected unrelated active placeholder Josh to be excluded from shared preview members")
-		}
+	if strings.Contains(string(previewJSON), "Private Hotel") || strings.Contains(string(previewJSON), exp2Detail.Expense.ID) {
+		t.Fatalf("SECURITY VIOLATION: shared preview leaked another expense: %s", previewJSON)
 	}
 
 	// 3. Reset token invalidates old token and generates a new one
@@ -520,6 +564,13 @@ func TestDurableShareTokenResetAndExpenseOnlyIsolation(t *testing.T) {
 	if _, _, err := env.s.GetExpenseIDByShareToken(ctx, tok1); !errors.Is(err, ErrShareLinkNotFound) {
 		t.Fatalf("expected old token to return ErrShareLinkNotFound, got %v", err)
 	}
+	// Nobody can join through the old token.
+	if _, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok1, env.guestUserID, env.bobMemID, ""); !errors.Is(err, ErrShareLinkNotFound) {
+		t.Fatalf("expected joining through a reset token to fail with ErrShareLinkNotFound, got %v", err)
+	}
+	if bob, err := env.s.GetMemberByID(ctx, env.groupID, env.bobMemID); err != nil || bob.UserID != nil {
+		t.Fatalf("Bob seat was claimed through a reset token: %+v err=%v", bob, err)
+	}
 
 	// 4. Full group member (Alice) calling GrantExpenseShareAccess keeps access_scope='group'
 	aliceMem, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok2, env.bobUserID, "", "")
@@ -530,46 +581,46 @@ func TestDurableShareTokenResetAndExpenseOnlyIsolation(t *testing.T) {
 		t.Fatalf("full group member should not be downgraded: %+v", aliceMem)
 	}
 
-	// 5. Claiming active placeholder Josh via share link fails and leaves Josh untouched.
-	if _, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok2, env.guestUserID, env.joshMemID, ""); !errors.Is(err, ErrSeatRequiresGroupInvite) || !errors.Is(err, ErrConflict) {
-		t.Fatalf("expected ErrSeatRequiresGroupInvite/ErrConflict when claiming active placeholder Josh, got %v", err)
-	}
-	if joshReloaded, err := env.s.GetMemberByID(ctx, env.groupID, env.joshMemID); err != nil || joshReloaded.UserID != nil || joshReloaded.AccessScope != domain.MemberAccessScopeGroup {
-		t.Fatalf("Josh seat was mutated on rejected claim: %+v err=%v", joshReloaded, err)
-	}
-
-	// External guest claims clean placeholder Bob via share token -> access_scope='expense_only'
-	guestMem, gotExpID, gotGroupID, err := env.s.GrantExpenseShareAccess(ctx, tok2, env.guestUserID, env.bobMemID, "")
+	// 5. Claiming a seat on the bill link joins the group, even a seat with activity elsewhere.
+	guestMem, gotExpID, gotGroupID, err := env.s.GrantExpenseShareAccess(ctx, tok2, env.guestUserID, env.joshMemID, "")
 	if err != nil {
-		t.Fatalf("GrantExpenseShareAccess for guest failed: %v", err)
+		t.Fatalf("claiming Josh via share link failed: %v", err)
 	}
 	if gotExpID != exp1Detail.Expense.ID || gotGroupID != env.groupID {
 		t.Fatalf("unexpected ids: exp=%s group=%s", gotExpID, gotGroupID)
 	}
-	if guestMem.ID != env.bobMemID || guestMem.AccessScope != domain.MemberAccessScopeExpenseOnly {
-		t.Fatalf("expected guest to claim bobMemID with expense_only scope, got %+v", guestMem)
+	if guestMem.ID != env.joshMemID || guestMem.AccessScope != domain.MemberAccessScopeGroup {
+		t.Fatalf("expected guest to claim Josh with group scope, got %+v", guestMem)
+	}
+	if m, isFull, err := env.s.CanUserAccessExpense(ctx, exp2Detail.Expense.ID, env.guestUserID); err != nil || !isFull || m.ID != env.joshMemID {
+		t.Fatalf("expected the new member to read the group's other expense, got member=%+v isFull=%v err=%v", m, isFull, err)
+	}
+	if groups, err := env.s.LoadUserGroups(ctx, env.guestUserID); err != nil || len(groups) != 1 || groups[0].ID != env.groupID {
+		t.Fatalf("expected the new member to see the group, got %d groups err=%v", len(groups), err)
 	}
 
-	// 6. Access boundary check:
-	// - Guest CAN access exp1 (isFullGroupMember == false)
-	m, isFull, err := env.s.CanUserAccessExpense(ctx, exp1Detail.Expense.ID, env.guestUserID)
+	// Joining as someone new joins the group too.
+	ninaUserID := env.insertTestUser(t, "Nina")
+	nina, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok2, ninaUserID, "", "Nina Newcomer")
+	if err != nil {
+		t.Fatalf("join as new member failed: %v", err)
+	}
+	if nina.DisplayName != "Nina Newcomer" || nina.AccessScope != domain.MemberAccessScopeGroup || nina.UserID == nil || *nina.UserID != ninaUserID {
+		t.Fatalf("expected a new group-scope seat for Nina, got %+v", nina)
+	}
+
+	// 6. A bill-only guest from before this change stays confined to the bill until they join again.
+	louUserID := env.insertTestUser(t, "Lou")
+	lou := env.seedLegacyShareGuest(t, exp1Detail.Expense.ID, louUserID, env.bobMemID, "")
+	m, isFull, err := env.s.CanUserAccessExpense(ctx, exp1Detail.Expense.ID, louUserID)
 	if err != nil || isFull || m == nil || m.ID != env.bobMemID {
-		t.Fatalf("expected guest access to exp1 (isFull=false), got member=%+v isFull=%v err=%v", m, isFull, err)
+		t.Fatalf("expected legacy guest access to exp1 (isFull=false), got member=%+v isFull=%v err=%v", m, isFull, err)
 	}
-
-	// - Guest CANNOT access exp2 (other private expense in the same group!) -> ErrForbidden
-	_, _, err = env.s.CanUserAccessExpense(ctx, exp2Detail.Expense.ID, env.guestUserID)
-	if !errors.Is(err, ErrForbidden) {
+	if _, _, err = env.s.CanUserAccessExpense(ctx, exp2Detail.Expense.ID, louUserID); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("SECURITY VIOLATION: expected ErrForbidden for expense_only user on exp2, got %v", err)
 	}
-
-	// - Guest does NOT see the group in LoadUserGroups!
-	guestGroups, err := env.s.LoadUserGroups(ctx, env.guestUserID)
-	if err != nil {
-		t.Fatalf("LoadUserGroups failed: %v", err)
-	}
-	if len(guestGroups) != 0 {
-		t.Fatalf("SECURITY VIOLATION: expense_only user saw %d groups in LoadUserGroups", len(guestGroups))
+	if louGroups, err := env.s.LoadUserGroups(ctx, louUserID); err != nil || len(louGroups) != 0 {
+		t.Fatalf("SECURITY VIOLATION: expense_only user saw %d groups in LoadUserGroups (err=%v)", len(louGroups), err)
 	}
 
 	// - Full group member (Alice) CAN access both exp1 and exp2 with isFullGroupMember == true
@@ -578,27 +629,29 @@ func TestDurableShareTokenResetAndExpenseOnlyIsolation(t *testing.T) {
 		t.Fatalf("expected full member access to exp2, got member=%+v isFull=%v err=%v", mFull, isFull, err)
 	}
 
-	// - Guest can now claim their item on exp1 and splits update live!
+	// - The legacy guest's claims on exp1 update splits live.
 	updatedExp1, err := env.s.SetItemClaims(ctx, exp1Detail.Expense.ID, exp1Detail.Items[0].ID, env.ownerViewer(), SetItemClaimsInput{
-		MemberID: guestMem.ID,
+		MemberID: lou.ID,
 		On:       boolPtr(true),
 	})
 	if err != nil {
-		t.Fatalf("guest claiming item on exp1 failed: %v", err)
+		t.Fatalf("legacy guest claiming item on exp1 failed: %v", err)
 	}
-	if sp := splitMap(updatedExp1.Expense.Splits); sp[guestMem.ID].ShareMinor != 8000 {
-		t.Fatalf("expected guest share 8000, got %+v", sp)
+	if sp := splitMap(updatedExp1.Expense.Splits); sp[lou.ID].ShareMinor != 8000 {
+		t.Fatalf("expected legacy guest share 8000, got %+v", sp)
 	}
 
-	// 7. ResetExpenseShareToken revokes guest's grant while preserving full group member's access.
+	// 7. Resetting the link revokes the legacy guest's grant but removes nobody who joined through it.
 	if _, err := env.s.ResetExpenseShareToken(ctx, exp1Detail.Expense.ID); err != nil {
 		t.Fatalf("ResetExpenseShareToken failed: %v", err)
 	}
-	if _, _, err := env.s.CanUserAccessExpense(ctx, exp1Detail.Expense.ID, env.guestUserID); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("expected ErrForbidden for guest after ResetExpenseShareToken, got %v", err)
+	if _, _, err := env.s.CanUserAccessExpense(ctx, exp1Detail.Expense.ID, louUserID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for legacy guest after ResetExpenseShareToken, got %v", err)
 	}
-	if _, isFull, err := env.s.CanUserAccessExpense(ctx, exp1Detail.Expense.ID, env.bobUserID); err != nil || !isFull {
-		t.Fatalf("expected full group member Alice to retain access after reset, got isFull=%v err=%v", isFull, err)
+	for name, userID := range map[string]string{"Alice": env.bobUserID, "Josh claimer": env.guestUserID, "Nina": ninaUserID} {
+		if _, isFull, err := env.s.CanUserAccessExpense(ctx, exp1Detail.Expense.ID, userID); err != nil || !isFull {
+			t.Fatalf("expected %s to keep group access after reset, got isFull=%v err=%v", name, isFull, err)
+		}
 	}
 
 	// 8. ReleaseSeat refuses last owner Kyle, and for Bob unclaims the seat, restores access_scope='group', and deletes grants.
@@ -704,13 +757,7 @@ func TestSetItemClaimsLimitsGuestsInTheWriteTransaction(t *testing.T) {
 		t.Fatalf("create itemized: %v", err)
 	}
 	expenseID, itemID := detail.Expense.ID, detail.Items[0].ID
-	token, err := env.s.GetOrCreateExpenseShareToken(ctx, expenseID, false)
-	if err != nil {
-		t.Fatalf("share token: %v", err)
-	}
-	if _, _, _, err := env.s.GrantExpenseShareAccess(ctx, token, env.guestUserID, "", "Guest Dave"); err != nil {
-		t.Fatalf("guest join: %v", err)
-	}
+	env.seedLegacyShareGuest(t, expenseID, env.guestUserID, "", "Guest Dave")
 	guest, isFull, err := env.s.CanUserAccessExpense(ctx, expenseID, env.guestUserID)
 	if err != nil || isFull {
 		t.Fatalf("guest access: full=%v err=%v", isFull, err)
@@ -1044,14 +1091,7 @@ func TestF03_GuestIsolationInBulkAndExpenseWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create exp1: %v", err)
 	}
-	tok, err := env.s.GetOrCreateExpenseShareToken(ctx, exp1.Expense.ID, false)
-	if err != nil {
-		t.Fatalf("create share token: %v", err)
-	}
-	guestMem, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok, env.guestUserID, "", "Guest Dave")
-	if err != nil {
-		t.Fatalf("guest join: %v", err)
-	}
+	guestMem := env.seedLegacyShareGuest(t, exp1.Expense.ID, env.guestUserID, "", "Guest Dave")
 
 	// 1. CreateExpense MUST reject expense_only guest as participant or payer.
 	if _, err := env.s.CreateExpense(ctx, &domain.Expense{
@@ -1177,16 +1217,9 @@ func TestF07_JoinGroupClaimSeat_MergeConflictReturnsErrConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create exp: %v", err)
 	}
-	tok, err := env.s.GetOrCreateExpenseShareToken(ctx, exp.Expense.ID, false)
-	if err != nil {
-		t.Fatalf("share token: %v", err)
-	}
 
-	// Guest joins as a NEW expense_only seat and claims Salad on the SAME expense!
-	guestMem, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok, env.guestUserID, "", "Guest Dave")
-	if err != nil {
-		t.Fatalf("guest join: %v", err)
-	}
+	// A legacy bill-only guest on a NEW seat claims Salad on the SAME expense!
+	guestMem := env.seedLegacyShareGuest(t, exp.Expense.ID, env.guestUserID, "", "Guest Dave")
 	if _, err := env.s.SetItemClaims(ctx, exp.Expense.ID, exp.Items[1].ID, env.ownerViewer(), SetItemClaimsInput{
 		MemberID: guestMem.ID,
 		On:       boolPtr(true),
@@ -1220,6 +1253,167 @@ func TestF07_JoinGroupClaimSeat_MergeConflictReturnsErrConflict(t *testing.T) {
 	}
 }
 
+// A bill-only guest from before bill links joined the group upgrades in place when they join
+// again: same seat, same claims, same payment, same balance.
+func TestShareLinkJoinUpgradesLegacyGuestInPlace(t *testing.T) {
+	ctx := context.Background()
+	env := setupItemizedTestEnv(t)
+	detail, token, guestID := sharedTacos(t, env, 3000)
+	// sharedTacos joins through the link, which now makes a full member. Turn that seat back
+	// into a legacy bill-only guest so this test starts from the old state.
+	if _, err := env.s.DB().ExecContext(ctx, `UPDATE group_members SET access_scope = 'expense_only' WHERE id = ?`, guestID); err != nil {
+		t.Fatalf("make guest expense_only: %v", err)
+	}
+	if _, err := env.s.DB().ExecContext(ctx, `INSERT OR IGNORE INTO expense_share_grants (expense_id, member_id) VALUES (?, ?)`, detail.Expense.ID, guestID); err != nil {
+		t.Fatalf("grant legacy guest: %v", err)
+	}
+	payment := pay(t, env, detail.Expense.ID, guestID, env.aliceMemID, 1000)
+	assertViewerFigures(t, env, token, env.guestUserID, float64(2000), float64(-2000))
+	if _, isFull, err := env.s.CanUserAccessExpense(ctx, detail.Expense.ID, env.guestUserID); err != nil || isFull {
+		t.Fatalf("expected a bill-only guest before joining again, got isFull=%v err=%v", isFull, err)
+	}
+
+	member, _, _, err := env.s.GrantExpenseShareAccess(ctx, token, env.guestUserID, "", "")
+	if err != nil {
+		t.Fatalf("legacy guest join: %v", err)
+	}
+	if member.ID != guestID || member.AccessScope != domain.MemberAccessScopeGroup || member.DisplayName != "Guest Dave" {
+		t.Fatalf("expected the same seat upgraded to group scope, got %+v", member)
+	}
+	if groups, err := env.s.LoadUserGroups(ctx, env.guestUserID); err != nil || len(groups) != 1 {
+		t.Fatalf("expected the upgraded guest to see the group, got %d err=%v", len(groups), err)
+	}
+	after, err := env.s.GetItemizedExpenseDetail(ctx, detail.Expense.ID)
+	if err != nil {
+		t.Fatalf("reload expense: %v", err)
+	}
+	if sp := splitMap(after.Expense.Splits); sp[guestID].ShareMinor != 3000 {
+		t.Fatalf("expected the guest's claim to survive the upgrade, got splits %+v", after.Expense.Splits)
+	}
+	settlements, err := env.s.ListSettlements(ctx, env.groupID, false)
+	if err != nil || len(settlements) != 1 || settlements[0].ID != payment.ID || settlements[0].FromMemberID != guestID {
+		t.Fatalf("expected the guest's payment to survive the upgrade, got %+v err=%v", settlements, err)
+	}
+	assertViewerFigures(t, env, token, env.guestUserID, float64(2000), float64(-2000))
+}
+
+// A legacy guest who picks a different unclaimed seat on join is merged into it with the invite
+// flow's merge, which refuses when both seats are on the same expense.
+func TestShareLinkJoinMergesLegacyGuestIntoPickedSeat(t *testing.T) {
+	ctx := context.Background()
+	env := setupItemizedTestEnv(t)
+	exp, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Shared Pizza",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-29",
+		CreatedBy:      env.aliceUserID,
+		Items: []ExpenseItemInput{
+			{Description: "Pepperoni", Quantity: 1, AmountMinor: 2000, MemberIDs: []string{env.bobMemID}},
+			{Description: "Salad", Quantity: 1, AmountMinor: 1000},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create exp: %v", err)
+	}
+	tok, err := env.s.GetOrCreateExpenseShareToken(ctx, exp.Expense.ID, false)
+	if err != nil {
+		t.Fatalf("share token: %v", err)
+	}
+	guest := env.seedLegacyShareGuest(t, exp.Expense.ID, env.guestUserID, "", "Guest Dave")
+	if _, err := env.s.SetItemClaims(ctx, exp.Expense.ID, exp.Items[1].ID, env.ownerViewer(), SetItemClaimsInput{MemberID: guest.ID, On: boolPtr(true)}); err != nil {
+		t.Fatalf("guest claim salad: %v", err)
+	}
+
+	// Bob is on the same expense, so merging would double-count: refused, nothing changes.
+	if _, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok, env.guestUserID, env.bobMemID, ""); !errors.Is(err, ErrSeatMergeConflict) {
+		t.Fatalf("expected ErrSeatMergeConflict, got %v", err)
+	}
+	if g, err := env.s.GetMemberByID(ctx, env.groupID, guest.ID); err != nil || g.AccessScope != domain.MemberAccessScopeExpenseOnly {
+		t.Fatalf("expected the guest to stay expense_only after the conflict, got %+v err=%v", g, err)
+	}
+
+	// Josh has no activity here: the guest's seat merges into Josh, claims and all.
+	member, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok, env.guestUserID, env.joshMemID, "")
+	if err != nil {
+		t.Fatalf("merge into Josh: %v", err)
+	}
+	if member.ID != env.joshMemID || member.AccessScope != domain.MemberAccessScopeGroup || member.UserID == nil || *member.UserID != env.guestUserID {
+		t.Fatalf("expected the guest on Josh's seat with group scope, got %+v", member)
+	}
+	if _, err := env.s.GetMemberByID(ctx, env.groupID, guest.ID); err == nil {
+		t.Fatalf("expected the old guest seat to be merged away")
+	}
+	after, err := env.s.GetItemizedExpenseDetail(ctx, exp.Expense.ID)
+	if err != nil {
+		t.Fatalf("reload expense: %v", err)
+	}
+	if sp := splitMap(after.Expense.Splits); sp[env.joshMemID].ShareMinor != 1000 || sp[guest.ID].ShareMinor != 0 {
+		t.Fatalf("expected the Salad claim to move to Josh, got splits %+v", after.Expense.Splits)
+	}
+}
+
+// Many people racing for one seat on a bill link: exactly one gets it.
+func TestShareLinkSeatClaimRace(t *testing.T) {
+	ctx := context.Background()
+	env := setupItemizedTestEnv(t)
+	detail, err := env.s.CreateItemizedExpense(ctx, CreateItemizedExpenseInput{
+		GroupID:        env.groupID,
+		Title:          "Ramen",
+		PaidCurrency:   "USD",
+		SettleCurrency: "USD",
+		PaidByMemberID: env.kyleMemID,
+		ExpenseDate:    "2026-12-29",
+		CreatedBy:      env.aliceUserID,
+		Items:          []ExpenseItemInput{{Description: "Tonkotsu", Quantity: 1, AmountMinor: 1800}},
+	})
+	if err != nil {
+		t.Fatalf("create expense: %v", err)
+	}
+	tok, err := env.s.GetOrCreateExpenseShareToken(ctx, detail.Expense.ID, false)
+	if err != nil {
+		t.Fatalf("share token: %v", err)
+	}
+
+	const racers = 8
+	users := make([]string, racers)
+	for i := range users {
+		users[i] = env.insertTestUser(t, "Racer")
+	}
+	errs := make([]error, racers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range users {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, _, _, errs[i] = env.s.GrantExpenseShareAccess(ctx, tok, users[i], env.bobMemID, "")
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	winner := ""
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			if winner != "" {
+				t.Fatalf("two racers claimed Bob's seat: %s and %s", winner, users[i])
+			}
+			winner = users[i]
+		case !errors.Is(err, ErrSeatAlreadyClaimed):
+			t.Fatalf("racer %d: got %v, want ErrSeatAlreadyClaimed", i, err)
+		}
+	}
+	bob, err := env.s.GetMemberByID(ctx, env.groupID, env.bobMemID)
+	if err != nil || winner == "" || bob.UserID == nil || *bob.UserID != winner || bob.AccessScope != domain.MemberAccessScopeGroup {
+		t.Fatalf("expected one winner on Bob's seat with group scope, got winner=%q seat=%+v err=%v", winner, bob, err)
+	}
+}
+
 func TestF27_GuestCannotBePromotedToOwnerAndNotCountedAsGroupOwner(t *testing.T) {
 	ctx := context.Background()
 	env := setupItemizedTestEnv(t)
@@ -1237,11 +1431,7 @@ func TestF27_GuestCannotBePromotedToOwnerAndNotCountedAsGroupOwner(t *testing.T)
 	if err != nil {
 		t.Fatalf("create exp: %v", err)
 	}
-	tok, _ := env.s.GetOrCreateExpenseShareToken(ctx, exp.Expense.ID, false)
-	guestMem, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok, env.guestUserID, "", "Guest Dave")
-	if err != nil {
-		t.Fatalf("guest join: %v", err)
-	}
+	guestMem := env.seedLegacyShareGuest(t, exp.Expense.ID, env.guestUserID, "", "Guest Dave")
 
 	// 1. Promoting expense_only member to owner MUST fail.
 	if _, err := env.s.UpdateMemberRole(ctx, env.groupID, guestMem.ID, domain.MemberRoleOwner); !errors.Is(err, ErrCannotPromoteExpenseOnly) {
@@ -1299,13 +1489,8 @@ func TestF18_ServerSideAllClaimIncludesConcurrentlyJoinedGuest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create dim sum: %v", err)
 	}
-	tok, _ := env.s.GetOrCreateExpenseShareToken(ctx, detail.Expense.ID, false)
-
-	// Guest joins concurrently before "All" is tapped!
-	guestMem, _, _, err := env.s.GrantExpenseShareAccess(ctx, tok, env.guestUserID, "", "Guest Dave")
-	if err != nil {
-		t.Fatalf("guest join: %v", err)
-	}
+	// A legacy bill-only guest is on the bill before "All" is tapped!
+	guestMem := env.seedLegacyShareGuest(t, detail.Expense.ID, env.guestUserID, "", "Guest Dave")
 
 	// Tap "All" server-side (All: true, no MemberIDs needed) -> MUST include all 4 full members + Guest Dave (5 total)!
 	updated, err := env.s.SetItemClaims(ctx, detail.Expense.ID, detail.Items[0].ID, env.ownerViewer(), SetItemClaimsInput{
