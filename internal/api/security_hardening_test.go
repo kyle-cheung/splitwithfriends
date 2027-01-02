@@ -536,6 +536,9 @@ func TestSecurityHardening_RedactLogPath(t *testing.T) {
 		{"/scan/secret-token-123", "/scan/[redacted]"},
 		{"/api/v1/scan-handoff/secret-token-123", "/api/v1/scan-handoff/[redacted]"},
 		{"/api/v1/scan-handoff/secret-token-123/upload", "/api/v1/scan-handoff/[redacted]/upload"},
+		{"/og/e/secretTokenXYZ.png", "/og/e/[redacted]"},
+		{"/OG/JOIN/secretTokenXYZ.png", "/og/join/[redacted]"},
+		{"/og/link.png", "/og/link.png"},
 		{"/api/v1/receipt-handoffs/hnd_abc123", "/api/v1/receipt-handoffs/hnd_abc123"},
 		{"/api/v1/groups/grp_123", "/api/v1/groups/grp_123"},
 		{"/api/v1/rejoin/tok_123", "/api/v1/rejoin/tok_123"},
@@ -785,5 +788,36 @@ func TestHardeningB1_F20_PerUserAndGlobalDailyScanLimiters(t *testing.T) {
 	}
 	if errEnv := decodeErrorEnvelope(t, r3); errEnv.Error.Code != "RATE_LIMITED" {
 		t.Fatalf("expected RATE_LIMITED on global cap, got %+v", errEnv)
+	}
+}
+
+// Preview images are unauthenticated and cost a DB lookup plus a render, so they are rate limited
+// per client IP, while the generic image (a fixed, cached file) and other clients are not affected.
+func TestSecurityHardening_LinkPreviewImagesAreRateLimited(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := NewRouter(st, config.Config{AppEnv: "test", BaseURL: "https://split.example.com"}, nil)
+
+	get := func(target, ip string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = ip + ":1234"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := 0; i < linkPreviewRateBurst; i++ {
+		if rec := get("/og/e/tok"+strconv.Itoa(i)+".png", "203.0.113.7"); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: status %d", i, rec.Code)
+		}
+	}
+	blocked := get("/og/join/another.png", "203.0.113.7")
+	if blocked.Code != http.StatusTooManyRequests || blocked.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 with Retry-After after the burst, got %d", blocked.Code)
+	}
+	if rec := get("/og/e/tok.png", "198.51.100.9"); rec.Code != http.StatusOK {
+		t.Fatalf("another client was limited: %d", rec.Code)
 	}
 }

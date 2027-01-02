@@ -99,9 +99,11 @@ func NewRouterWithServices(st *store.Store, cfg config.Config, distFS fs.FS, fxS
 	NewSettlementHandlers(st).RegisterRoutes(mux)
 	NewBalanceHandlersWithFX(st, fxSvc).RegisterRoutes(mux)
 	RegisterOpenAPIRoutes(mux)
+	previews := NewLinkPreviews(st, cfg.BaseURL, cfg.TrustProxyHeaders)
+	previews.RegisterRoutes(mux)
 
 	if distFS != nil {
-		mux.Handle("/", NewSPAHandlerWithAnalytics(distFS, cfg.BaseURL, cfg.CloudflareWebAnalyticsToken))
+		mux.Handle("/", newSPAHandler(distFS, cfg.BaseURL, cfg.CloudflareWebAnalyticsToken, previews))
 	}
 
 	authLimiter := newIPRateLimiter(defaultAuthRatePerSec, defaultAuthRateBurst)
@@ -409,8 +411,9 @@ func isPublicIP(ip net.IP) bool {
 
 // redactLogPath normalizes the path and replaces any secret token segment following
 // /join/, /api/v1/join/, /claim/, /api/v1/claim/, /shared/, /api/v1/shared/, /e/,
-// /scan/, or /api/v1/scan-handoff/ (matched case-insensitively) with [redacted] so
-// invite, share-link, and phone-handoff tokens are never written to access or panic logs.
+// /scan/, /api/v1/scan-handoff/, /og/e/ or /og/join/ (matched case-insensitively) with
+// [redacted] so invite, share-link, phone-handoff and link-preview image tokens are never
+// written to access or panic logs.
 func redactLogPath(rawPath string) string {
 	if rawPath == "" {
 		return ""
@@ -432,6 +435,8 @@ func redactLogPath(rawPath string) string {
 		"/e/",
 		"/api/v1/scan-handoff/",
 		"/scan/",
+		"/og/e/",
+		"/og/join/",
 	} {
 		if strings.HasPrefix(lower, prefix) {
 			rest := strings.TrimLeft(clean[len(prefix):], "/")

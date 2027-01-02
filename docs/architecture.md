@@ -52,7 +52,7 @@ Incoming HTTP Request
                                  # skips healthy GET /healthz (<400);
                                  # canonicalizes path before redacting /join/<tok>, /api/v1/join/<tok>,
                                  # /claim/<tok>, /api/v1/claim/<tok>, /e/<tok>, /api/v1/shared/<tok>,
-                                 # /scan/<tok>, /api/v1/scan-handoff/<tok>
+                                 # /scan/<tok>, /api/v1/scan-handoff/<tok>, /og/e/<tok>, /og/join/<tok>
   3. RecoverMiddleware           # Catches panics -> logs stack with redacted path -> 500 JSON on /api/* & /healthz
   4. routeRateLimitMiddleware    # Per-IP token bucket (proxy-safe clientIP via TRUST_PROXY_HEADERS):
                                  #   /api/v1/auth/{login,signup,register,signup/verify,signup/resend,
@@ -67,6 +67,8 @@ Incoming HTTP Request
                                  #   GET /healthz (SELECT 1 on the read pool, 2s timeout)
                                  #   /api/v1/* (per-route RequireAuth / RequireSession / WithIdempotency)
                                  #   GET /api/v1/openapi.json (cached OpenAPI 3.1.0 spec)
+                                 #   GET /og/link.png, /og/e/{token}.png, /og/join/{token}.png (link preview
+                                 #   images; per-IP limiter 30/min in the handler, 2 concurrent renders, 8 MiB LRU)
                                  #   / -> NewSPAHandler(distFS)
 ```
 
@@ -74,7 +76,8 @@ Incoming HTTP Request
 - Returns JSON `404` for any unmatched `/api` or `/api/*` path (never serves `index.html` for missing API routes).
 - Serves `/assets/*` with `Cache-Control: public, max-age=31536000, immutable`.
 - Serves `manifest.webmanifest` as `application/manifest+json` (set explicitly: the runtime image has no MIME table, and `nosniff` is on). The CSP's `default-src 'self'` covers the manifest and `img-src 'self'` the icons.
-- Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, `/scan/...`, etc.), setting `X-Robots-Tag: noindex, nofollow` on secret-token routes (`/join/*`, `/e/*`, `/claim/*`, `/scan/*`).
+- Falls back to `index.html` (`Cache-Control: no-cache`) for client-side routes (`/`, `/join/...`, `/e/...`, `/claim/...`, `/scan/...`, etc.), setting `X-Robots-Tag: noindex, nofollow` on secret-token routes (`/join/*`, `/e/*`, `/claim/*`, `/scan/*`, stray `/og/*`).
+- Secret-token routes keep none of the `<!--page KEY-->` blocks `web/landingHtml.ts` writes. `LinkPreviews.headTags` puts their title, description and Open Graph tags before `</head>` instead: per-link for live `/e/`, `/claim/` and `/join/` tokens (one read-pool lookup), generic otherwise. Those pages are `Cache-Control: private, no-store` with no `Last-Modified`. Preview images are drawn in pure Go by [`internal/linkpreview`](../internal/linkpreview/) with embedded Instrument Serif and an Inter subset (OFL, licences in `internal/linkpreview/fonts/`). See [api-and-security.md](api-and-security.md) for the security rules.
 - When `CLOUDFLARE_WEB_ANALYTICS_TOKEN` is configured, injects the external Cloudflare Web Analytics `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" ...>` before `</body>` on non-secret routes only (always omitted on `/join/*`, `/e/*`, `/claim/*`, `/scan/*`).
 
 Server timeouts in `cmd/server/main.go`: `ReadHeaderTimeout: 10s`, `ReadTimeout: 30s`, `WriteTimeout: 60s` (sized for multimodal AI receipt scans), `IdleTimeout: 120s`, graceful shutdown `10s` on `SIGINT`/`SIGTERM`. `main` delegates to `run() error`, so the store is closed on every exit path, including a shutdown that runs past its deadline (remaining connections are then cut with `srv.Close()`). An invalid `DB_READ_MAX_OPEN_CONNS` stops startup before the database is opened.
