@@ -4,6 +4,8 @@ go 1.25.0
 
 require (
 	golang.org/x/crypto v0.52.0
+	golang.org/x/image v0.44.0
+	golang.org/x/text v0.40.0
 	modernc.org/sqlite v1.58.0
 )
 

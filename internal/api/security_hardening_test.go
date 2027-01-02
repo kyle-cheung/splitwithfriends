@@ -536,6 +536,9 @@ func TestSecurityHardening_RedactLogPath(t *testing.T) {
 		{"/scan/secret-token-123", "/scan/[redacted]"},
 		{"/api/v1/scan-handoff/secret-token-123", "/api/v1/scan-handoff/[redacted]"},
 		{"/api/v1/scan-handoff/secret-token-123/upload", "/api/v1/scan-handoff/[redacted]/upload"},
+		{"/og/e/secretTokenXYZ.png", "/og/e/[redacted]"},
+		{"/OG/JOIN/secretTokenXYZ.png", "/og/join/[redacted]"},
+		{"/og/link.png", "/og/link.png"},
 		{"/api/v1/receipt-handoffs/hnd_abc123", "/api/v1/receipt-handoffs/hnd_abc123"},
 		{"/api/v1/groups/grp_123", "/api/v1/groups/grp_123"},
 		{"/api/v1/rejoin/tok_123", "/api/v1/rejoin/tok_123"},
@@ -785,5 +788,49 @@ func TestHardeningB1_F20_PerUserAndGlobalDailyScanLimiters(t *testing.T) {
 	}
 	if errEnv := decodeErrorEnvelope(t, r3); errEnv.Error.Code != "RATE_LIMITED" {
 		t.Fatalf("expected RATE_LIMITED on global cap, got %+v", errEnv)
+	}
+}
+
+// Preview lookups are unauthenticated and cost a DB query (plus a render for images), so pages
+// and images each have their own per-IP budget. A page past its budget still loads, with the
+// generic card, and never eats into the image budget; images past theirs get 429.
+func TestSecurityHardening_LinkPreviewLookupsAreRateLimited(t *testing.T) {
+	env := newLinkPreviewEnv(t)
+	get := func(target, ip string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = ip + ":1234"
+		rec := httptest.NewRecorder()
+		env.handler.ServeHTTP(rec, req)
+		return rec
+	}
+	const ip = "203.0.113.7"
+	page := "/e/" + env.shareToken
+	billImage := "https://split.example.com/og/e/" + env.shareToken + ".png"
+
+	for i := 0; i < linkPreviewPageRateBurst; i++ {
+		if got := metaContent(get(page, ip).Body.String(), "og:image"); got != billImage {
+			t.Fatalf("page %d: og:image = %q, want the bill's", i, got)
+		}
+	}
+	limited := get(page, ip)
+	if limited.Code != http.StatusOK || metaContent(limited.Body.String(), "og:image") != "https://split.example.com/og/link.png" {
+		t.Fatalf("page past its budget: status %d, og:image %q, want 200 with the generic card",
+			limited.Code, metaContent(limited.Body.String(), "og:image"))
+	}
+	if got := metaContent(get(page, "198.51.100.9").Body.String(), "og:image"); got != billImage {
+		t.Fatalf("another client lost its page budget: og:image = %q", got)
+	}
+
+	for i := 0; i < linkPreviewImageRateBurst; i++ {
+		if rec := get("/og/e/tok"+strconv.Itoa(i)+".png", ip); rec.Code != http.StatusOK {
+			t.Fatalf("image %d after the page budget ran out: status %d", i, rec.Code)
+		}
+	}
+	blocked := get("/og/join/another.png", ip)
+	if blocked.Code != http.StatusTooManyRequests || blocked.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 with Retry-After after the image burst, got %d", blocked.Code)
+	}
+	if rec := get("/og/e/tok.png", "198.51.100.9"); rec.Code != http.StatusOK {
+		t.Fatalf("another client was limited: %d", rec.Code)
 	}
 }

@@ -25,6 +25,8 @@ RUN apk add --no-cache ca-certificates tzdata su-exec \
 WORKDIR /app
 COPY --from=go-builder /out/server /app/server
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+# The binary embeds these fonts for link preview images; the OFL requires shipping their licences.
+COPY internal/linkpreview/fonts/OFL-InstrumentSerif.txt internal/linkpreview/fonts/OFL-Inter.txt /app/licenses/fonts/
 
 # No USER here: the entrypoint needs root to fix volume ownership, then runs the
 # server as app (UID 10001).
