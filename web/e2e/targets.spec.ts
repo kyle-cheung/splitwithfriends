@@ -66,8 +66,20 @@ test.describe('360px wide', () => {
       await check('join, signed out', page.locator('body'));
       await asGuest(page, baseURL!, true);
       await page.goto(`/join/${invite_token}`);
+      await expect(page.getByRole('button', { name: 'Join as someone new' })).toBeVisible();
+      await check('join, picking a seat', page.locator('body'));
+      await page.getByRole('button', { name: 'Join as someone new' }).click();
       await expect(page.getByLabel('Display name')).toBeVisible();
-      await check('join, signed in', page.locator('body'));
+      await check('join, as someone new', page.locator('body'));
+    });
+
+    test('phone scan page', async ({ page, api, group, baseURL }) => {
+      expect(group.id).toBeTruthy();
+      const { handoff_path } = await api.call<{ handoff_path: string }>('POST', '/receipt-handoffs');
+      await asGuest(page, baseURL!, false);
+      await page.goto(handoff_path);
+      await expect(page.getByRole('button', { name: 'Choose from library' })).toBeVisible();
+      await check('phone scan', page.locator('body'));
     });
 
     test('shared expense page', async ({ page, api, group, baseURL }) => {
