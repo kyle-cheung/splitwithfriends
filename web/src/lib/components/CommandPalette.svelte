@@ -34,6 +34,7 @@
     onOpenGroupSettings?: () => void;
     onSettleUp?: () => void;
     onNewExpense: () => void;
+    onAttachReceiptPhoto?: () => void;
     onScanReceipt?: () => void;
     onNewGroup: () => void;
     onCopyInviteLink: () => void;
@@ -55,6 +56,7 @@
     onOpenGroupSettings,
     onSettleUp,
     onNewExpense,
+    onAttachReceiptPhoto,
     onScanReceipt,
     onNewGroup,
     onCopyInviteLink,
@@ -144,6 +146,19 @@
         icon: 'plus',
         onSelect: onNewExpense,
       },
+      ...(onAttachReceiptPhoto
+        ? [
+            {
+              id: 'action:attach-receipt-photo',
+              section: 'Actions' as const,
+              label: 'Attach receipt photo',
+              keywords: 'attach upload receipt photo camera image composer',
+              shortcut: 'R',
+              icon: 'camera' as IconName,
+              onSelect: onAttachReceiptPhoto,
+            },
+          ]
+        : []),
       ...(onScanReceipt
         ? [
             {
@@ -151,7 +166,6 @@
               section: 'Actions' as const,
               label: 'Scan receipt / itemize',
               keywords: 'scan receipt photo ai itemized bill split items',
-              shortcut: 'R',
               icon: 'camera' as IconName,
               onSelect: onScanReceipt,
             },

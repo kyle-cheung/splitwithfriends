@@ -10,13 +10,22 @@
     hidden?: boolean;
     /** Show at every width. The landing page's demo phone uses it. */
     forceMobile?: boolean;
+    /** Accessible label for the camera/receipt button. */
+    scanLabel?: string;
     onScan: () => void;
     /** Must focus the title field before returning: iOS only opens the keyboard inside the tap's call stack. */
     onAdd: () => void;
     onBalances: () => void;
   }
 
-  let { hidden = false, forceMobile = false, onScan, onAdd, onBalances }: Props = $props();
+  let {
+    hidden = false,
+    forceMobile = false,
+    scanLabel = 'Scan receipt',
+    onScan,
+    onAdd,
+    onBalances,
+  }: Props = $props();
 
   // iOS doesn't focus a tapped button, so an overlay can't tell what opened it. Remember it here instead.
   let opener: HTMLElement | null = null;
@@ -53,7 +62,7 @@
       <button
         type="button"
         class="mab-icon-btn"
-        aria-label="Scan receipt"
+        aria-label={scanLabel}
         aria-haspopup="dialog"
         data-demo="bar-scan"
         onclick={(e) => run(e, onScan)}

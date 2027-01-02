@@ -182,6 +182,7 @@ function expenseToCreatePayload(expense: Expense): CreateExpensePayload {
     split_type: expense.split_type,
     split_scope: expense.split_scope,
     expense_date: expense.expense_date,
+    ...(expense.receipt_id ? { receipt_id: expense.receipt_id } : {}),
     splits: expense.splits.map((s) => ({
       member_id: s.member_id,
       share_minor: s.share_minor,
@@ -806,6 +807,37 @@ export class AppStore {
     }
     await this.syncGroupsQuietly();
     toast.success('Expense updated');
+    return updated;
+  }
+
+  async setExpenseReceipt(
+    expenseId: string,
+    receiptId: string,
+    expectedReceiptId?: string,
+  ): Promise<Expense> {
+    const updated = await api.expenses.setReceipt(expenseId, receiptId, expectedReceiptId);
+    if (this.activeGroupId === updated.group_id) {
+      this.refreshSeq += 1;
+      if (this.expenses.some((e) => e.id === expenseId)) {
+        this.expenses = this.expenses.map((e) => (e.id === expenseId ? updated : e));
+      }
+      this.lastGroupSyncAt = Date.now();
+    }
+    return updated;
+  }
+
+  async deleteExpenseReceipt(
+    expenseId: string,
+    expectedReceiptId?: string,
+  ): Promise<Expense> {
+    const updated = await api.expenses.deleteReceipt(expenseId, expectedReceiptId);
+    if (this.activeGroupId === updated.group_id) {
+      this.refreshSeq += 1;
+      if (this.expenses.some((e) => e.id === expenseId)) {
+        this.expenses = this.expenses.map((e) => (e.id === expenseId ? updated : e));
+      }
+      this.lastGroupSyncAt = Date.now();
+    }
     return updated;
   }
 

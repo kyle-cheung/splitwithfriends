@@ -191,6 +191,7 @@ export interface AuditSplitSnapshot {
 
 export interface ExpenseAuditChanges {
   item_claims?: { item_id: string; description: string }[];
+  receipt?: 'added' | 'replaced' | 'removed' | string;
   // created
   title?: string | AuditStringDiff;
   expense_date?: string | AuditStringDiff;
@@ -528,6 +529,7 @@ export interface CreateExpensePayload {
   split_type: SplitType;
   split_scope?: SplitScope;
   expense_date?: string;
+  receipt_id?: string | null;
   splits: ExpenseSplitInput[];
 }
 
@@ -641,6 +643,11 @@ export interface ValidatedReceiptExtraction {
   confidence: 'high' | 'medium' | 'low' | string;
   notes: string;
   discrepancies: ReceiptDiscrepancy[];
+}
+
+export interface ReceiptUploadResponse {
+  receipt_id: string;
+  image_url: string;
 }
 
 export interface ReceiptScanResponse {

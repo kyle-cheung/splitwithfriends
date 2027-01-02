@@ -586,28 +586,42 @@ func (s *Service) MaxUploadBytes() int64 {
 	return s.maxUploadBytes
 }
 
+// ValidateImage verifies image size, magic bytes, decodable image headers, and
+// safe pixel dimensions using the service's configured upload cap.
+// It does not require an AI extraction provider to be configured.
+func (s *Service) ValidateImage(imageBytes []byte) (string, error) {
+	return ValidateImage(imageBytes, s.MaxUploadBytes())
+}
+
 // Scan validates the uploaded image, runs multimodal extraction, and returns a
 // deterministically parsed and reconciled ValidatedExtraction alongside the sniffed content type.
 func (s *Service) Scan(ctx context.Context, imageBytes []byte, fallbackCurrency string) (string, *ValidatedExtraction, error) {
+	contentType, _, validated, err := s.ScanWithRaw(ctx, imageBytes, fallbackCurrency)
+	return contentType, validated, err
+}
+
+// ScanWithRaw validates the uploaded image, runs multimodal extraction, and returns the
+// sniffed content type, raw provider extraction, and deterministically reconciled result.
+func (s *Service) ScanWithRaw(ctx context.Context, imageBytes []byte, fallbackCurrency string) (string, *RawExtraction, *ValidatedExtraction, error) {
 	if !s.IsConfigured() {
-		return "", nil, ErrUnavailable
+		return "", nil, nil, ErrUnavailable
 	}
 
-	contentType, err := ValidateImage(imageBytes, s.MaxUploadBytes())
+	contentType, err := s.ValidateImage(imageBytes)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
 	raw, err := s.extractor.Extract(ctx, imageBytes, contentType)
 	if err != nil {
-		return contentType, nil, err
+		return contentType, nil, nil, err
 	}
 	if raw == nil {
-		return contentType, nil, fmt.Errorf("%w: nil extraction returned", ErrInvalidExtraction)
+		return contentType, nil, nil, fmt.Errorf("%w: nil extraction returned", ErrInvalidExtraction)
 	}
 
 	validated := ValidateAndReconcile(raw, s.extractor.ProviderName(), fallbackCurrency)
-	return contentType, validated, nil
+	return contentType, raw, validated, nil
 }
 
 func stripJSONCodeFence(s string) string {

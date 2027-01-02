@@ -46,9 +46,16 @@ const dialogs: Record<string, Dialog> = {
       await page.locator('.sidebar').getByText('Alex Tester').click();
     },
   },
+  'receipt photo': {
+    title: 'Add receipt photo',
+    open: (page) => page.getByRole('button', { name: 'Add receipt photo', exact: true }).click(),
+  },
   scan: {
     title: 'Add items',
-    open: (page) => page.getByRole('button', { name: 'Scan receipt', exact: true }).last().click(),
+    open: async (page) => {
+      await openDrawer(page);
+      await page.locator('.sidebar.mobile-open').getByRole('button', { name: 'Scan receipt', exact: true }).click();
+    },
   },
 };
 
@@ -324,18 +331,19 @@ test.describe('in the app', () => {
 
   test('the camera still opens inside the tap', async ({ page }) => {
     await page.evaluate(() => {
-      localStorage.setItem('swf_scan_photo_sent', '1');
       const click = HTMLInputElement.prototype.click;
       HTMLInputElement.prototype.click = function () {
         document.documentElement.dataset.cameraDuring = window.event?.type ?? 'nothing';
         click.call(this);
       };
     });
-    await dialogs.scan.open(page);
+    await dialogs['receipt photo'].open(page);
+    const capture = sheet(page, 'Add receipt photo');
+    await expect(capture).toBeVisible();
+    await capture.getByRole('button', { name: 'Take photo' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-camera-during', 'click');
-    await expect(sheet(page, 'Add items')).toBeVisible();
     await page.goBack();
-    await expect(sheet(page, 'Add items')).toBeHidden();
+    await expect(capture).toBeHidden();
     await expect(prompt(page)).toBeHidden();
   });
 

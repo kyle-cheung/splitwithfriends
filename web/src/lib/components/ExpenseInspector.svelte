@@ -5,6 +5,9 @@
   import Icon from './Icon.svelte';
   import ExpenseChangeHistory from './ExpenseChangeHistory.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
+  import ReceiptCaptureModal from './ReceiptCaptureModal.svelte';
+  import ReceiptLightbox from './ReceiptLightbox.svelte';
+  import ReceiptSlot from './ReceiptSlot.svelte';
   import SplitPopover, { type SplitDraft } from './SplitPopover.svelte';
   import { APIError, api } from '../api/client';
   import {
@@ -104,6 +107,15 @@
     ) => void;
     onVoidSettlement: (settlement: Settlement) => void | Promise<void>;
     onRefreshGroup?: () => void | Promise<void>;
+    onSetReceipt?: (
+      expenseId: string,
+      receiptId: string,
+      expectedReceiptId?: string,
+    ) => Promise<void>;
+    onDeleteReceipt?: (
+      expenseId: string,
+      expectedReceiptId?: string,
+    ) => Promise<void>;
   }
 
   let {
@@ -125,9 +137,16 @@
     onSettleSplit,
     onVoidSettlement,
     onRefreshGroup,
+    onSetReceipt,
+    onDeleteReceipt,
   }: Props = $props();
 
   let voidingSettlementId = $state<string | null>(null);
+
+  // Non-itemized receipt photo controls (Inspector header slot)
+  let receiptCaptureOpen = $state(false);
+  let receiptLightboxOpen = $state(false);
+  let receiptBusy = $state(false);
 
   // Mobile-only (< 768px) edit mode state
   let mobileEditing = $state(false);
@@ -181,8 +200,131 @@
     if (expense.id !== lastExpenseId) {
       lastExpenseId = expense.id;
       mobileEditing = false;
+      receiptCaptureOpen = false;
+      receiptLightboxOpen = false;
+      receiptBusy = false;
     }
   });
+
+  function handleInspectorReceiptSlotClick(): void {
+    if (receiptBusy || saving) return;
+    if (expense.receipt_id) {
+      receiptLightboxOpen = true;
+    } else if (onSetReceipt) {
+      receiptCaptureOpen = true;
+    }
+  }
+
+  async function handleInspectorReceiptUploaded(result: {
+    receiptId: string;
+    previewUrl: string;
+    file: File;
+  }): Promise<void> {
+    if (!onSetReceipt) {
+      URL.revokeObjectURL(result.previewUrl);
+      receiptCaptureOpen = false;
+      return;
+    }
+    const targetExpenseId = expense.id;
+    const expectedReceiptId = expense.receipt_id ?? '';
+    const hadExisting = Boolean(expectedReceiptId);
+    receiptBusy = true;
+    try {
+      await onSetReceipt(targetExpenseId, result.receiptId, expectedReceiptId);
+      receiptCaptureOpen = false;
+      toast.success(hadExisting ? 'Receipt replaced' : 'Receipt attached');
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not attach receipt photo'));
+    } finally {
+      URL.revokeObjectURL(result.previewUrl);
+      receiptBusy = false;
+    }
+  }
+
+  async function restoreRemovedReceipt(
+    targetExpenseId: string,
+    backupFile: File,
+    restoreReceipt: (
+      expenseId: string,
+      receiptId: string,
+      expectedReceiptId?: string,
+    ) => Promise<void>,
+    alreadyUploadedId?: string,
+  ): Promise<void> {
+    let uploadedId = alreadyUploadedId;
+    try {
+      if (!uploadedId) {
+        const uploaded = await api.receipts.upload(backupFile);
+        uploadedId = uploaded.receipt_id;
+      }
+      await restoreReceipt(targetExpenseId, uploadedId, '');
+    } catch (err) {
+      const isConflict = err instanceof APIError && err.code === 'RECEIPT_CONFLICT';
+      toast.error(extractErrorMessage(err, 'Could not restore receipt photo'), {
+        action: isConflict
+          ? undefined
+          : {
+              label: 'Retry',
+              icon: 'undo',
+              onClick: () => {
+                void restoreRemovedReceipt(
+                  targetExpenseId,
+                  backupFile,
+                  restoreReceipt,
+                  uploadedId,
+                );
+              },
+            },
+      });
+    }
+  }
+
+  async function handleInspectorReceiptRemove(): Promise<void> {
+    if (!onDeleteReceipt || !expense.receipt_id || receiptBusy) return;
+    const targetExpenseId = expense.id;
+    const oldReceiptId = expense.receipt_id;
+    receiptBusy = true;
+
+    // Fetch current bytes before DELETE so Undo can re-upload and re-attach cleanly
+    let backupFile: File | null = null;
+    try {
+      const resp = await fetch(api.receipts.getImageUrl(oldReceiptId), {
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg';
+        backupFile = new File([blob], `receipt.${ext}`, {
+          type: blob.type || 'image/jpeg',
+        });
+      }
+    } catch {
+      backupFile = null;
+    }
+
+    try {
+      await onDeleteReceipt(targetExpenseId, oldReceiptId);
+      receiptLightboxOpen = false;
+      const restoreReceipt = onSetReceipt;
+      toast.success('Receipt removed', {
+        action:
+          backupFile && restoreReceipt
+            ? {
+                label: 'Undo',
+                icon: 'undo',
+                shortcut: 'Z',
+                onClick: () => {
+                  void restoreRemovedReceipt(targetExpenseId, backupFile, restoreReceipt);
+                },
+              }
+            : undefined,
+      });
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not remove receipt photo'));
+    } finally {
+      receiptBusy = false;
+    }
+  }
 
   async function loadItemization(
     expenseId: string,
@@ -218,6 +360,7 @@
   $effect(() => {
     const expId = expense.id;
     const updatedAt = expense.updated_at;
+    const receiptId = expense.receipt_id ?? null;
     const paidSig = (expense.splits ?? [])
       .map((s) => `${s.member_id}:${s.paid_minor}`)
       .join(',');
@@ -227,7 +370,7 @@
       itemizedError = null;
       return;
     }
-    // Skip redundant fetch if our in-memory detail already matches this expense revision and its payments.
+    // Skip redundant fetch if our in-memory detail already matches this expense revision, receipt, and payments.
     const currentDetail = untrack(() => itemizedDetail);
     const currentPaidSig = currentDetail
       ? (currentDetail.expense.splits ?? [])
@@ -238,6 +381,7 @@
       currentDetail &&
       currentDetail.expense.id === expId &&
       currentDetail.expense.updated_at === updatedAt &&
+      (currentDetail.expense.receipt_id ?? null) === receiptId &&
       currentPaidSig === paidSig
     ) {
       return;
@@ -920,18 +1064,34 @@
       <!-- Compact Read-Only Summary (regular equal/exact/percentage expenses; itemized renders its own header) -->
       <section class="ei-summary" aria-label="Expense summary">
         <div class="ei-summary-top">
-          <h2 class="ei-title">{expense.title}</h2>
-          <div class="ei-hero-row">
-            <span class="ei-hero-amount mono-num">
-              {formatMinor(
-                isItemized
-                  ? (itemizedDetail?.summary.settle_total_minor ?? expense.settle_amount_minor)
-                  : expense.settle_amount_minor,
-                expense.settle_currency,
-              )}
-            </span>
-            <span class="ei-currency-tag mono-num">{expense.settle_currency}</span>
+          <div class="ei-summary-main">
+            <h2 class="ei-title">{expense.title}</h2>
+            <div class="ei-hero-row">
+              <span class="ei-hero-amount mono-num">
+                {formatMinor(
+                  isItemized
+                    ? (itemizedDetail?.summary.settle_total_minor ?? expense.settle_amount_minor)
+                    : expense.settle_amount_minor,
+                  expense.settle_currency,
+                )}
+              </span>
+              <span class="ei-currency-tag mono-num">{expense.settle_currency}</span>
+            </div>
           </div>
+
+          {#if onSetReceipt || expense.receipt_id}
+            <ReceiptSlot
+              receiptId={expense.receipt_id ?? null}
+              uploading={receiptBusy}
+              disabled={saving}
+              variant="inspector"
+              ariaLabel={expense.receipt_id
+                ? `View receipt for ${expense.title}`
+                : `Add receipt photo to ${expense.title}`}
+              title={expense.receipt_id ? 'View receipt photo' : 'Add receipt photo'}
+              onclick={handleInspectorReceiptSlotClick}
+            />
+          {/if}
         </div>
 
         <dl class="ei-meta-grid">
@@ -1203,6 +1363,32 @@
   {/if}
 </div>
 
+{#if !isItemized && (onSetReceipt || expense.receipt_id)}
+  <ReceiptCaptureModal
+    open={receiptCaptureOpen}
+    title={expense.receipt_id ? 'Replace receipt photo' : 'Add receipt photo'}
+    onClose={() => (receiptCaptureOpen = false)}
+    onUploaded={handleInspectorReceiptUploaded}
+  />
+
+  <ReceiptLightbox
+    open={receiptLightboxOpen && Boolean(expense.receipt_id)}
+    src={expense.receipt_id ? api.receipts.getImageUrl(expense.receipt_id) : null}
+    alt={`Receipt for ${expense.title}`}
+    title={expense.title}
+    canEdit={Boolean(onSetReceipt && onDeleteReceipt)}
+    busy={receiptBusy}
+    onClose={() => (receiptLightboxOpen = false)}
+    onReplace={onSetReceipt
+      ? () => {
+          receiptLightboxOpen = false;
+          receiptCaptureOpen = true;
+        }
+      : undefined}
+    onRemove={onDeleteReceipt ? () => void handleInspectorReceiptRemove() : undefined}
+  />
+{/if}
+
 <style>
   .ei-root {
     width: 100%;
@@ -1414,6 +1600,15 @@
   }
 
   .ei-summary-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .ei-summary-main {
+    min-width: 0;
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 4px;

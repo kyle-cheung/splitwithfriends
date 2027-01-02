@@ -176,7 +176,13 @@ test.describe('360px wide', () => {
       }
       await page.reload();
 
-      await bar(page).getByRole('button', { name: 'Scan receipt' }).click();
+      await bar(page).getByRole('button', { name: 'Add receipt photo' }).click();
+      await check('add receipt photo', sheet(page, 'Add receipt photo'));
+      await page.goBack();
+      await expect(sheet(page, 'Add receipt photo')).toBeHidden();
+
+      await page.getByLabel('Open groups menu').click();
+      await drawer(page).getByRole('button', { name: 'Scan receipt' }).click();
       const scan = sheet(page, 'Add items');
       await check('scan', scan);
       await scan.getByRole('button', { name: 'Enter by hand' }).click();

@@ -3,6 +3,7 @@
   import ClaimSaveBar from './ClaimSaveBar.svelte';
   import Icon from './Icon.svelte';
   import ItemRoundsGrid, { type RoundsMember } from './ItemRoundsGrid.svelte';
+  import ReceiptLightbox from './ReceiptLightbox.svelte';
   import { APIError, api } from '../api/client';
   import {
     formatMinor,
@@ -388,10 +389,6 @@
   let taxInputEl = $state<HTMLInputElement | null>(null);
 
   let receiptLightboxOpen = $state(false);
-  useOverlay(() => ({
-    open: receiptLightboxOpen && Boolean(detail.receipt_id),
-    onClose: () => (receiptLightboxOpen = false),
-  }));
   const menuOverlay = useOverlay(() => ({
     open: menuOpen && showOverflowMenu,
     onClose: closeMenu,
@@ -720,7 +717,6 @@
   // Capture-phase Escape isolation
   let hasEscapeLayer = $derived(
     confirmingRemoval !== null ||
-    receiptLightboxOpen ||
       inlineAddItemId !== null ||
       pickerAddOpen ||
       picker !== null ||
@@ -734,14 +730,12 @@
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       // Leave it to whatever is on top, or to the expense's edit form while that hides these items.
-      if (document.querySelector('.modal-backdrop, [data-sheet-blocking]') || !rootEl?.offsetParent) return;
+      if (document.querySelector('.modal-backdrop, [data-sheet-blocking], [data-lightbox-open="true"]') || !rootEl?.offsetParent) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
       if (confirmingRemoval !== null) {
         confirmingRemoval = null;
-      } else if (receiptLightboxOpen) {
-        receiptLightboxOpen = false;
       } else if (inlineAddItemId !== null) {
         cancelInlineAdd();
       } else if (pickerAddOpen) {
@@ -3223,39 +3217,13 @@
 {/if}
 
 <!-- Receipt Lightbox -->
-{#if receiptLightboxOpen && detail.receipt_id}
-  <div
-    {@attach portal}
-    class="ei-lightbox-backdrop"
-    data-lightbox-open="true"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Receipt photo"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) receiptLightboxOpen = false;
-    }}
-    onkeydown={(e) => {
-      if (e.key === 'Escape') receiptLightboxOpen = false;
-    }}
-  >
-    <div class="ei-lightbox-frame">
-      <button
-        type="button"
-        class="ei-lightbox-close"
-        aria-label="Close receipt preview"
-        onclick={() => (receiptLightboxOpen = false)}
-      >
-        <Icon name="x" size={16} />
-      </button>
-      <img
-        src={api.receipts.getImageUrl(detail.receipt_id)}
-        alt="Receipt for {detail.expense.title}"
-        class="ei-lightbox-img"
-      />
-    </div>
-  </div>
-{/if}
+<ReceiptLightbox
+  open={receiptLightboxOpen && Boolean(detail.receipt_id)}
+  src={detail.receipt_id ? api.receipts.getImageUrl(detail.receipt_id) : null}
+  alt={`Receipt for ${detail.expense.title}`}
+  title={detail.expense.title}
+  onClose={() => (receiptLightboxOpen = false)}
+/>
 
 <style>
   .ei-sheet {
@@ -5033,54 +5001,6 @@
     padding: 0 12px;
     min-width: 0;
     flex: 1;
-  }
-
-  /* ---------- Receipt Lightbox ---------- */
-  :global(.ei-lightbox-backdrop) {
-    position: fixed;
-    inset: 0;
-    z-index: var(--z-popover);
-    background: rgba(15, 23, 42, 0.72);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-  }
-
-  .ei-lightbox-frame {
-    position: relative;
-    max-width: min(92vw, 680px);
-    max-height: 88vh;
-    border-radius: 12px;
-    overflow: hidden;
-    background: var(--bg-canvas);
-    box-shadow: var(--shadow-modal);
-  }
-
-  .ei-lightbox-close {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: rgba(17, 24, 39, 0.72);
-    color: #ffffff;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .ei-lightbox-close:hover {
-    background: rgba(17, 24, 39, 0.9);
-  }
-
-  .ei-lightbox-img {
-    display: block;
-    max-width: 100%;
-    max-height: 88vh;
-    object-fit: contain;
   }
 
   @media (max-width: 767px) {

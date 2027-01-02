@@ -1,13 +1,17 @@
 import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
-import { type Api, bar, expect, openApp, test } from './fixtures';
+import { type Api, expect, openApp, test } from './fixtures';
 
 /** Receipt currency defaulting, non-blocking mismatch notes, decimal-safe switching, and math reconciliation. */
 
 const SAMPLE_PHOTO = readFileSync(new URL('../public/icons/icon-192.png', import.meta.url));
 
 const scanDialog = (page: Page) => page.getByRole('dialog', { name: 'Add items' });
-const scanButton = (page: Page) => bar(page).getByRole('button', { name: 'Scan receipt' });
+
+async function openScanFromDrawer(page: Page): Promise<void> {
+  await page.getByLabel('Open groups menu').click();
+  await page.locator('.sidebar.mobile-open').getByRole('button', { name: 'Scan receipt' }).click();
+}
 
 async function seedGroup(
   page: Page,
@@ -44,7 +48,7 @@ async function openAndScan(page: Page, mockBody: Record<string, unknown>): Promi
   await page.route('**/api/v1/receipts/scan', (route) =>
     route.fulfill({ status: 200, json: mockBody }),
   );
-  await scanButton(page).click();
+  await openScanFromDrawer(page);
   const dialog = scanDialog(page);
   await expect(dialog).toBeVisible();
   await dialog.locator('input[type="file"]').first().setInputFiles({
