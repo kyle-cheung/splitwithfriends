@@ -89,7 +89,7 @@ func buildOpenAPISpec() map[string]any {
 			{"name": "Expenses", "description": "Expense CRUD, restore, and bulk edits"},
 			{"name": "Itemized", "description": "Live itemized expenses, line items, and per-unit member claims"},
 			{"name": "Receipts", "description": "Multimodal AI receipt scanning, image access, and receipt-first workflows"},
-			{"name": "SharedExpenses", "description": "Durable single-expense share links and scoped guest joining"},
+			{"name": "SharedExpenses", "description": "Durable single-expense share links; joining through one grants the same group access as an invite"},
 			{"name": "Settlements", "description": "Expense-split and balance settlements with void rollback"},
 			{"name": "Balances", "description": "Per-group balances, cross-group search, and agent digests"},
 			{"name": "Meta", "description": "OpenAPI schema discovery"},
@@ -1229,7 +1229,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/expenses/{id}/share-link": map[string]any{
 				"post": map[string]any{
 					"tags":        []string{"SharedExpenses"},
-					"summary":     "Get or lazily create (or rotate when reset=true) the durable share link for an itemized expense",
+					"summary":     "Get or lazily create (or rotate when reset=true) the durable share link for an itemized expense. Rotating stops the old link working but does not remove anyone who already joined the group through it",
 					"operationId": "getOrCreateExpenseShareLink",
 					"security":    scopedSecurity(auth.ScopeWriteExpenses),
 					"parameters": []map[string]any{
@@ -1251,7 +1251,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/shared/{token}": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"SharedExpenses"},
-					"summary":     "Get public or authenticated preview of a shared itemized expense",
+					"summary":     "Get public or authenticated preview of a shared itemized expense. Anonymous callers see only this expense plus the names of unclaimed seats they can pick",
 					"operationId": "getSharedExpense",
 					"security":    []map[string]any{},
 					"parameters":  []map[string]any{{"name": "token", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
@@ -1264,7 +1264,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/shared/{token}/join": map[string]any{
 				"post": map[string]any{
 					"tags":        []string{"SharedExpenses"},
-					"summary":     "Claim an unclaimed seat or join a shared expense with expense_only scope (session-only)",
+					"summary":     "Join the expense's group with full access (access_scope=group), as an invite does, by claiming any unclaimed seat or as a new member (session-only). Existing full members are unchanged; a legacy expense_only guest is upgraded in place, or merged into the picked seat",
 					"operationId": "joinSharedExpense",
 					"security":    []map[string]any{{"sessionCookie": []string{}}},
 					"parameters":  []map[string]any{{"name": "token", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
@@ -1276,7 +1276,7 @@ func buildOpenAPISpec() map[string]any {
 						"200": map[string]any{"description": "Joined shared expense view", "content": jsonContent("SharedExpenseResponse")},
 						"403": errorResponse("Session required"),
 						"404": errorResponse("Shared expense not found"),
-						"409": errorResponse("Seat already claimed"),
+						"409": errorResponse("Seat already claimed (SEAT_ALREADY_CLAIMED) or a legacy guest seat cannot be merged into the picked seat (SEAT_MERGE_CONFLICT)"),
 					},
 				},
 			},
@@ -2313,8 +2313,8 @@ func buildOpenAPISpec() map[string]any {
 				"JoinSharedExpenseRequest": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"member_id":    map[string]any{"type": "string", "description": "Optional unclaimed placeholder member seat ID to claim"},
-						"display_name": map[string]any{"type": "string", "description": "Optional display name when creating a new expense_only seat"},
+						"member_id":    map[string]any{"type": "string", "description": "Optional unclaimed seat ID to claim; any ID in claimable_member_ids"},
+						"display_name": map[string]any{"type": "string", "description": "Optional display name for a new seat (defaults to the account name). When a legacy expense_only guest upgrades, renames their seat; omit to keep its name"},
 					},
 				},
 				"SharedMember": map[string]any{
@@ -2342,7 +2342,7 @@ func buildOpenAPISpec() map[string]any {
 						"viewer_member_id":     map[string]any{"type": []string{"string", "null"}},
 						"can_assign_others":    map[string]any{"type": "boolean"},
 						"can_access_receipt":   map[string]any{"type": "boolean"},
-						"claimable_member_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"claimable_member_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Every unclaimed seat in the group"},
 						"viewer_payable_minor": map[string]any{"type": []string{"integer", "null"}, "format": "int64", "description": "Suggested payment to the payer: the viewer's unpaid share, capped by what the viewer owes and what the payer is owed. Omitted for non-members"},
 						"viewer_net_minor":     map[string]any{"type": []string{"integer", "null"}, "format": "int64", "description": "The viewer's net in the expense's settle currency, positive when the group owes them. Omitted for non-members"},
 						"expense":              map[string]any{"$ref": "#/components/schemas/Expense"},
