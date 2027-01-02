@@ -36,6 +36,7 @@
   import { mobileViewport } from '../overlays/viewport';
   import type { EditState } from '../editState';
   import { remainingShareMinor } from '../payments';
+  import { inertWhileClosing, reveal } from '../reveal';
   import type {
     BatchClaimInput,
     ExpenseItem,
@@ -94,14 +95,6 @@
     title: string;
   }
 
-  interface SharedStripEntry {
-    member: GroupMember;
-    initials: string;
-    style: string;
-    count: number;
-    isViewer: boolean;
-  }
-
   interface ScopeViewModel {
     scopeQty: number;
     label: string;
@@ -129,10 +122,7 @@
     isEditing: boolean;
     formattedAmount: string;
     subtext: string;
-    /** One unit's price, with ≈ when the total doesn't divide evenly. Multi-quantity items only. */
-    unitLabel: string;
     scope: ScopeViewModel;
-    selfState: 'on' | 'part' | 'off';
   }
 
   interface PersonRowViewModel {
@@ -169,10 +159,12 @@
     variant?: 'inspector' | 'sheet';
     hideHeader?: boolean;
     /**
-     * On a link page's receipt slip: calm rows (circles only once someone can claim), quiet tax and breakdown, and
-     * no save bar: the page shows Save and Discard itself through `saveClaims()` and `discardClaims()`.
+     * On a link page's receipt slip: the same rows, with no save bar (the page shows Save and Discard itself through
+     * `saveClaims()` and `discardClaims()`), and Tax & tip and Breakdown as collapsible rows, Breakdown open at first.
      */
     paper?: boolean;
+    /** Claims can't change for now, say while the page is taking someone into the group. */
+    claimsLocked?: boolean;
     onToggleClaim?: (
       itemId: string,
       memberId: string,
@@ -216,6 +208,7 @@
     variant = 'inspector',
     hideHeader = false,
     paper = false,
+    claimsLocked = false,
     onToggleClaim,
     onSetClaims,
     onBatchSaveClaims,
@@ -258,6 +251,16 @@
   let badgeMap = $derived(buildMemberBadgeMap(members));
   let payer = $derived(memberById.get(detail.expense.paid_by_member_id) ?? null);
   let stagedClaims = $state.raw(new Map<string, ClaimEdit[]>());
+
+  /**
+   * Who may change claims: anyone's (members), only their own (bill-only guests from before bill links joined the
+   * group), or nobody yet: a tap then asks them to sign in or pick their name.
+   */
+  let claimMode = $derived<'all' | 'self' | 'identity'>(
+    canAssignOthers ? 'all' : canSelfClaim && currentMemberId ? 'self' : 'identity',
+  );
+  /** The organizer's Tax & tip and always-open Breakdown, or the collapsible ones. */
+  let organizerSummary = $derived(canAssignOthers && !paper);
   let savingClaims = $state(false);
 
   // Both the inspector and shared receipts can have unsaved assignments.
@@ -422,10 +425,14 @@
     onClose: () => (picker = null),
     back: usesHistory(rootEl),
   }));
-  let peopleOpen = $state(false);
+  let peopleOpen = $state(breakdownOpenAtFirst());
   let isNarrowViewport = $state(
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
   );
+
+  function breakdownOpenAtFirst(): boolean {
+    return paper;
+  }
 
   export function openReceipt(): void {
     if (detail.has_receipt && detail.receipt_id) {
@@ -523,11 +530,18 @@
     return () => window.removeEventListener('resize', handleViewportResize);
   });
 
+  // Switching expense closes what was open at once: only a tap opens or closes with motion.
+  let skipMotion = $state(false);
+
   // Reset transient UI when switching to a different expense
   $effect(() => {
     const id = detail.expense.id;
     if (id !== lastExpenseId) {
       lastExpenseId = id;
+      skipMotion = true;
+      requestAnimationFrame(() => {
+        skipMotion = false;
+      });
       stagedClaims = new Map();
       picker = null;
       pickerAddOpen = false;
@@ -544,7 +558,7 @@
       editingItemId = null;
       confirmingRemoval = null;
       extrasOpen = false;
-      peopleOpen = false;
+      peopleOpen = breakdownOpenAtFirst();
       expandedItemIds = {};
       errorNotice = null;
       receiptLightboxOpen = false;
@@ -982,7 +996,7 @@
   }
 
   function stageClaim(itemId: string, edit: ClaimEdit): void {
-    if (savingClaims) return;
+    if (savingClaims || claimsLocked) return;
     const item = detail.items.find((item) => item.id === itemId);
     if (!item) return;
     const edits = compactStagedEdits(item, stagedClaims.get(itemId) ?? [], edit);
@@ -1089,25 +1103,6 @@
     };
   }
 
-  function computeSelfState(
-    item: ExpenseItem,
-    unitIndex: number | null,
-  ): 'on' | 'part' | 'off' {
-    if (!currentMemberId) return 'off';
-    const scope = getScopeCounts(item, unitIndex);
-    const cnt = scope.countByMember.get(currentMemberId) ?? 0;
-    if (cnt === scope.scopeQty) return 'on';
-    if (cnt > 0) return 'part';
-    return 'off';
-  }
-
-  function unitPriceLabel(item: ExpenseItem): string {
-    const qty = normalizeQty(item);
-    if (qty <= 1) return '';
-    const unit = formatMinor(getUnitAmounts(item)[0], paidCurrency);
-    return item.amount_minor % qty === 0 ? unit : `≈ ${unit}`;
-  }
-
   function itemSubtext(item: ExpenseItem): string {
     const qty = normalizeQty(item);
     if (qty > 1) {
@@ -1160,9 +1155,7 @@
         isEditing: editingItemId === item.id,
         formattedAmount: formatMinor(item.amount_minor, paidCurrency),
         subtext: itemSubtext(item),
-        unitLabel: paper ? unitPriceLabel(item) : '',
         scope: buildScopeViewModel(item, null),
-        selfState: computeSelfState(item, null),
       };
     }),
   );
@@ -1243,6 +1236,7 @@
     memberId: string,
     unitIndex: number | null,
   ): Promise<void> {
+    if (!guardSharedMutation(memberId)) return;
     const scope = getScopeCounts(item, unitIndex);
     const cnt = scope.countByMember.get(memberId) ?? 0;
     const nextOn = cnt < scope.scopeQty;
@@ -1261,7 +1255,7 @@
     item: ExpenseItem,
     unitIndex: number | null,
   ): Promise<void> {
-    if (!canAssignOthers) return;
+    if (!claimerReady() || claimMode !== 'all') return;
     const scope = getScopeCounts(item, unitIndex);
     await setScopeClaims(item, [], unitIndex, scope.allOn ? undefined : { all: true });
   }
@@ -1272,6 +1266,7 @@
     unitIndex: number | null,
     opts?: { all?: boolean },
   ): Promise<void> {
+    if (claimMode !== 'all') return;
     if (onBatchSaveClaims) {
       stageClaim(item.id, { unitIndex, memberIds, all: opts?.all });
       return;
@@ -1283,14 +1278,19 @@
     );
   }
 
-  /** On the shared link only the viewer may change claims; without an identity, ask for one. */
+  function canChangeClaimsOf(memberId: string): boolean {
+    return claimMode === 'all' || (claimMode === 'self' && memberId === currentMemberId);
+  }
+
+  /** Without a seat, a tap on a claim control asks who they are instead. Returns whether to go on. */
+  function claimerReady(): boolean {
+    if (claimMode !== 'identity') return true;
+    onNeedIdentity?.();
+    return false;
+  }
+
   function guardSharedMutation(memberId: string): boolean {
-    if (canAssignOthers) return true;
-    if (!canSelfClaim || !currentMemberId) {
-      onNeedIdentity?.();
-      return false;
-    }
-    return memberId === currentMemberId;
+    return claimerReady() && canChangeClaimsOf(memberId);
   }
 
   async function setMemberUnit(
@@ -1369,68 +1369,31 @@
     }
   }
 
-  /** Shared link strip: the viewer first, then anyone else with units on the item. */
-  function sharedStripEntries(item: ExpenseItem): SharedStripEntry[] {
-    const entries: SharedStripEntry[] = [];
-    const viewer = currentMemberId ? memberById.get(currentMemberId) : undefined;
-    if (viewer) {
-      const badge = getMemberBadge(viewer.id);
-      entries.push({
-        member: viewer,
-        initials: badge.initials,
-        style: badge.style,
-        count: getMemberUnitCount(item, viewer.id),
-        isViewer: true,
-      });
-    }
-    for (const member of members) {
-      if (member.id === currentMemberId) continue;
-      const count = getMemberUnitCount(item, member.id);
-      if (count === 0) continue;
+  /** Everyone, as on the dashboard. Rows the viewer may not change stay dimmed and inert. */
+  function roundsMembersFor(item: ExpenseItem): RoundsMember[] {
+    return members.map((member) => {
       const badge = getMemberBadge(member.id);
-      entries.push({
+      const interactive = canChangeClaimsOf(member.id);
+      return {
         member,
         initials: badge.initials,
         style: badge.style,
-        count,
-        isViewer: false,
-      });
-    }
-    return entries;
+        count: getMemberUnitCount(item, member.id),
+        interactive,
+        dimmed: !interactive || isDimmedByHover(member.id),
+      };
+    });
   }
 
-  /** Everyone on an item, for the static stack on a link page. Counts show only where they differ. */
-  function paperPeopleOf(item: ExpenseItem): { people: SharedStripEntry[]; showCounts: boolean } {
-    const people = sharedStripEntries(item).filter((entry) => entry.count > 0);
-    return { people, showCounts: new Set(people.map((entry) => entry.count)).size > 1 };
-  }
-
-  function roundsMembersFor(item: ExpenseItem): RoundsMember[] {
-    if (canAssignOthers) {
-      return members.map((member) => {
-        const badge = getMemberBadge(member.id);
-        return {
-          member,
-          initials: badge.initials,
-          style: badge.style,
-          count: getMemberUnitCount(item, member.id),
-          interactive: true,
-          dimmed: isDimmedByHover(member.id),
-        };
-      });
-    }
-    return sharedStripEntries(item).map((entry) => ({
-      member: entry.member,
-      initials: entry.initials,
-      style: entry.style,
-      count: entry.count,
-      interactive: entry.isViewer && canSelfClaim && Boolean(currentMemberId),
-      dimmed: entry.isViewer ? isDimmedByHover(entry.member.id) : true,
-    }));
+  /** A bill-only guest's strip with many people: their own circle, then whoever else has units. */
+  function selfStripEntries(scope: ScopeViewModel): ScopeAvatarEntry[] {
+    const mine = scope.allMemberEntries.filter((entry) => entry.member.id === currentMemberId);
+    return [...mine, ...scope.shownClaimedEntries.filter((entry) => entry.member.id !== currentMemberId)];
   }
 
   // Inline add-person (item strip tail, person-picker footer, and the grid adapter).
   async function openInlineAdd(itemId: string): Promise<void> {
+    if (!claimerReady()) return;
     inlineAddItemId = itemId;
     inlineAddName = '';
     await tick();
@@ -1542,19 +1505,6 @@
     else editQty = next;
   }
 
-  async function handleItemRowClick(item: ExpenseItem): Promise<void> {
-    if (editingItemId === item.id) return;
-    await handleUnitRowClick(item, null);
-  }
-
-  async function handleUnitRowClick(item: ExpenseItem, unitIndex: number | null): Promise<void> {
-    if (!canSelfClaim || !currentMemberId) {
-      onNeedIdentity?.();
-      return;
-    }
-    await toggleMemberClaim(item, currentMemberId, unitIndex);
-  }
-
   function toggleExpandUnits(itemId: string): void {
     const opening = !expandedItemIds[itemId];
     if (!opening && gridAddStates[itemId] === 'saving') return;
@@ -1570,6 +1520,7 @@
   }
 
   function openPicker(itemId: string, unitIndex: number | null, anchorEl: HTMLElement): void {
+    if (!claimerReady() || claimMode !== 'all') return;
     if (picker && picker.itemId === itemId && picker.unitIndex === unitIndex) {
       picker = null;
       return;
@@ -1873,9 +1824,8 @@
   class={[
     'ei-sheet',
     variant === 'sheet' && 'ei-sheet-variant',
-    !canAssignOthers && 'ei-mode-self',
-    paper && 'ei-paper',
-    pendingCount > 0 && 'ei-busy',
+    !organizerSummary && 'ei-mode-self',
+    (pendingCount > 0 || claimsLocked) && 'ei-busy',
   ]}
 >
   <!-- Header -->
@@ -2010,10 +1960,8 @@
 
   <!-- Line Items -->
   <div class="ei-items">
-    {#if itemRows.length > 0 && (!paper || canSelfClaim)}
-      <p class="ei-items-hint">
-        {canAssignOthers ? 'Who had what?' : 'Tap the items you had'}
-      </p>
+    {#if itemRows.length > 0}
+      <p class="ei-items-hint">Who had what?</p>
     {/if}
     {#each itemRows as row (row.item.id)}
       {#if row.isEditing}
@@ -2087,152 +2035,15 @@
             </div>
           </div>
         </form>
-      {:else if paper && !canAssignOthers}
-        <!-- Link page row: name and price, then quantity, people and Unclaimed in words. Circles only once someone can claim. -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div
-          class={[
-            'ei-item',
-            'ei-pr',
-            canSelfClaim && 'ei-pr-tappable',
-            row.selfState === 'on' && 'ei-pr-on',
-            row.selfState === 'part' && 'ei-pr-part',
-          ]}
-          onclick={row.isMulti && !canSelfClaim ? () => onNeedIdentity?.() : undefined}
-        >
-          {#if row.isMulti}
-            <div class="ei-pr-line">
-              <button
-                type="button"
-                class={['ei-pr-main', 'ei-qty', row.isExpanded && 'ei-qty-open']}
-                aria-expanded={row.isExpanded}
-                aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  if (!canSelfClaim) {
-                    onNeedIdentity?.();
-                    return;
-                  }
-                  toggleExpandUnits(row.item.id);
-                }}
-              >
-                <span class="ei-item-name">{row.item.description}</span>
-                <span class="ei-chev" aria-hidden="true"><Icon name="chevron-right" size={13} /></span>
-              </button>
-              <span class="ei-pr-amt mono-num">{row.formattedAmount}</span>
-              {#if canSelfClaim}
-                {@render selfCheckCircle(row.selfState)}
-              {/if}
-            </div>
-            <div class="ei-pr-sub">
-              <span class="ei-pr-qty mono-num">{row.qty} × {row.unitLabel}</span>
-              {#if canSelfClaim}
-                {#if sharedStripEntries(row.item).length}
-                  {@render sharedStrip(row.item)}
-                {/if}
-              {:else}
-                {@render paperPeople(row.item)}
-              {/if}
-              {@render paperUnclaimed(row)}
-            </div>
-            {#if row.isExpanded}
-              {@render roundsGrid(row)}
-            {/if}
-          {:else}
-            <button
-              type="button"
-              class="ei-pr-main ei-pr-toggle"
-              aria-pressed={canSelfClaim ? row.selfState === 'on' : undefined}
-              onclick={() => handleItemRowClick(row.item)}
-            >
-              <span class="ei-pr-body">
-                <span class="ei-item-name">{row.item.description}</span>
-                <span class="ei-pr-sub">
-                  {@render paperPeople(row.item)}
-                  {@render paperUnclaimed(row)}
-                </span>
-              </span>
-              <span class="ei-pr-amt mono-num">{row.formattedAmount}</span>
-              {#if canSelfClaim}
-                {@render selfCheckCircle(row.selfState)}
-              {/if}
-            </button>
-          {/if}
-        </div>
-      {:else if !canAssignOthers}
-        <!-- Self-claim row: the title toggle (qty 1) and strip are sibling buttons, never nested. -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div
-          class={[
-            'ei-item',
-            'ei-item-selfclaim',
-            row.selfState === 'on' && 'ei-item-self-on',
-            row.selfState === 'part' && 'ei-item-self-part',
-          ]}
-          onclick={row.isMulti && !canSelfClaim
-            ? () => onNeedIdentity?.()
-            : undefined}
-        >
-          <div class="ei-item-top">
-            {#if row.isMulti}
-              {@render unclaimedIndicator(row)}
-              <button
-                type="button"
-                class={['ei-qty', row.isExpanded && 'ei-qty-open']}
-                aria-expanded={row.isExpanded}
-                aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  if (!canSelfClaim) {
-                    onNeedIdentity?.();
-                    return;
-                  }
-                  toggleExpandUnits(row.item.id);
-                }}
-              >
-                <span class="ei-qty-num mono-num">{row.qtyLabel}</span>
-                <span class="ei-item-name">{row.item.description}</span>
-                <span class="ei-chev" aria-hidden="true"><Icon name="chevron-right" size={13} /></span>
-              </button>
-              <span class="ei-item-price">
-                <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
-                {#if row.subtext}
-                  <span class="ei-item-unit mono-num">{row.subtext}</span>
-                {/if}
-              </span>
-              {@render selfCheckCircle(row.selfState)}
-            {:else}
-              <button
-                type="button"
-                class="ei-qty1-toggle"
-                aria-pressed={row.selfState === 'on'}
-                onclick={() => handleItemRowClick(row.item)}
-              >
-                {@render unclaimedIndicator(row)}
-                <span class="ei-item-name">{row.item.description}</span>
-                <span class="ei-item-price">
-                  <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
-                </span>
-                {@render selfCheckCircle(row.selfState)}
-              </button>
-            {/if}
-          </div>
-
-          {#if sharedStripEntries(row.item).length}
-            <div class="ei-item-sub">
-              {@render sharedStrip(row.item)}
-            </div>
-          {/if}
-
-          {#if row.isExpanded}
-            {@render roundsGrid(row)}
-          {/if}
-        </div>
       {:else}
-        <!-- Organizer Item Row (Price Flush Right) -->
-        <div data-demo="ei-item-{row.item.id}" class="ei-item">
+        <!-- Organizer Item Row (Price Flush Right). Before there's a seat, a tap anywhere asks who they are. -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          data-demo="ei-item-{row.item.id}"
+          class="ei-item"
+          onclick={claimMode === 'identity' ? () => onNeedIdentity?.() : undefined}
+        >
           <div class="ei-item-top">
             {@render unclaimedIndicator(row)}
             {#if row.isMulti}
@@ -2243,7 +2054,7 @@
                 aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
                 onclick={(e) => {
                   e.stopPropagation();
-                  toggleExpandUnits(row.item.id);
+                  if (claimerReady()) toggleExpandUnits(row.item.id);
                 }}
               >
                 <span class="ei-qty-num mono-num">{row.qtyLabel}</span>
@@ -2375,7 +2186,7 @@
       onclick={toggleExtras}
     >
       <span class="ei-extras-lbl">{extrasTitle}</span>
-      {#if canAssignOthers}
+      {#if organizerSummary}
         <Icon name="chevron-right" size={14} class="ei-extras-chev" />
       {/if}
       {#if extrasDetailLabel}
@@ -2385,7 +2196,7 @@
       <span class="ei-extras-val mono-num">
         {formatMinor(detail.summary.extras_net_minor, paidCurrency, { signed: true })}
       </span>
-      {#if !canAssignOthers}
+      {#if !organizerSummary}
         <span class="ei-right-slot" aria-hidden="true">
           <Icon name="chevron-right" size={14} class="ei-extras-chev" />
         </span>
@@ -2393,155 +2204,157 @@
     </button>
 
     {#if extrasOpen}
-      {#if canAssignOthers && onUpdateCharges}
-        <form class="ei-extras-form" onsubmit={handleSaveCharges}>
-          <div class="ei-extras-grid">
-            <div class="ei-field">
-              <label for="ei-tax-{detail.expense.id}">Tax</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-                <input
-                  bind:this={taxInputEl}
-                  id="ei-tax-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftTax}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
+      <div transition:reveal={{ instant: skipMotion }} {@attach inertWhileClosing}>
+        {#if canAssignOthers && onUpdateCharges}
+          <form class="ei-extras-form" onsubmit={handleSaveCharges}>
+            <div class="ei-extras-grid">
+              <div class="ei-field">
+                <label for="ei-tax-{detail.expense.id}">Tax</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                  <input
+                    bind:this={taxInputEl}
+                    id="ei-tax-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftTax}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div class="ei-field">
+                <label for="ei-tip-{detail.expense.id}">Tip</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                  <input
+                    id="ei-tip-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftTip}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div class="ei-field">
+                <label for="ei-fee-{detail.expense.id}">Fees</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                  <input
+                    id="ei-fee-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftFee}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div class="ei-field">
+                <label for="ei-disc-{detail.expense.id}">Discount</label>
+                <div class="ei-money">
+                  <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>−{currencySymbol}</span>
+                  <input
+                    id="ei-disc-{detail.expense.id}"
+                    type="text"
+                    class="ei-inp mono-num ei-inp-disc"
+                    inputmode={moneyInputMode}
+                    placeholder={moneyPlaceholder}
+                    bind:value={draftDiscount}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelCharges();
+                      }
+                    }}
+                  />
+                </div>
               </div>
             </div>
-            <div class="ei-field">
-              <label for="ei-tip-{detail.expense.id}">Tip</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-                <input
-                  id="ei-tip-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftTip}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
-              </div>
+            <div class="ei-extras-actions">
+              <button type="button" class="ei-btn ei-btn-sm" onclick={cancelCharges}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                class="ei-btn ei-btn-sm ei-btn-primary"
+                disabled={savingCharges || !chargesDirty}
+              >
+                {savingCharges ? 'Saving…' : 'Save'}
+              </button>
             </div>
-            <div class="ei-field">
-              <label for="ei-fee-{detail.expense.id}">Fees</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-                <input
-                  id="ei-fee-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftFee}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
-              </div>
+          </form>
+        {:else}
+          <div class="ei-extras-readonly">
+            <div class="ei-ro-row">
+              <span>Items subtotal</span>
+              <span class="mono-num">
+                {formatMinor(detail.summary.items_subtotal_minor, paidCurrency)}
+              </span>
             </div>
-            <div class="ei-field">
-              <label for="ei-disc-{detail.expense.id}">Discount</label>
-              <div class="ei-money">
-                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>−{currencySymbol}</span>
-                <input
-                  id="ei-disc-{detail.expense.id}"
-                  type="text"
-                  class="ei-inp mono-num ei-inp-disc"
-                  inputmode={moneyInputMode}
-                  placeholder={moneyPlaceholder}
-                  bind:value={draftDiscount}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelCharges();
-                    }
-                  }}
-                />
+            {#if detail.summary.tax_minor > 0}
+              <div class="ei-ro-row">
+                <span>Tax</span>
+                <span class="mono-num">
+                  +{formatMinor(detail.summary.tax_minor, paidCurrency)}
+                </span>
               </div>
-            </div>
+            {/if}
+            {#if detail.summary.tip_minor > 0}
+              <div class="ei-ro-row">
+                <span>Tip</span>
+                <span class="mono-num">
+                  +{formatMinor(detail.summary.tip_minor, paidCurrency)}
+                </span>
+              </div>
+            {/if}
+            {#if detail.summary.fee_minor > 0}
+              <div class="ei-ro-row">
+                <span>Fees</span>
+                <span class="mono-num">
+                  +{formatMinor(detail.summary.fee_minor, paidCurrency)}
+                </span>
+              </div>
+            {/if}
+            {#if detail.summary.discount_minor > 0}
+              <div class="ei-ro-row">
+                <span>Discount</span>
+                <span class="mono-num">
+                  −{formatMinor(detail.summary.discount_minor, paidCurrency)}
+                </span>
+              </div>
+            {/if}
           </div>
-          <div class="ei-extras-actions">
-            <button type="button" class="ei-btn ei-btn-sm" onclick={cancelCharges}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              class="ei-btn ei-btn-sm ei-btn-primary"
-              disabled={savingCharges || !chargesDirty}
-            >
-              {savingCharges ? 'Saving…' : 'Save'}
-            </button>
-          </div>
-        </form>
-      {:else}
-        <div class="ei-extras-readonly">
-          <div class="ei-ro-row">
-            <span>Items subtotal</span>
-            <span class="mono-num">
-              {formatMinor(detail.summary.items_subtotal_minor, paidCurrency)}
-            </span>
-          </div>
-          {#if detail.summary.tax_minor > 0}
-            <div class="ei-ro-row">
-              <span>Tax</span>
-              <span class="mono-num">
-                +{formatMinor(detail.summary.tax_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-          {#if detail.summary.tip_minor > 0}
-            <div class="ei-ro-row">
-              <span>Tip</span>
-              <span class="mono-num">
-                +{formatMinor(detail.summary.tip_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-          {#if detail.summary.fee_minor > 0}
-            <div class="ei-ro-row">
-              <span>Fees</span>
-              <span class="mono-num">
-                +{formatMinor(detail.summary.fee_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-          {#if detail.summary.discount_minor > 0}
-            <div class="ei-ro-row">
-              <span>Discount</span>
-              <span class="mono-num">
-                −{formatMinor(detail.summary.discount_minor, paidCurrency)}
-              </span>
-            </div>
-          {/if}
-        </div>
-      {/if}
+        {/if}
+      </div>
     {/if}
   </div>
 
   <!-- Breakdown -->
-  {#if canAssignOthers}
+  {#if organizerSummary}
     <div class="ei-people" data-demo="ei-people">
       <div class="ei-people-head">
         <h3 class="ei-sec-label">Breakdown</h3>
@@ -2615,7 +2428,7 @@
       </button>
 
       {#if peopleOpen}
-        <div class="ei-people-list-self">
+        <div class="ei-people-list-self" transition:reveal={{ instant: skipMotion }} {@attach inertWhileClosing}>
           {#each personRows as row (row.member.id)}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
@@ -2690,37 +2503,6 @@
   </div>
 {/snippet}
 
-{#snippet paperUnclaimed(row: ItemRowViewModel)}
-  {#if row.unclaimedUnits > 0}
-    <span class="ei-pr-unclaimed">
-      {row.unclaimedUnits < row.qty ? `${row.unclaimedUnits} of ${row.qty} unclaimed` : 'Unclaimed'}
-    </span>
-  {/if}
-{/snippet}
-
-{#snippet paperPeople(item: ExpenseItem)}
-  {@render paperStack(paperPeopleOf(item))}
-{/snippet}
-
-{#snippet paperStack({ people, showCounts }: { people: SharedStripEntry[]; showCounts: boolean })}
-  {#if people.length}
-    <span
-      class={['ei-pr-stack', showCounts && 'ei-pr-stack-counts']}
-      role="img"
-      aria-label="Shared by {people
-        .map((entry) => (showCounts ? `${entry.member.display_name} (${entry.count})` : entry.member.display_name))
-        .join(', ')}"
-    >
-      {#each people as entry (entry.member.id)}
-        <span class="ei-pr-person" aria-hidden="true">
-          <span class="ei-pr-av" style={entry.style}>{entry.initials}</span>
-          {#if showCounts}<span class="ei-pr-cnt mono-num">×{entry.count}</span>{/if}
-        </span>
-      {/each}
-    </span>
-  {/if}
-{/snippet}
-
 {#snippet unclaimedIndicator(row: ItemRowViewModel)}
   {#if row.unclaimedUnits > 0}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard access to the tooltip) -->
@@ -2737,7 +2519,7 @@
 
 {#snippet unclaimedBreakdown()}
   {#if itemRows.some((row) => row.unclaimedUnits > 0)}
-    <div class={['ei-person', !canAssignOthers && 'ei-person-self']}>
+    <div class={['ei-person', !organizerSummary && 'ei-person-self']}>
       <span class="ei-av ei-av-md ei-unclaimed-icon" aria-hidden="true">
         <Icon name="alert-circle" size={14} />
       </span>
@@ -2747,7 +2529,7 @@
       <div class="ei-amt mono-num">
         {formatMinor(displayedSummary.unclaimed_with_extras_minor, paidCurrency)}
       </div>
-      {#if canAssignOthers}
+      {#if organizerSummary}
         <div class="ei-act"></div>
       {/if}
     </div>
@@ -2833,28 +2615,8 @@
   {/if}
 {/snippet}
 
-{#snippet selfCheckCircle(state: 'on' | 'part' | 'off')}
-  <span
-    class={[
-      'ei-sc-check',
-      state === 'on' && 'ei-sc-check-on',
-      state === 'part' && 'ei-sc-check-part',
-    ]}
-    aria-hidden="true"
-  >
-    {#if state === 'on'}
-      <Icon name="check" size={13} strokeWidth={2.6} />
-    {:else if state === 'part'}
-      <svg class="ei-sc-half" viewBox="0 0 24 24" width="24" height="24">
-        <circle cx="12" cy="12" r="10.25" fill="var(--bg-selected)" stroke="var(--focus-ring)" stroke-width="1.5" />
-        <path d="M12 1.75 A10.25 10.25 0 0 0 12 22.25 Z" fill="var(--focus-ring)" />
-      </svg>
-    {/if}
-  </span>
-{/snippet}
-
 {#snippet roundsGrid(row: ItemRowViewModel)}
-  <div class="ei-rounds-wrap">
+  <div class="ei-rounds-wrap" transition:reveal={{ instant: skipMotion }} {@attach inertWhileClosing}>
     <ItemRoundsGrid
       item={row.item}
       members={roundsMembersFor(row.item)}
@@ -2872,95 +2634,8 @@
       onDecrementMember={(memberId) => handleDecrementMember(row.item, memberId)}
       onAddPerson={onAddPerson ? (name) => handleGridAddPerson(name) : undefined}
       onAddDraftChange={gridAddHandler(row.item.id)}
-      onNeedIdentity={canSelfClaim ? undefined : onNeedIdentity}
+      onNeedIdentity={claimMode === 'identity' ? onNeedIdentity : undefined}
     />
-  </div>
-{/snippet}
-
-{#snippet sharedStrip(item: ExpenseItem)}
-  <div class="ei-strip">
-    {#each sharedStripEntries(item) as entry (entry.member.id)}
-      {#if entry.isViewer}
-        <span class="ei-av-wrap" style={entry.style}>
-          <button
-            type="button"
-            data-demo="ei-claim-{entry.member.id}"
-            class={[
-              'ei-av',
-              entry.count > 0 && 'ei-av-on',
-              entry.count === 0 && 'ei-av-off',
-              isDimmedByHover(entry.member.id) && 'dim',
-            ]}
-            style={entry.style}
-            title={memberCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
-            aria-label={memberCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
-            aria-pressed={entry.count > 0}
-            onclick={(e) => {
-              e.stopPropagation();
-              handleWalkMember(item, entry.member.id);
-            }}
-          >
-            <span>{entry.initials}</span>
-            {#if normalizeQty(item) > 1 && entry.count > 0}
-              {#key entry.count}
-                <span
-                  class={[
-                    'ei-av-cnt',
-                    entry.count === normalizeQty(item) && 'ei-av-cnt-full',
-                  ]}
-                >
-                  {entry.count}
-                </span>
-              {/key}
-            {/if}
-          </button>
-          {#if normalizeQty(item) > 1 && entry.count > 0}
-            <button
-              type="button"
-              class="ei-av-dec"
-              aria-label="Remove 1 unit for {entry.member.display_name}"
-              title="Remove 1 unit for {entry.member.display_name}"
-              onclick={(e) => {
-                e.stopPropagation();
-                handleDecrementMember(item, entry.member.id);
-                if (entry.count === 1) {
-                  e.currentTarget
-                    .closest('.ei-av-wrap')
-                    ?.querySelector<HTMLElement>('.ei-av')
-                    ?.focus();
-                }
-              }}
-            >
-              −
-            </button>
-          {/if}
-        </span>
-      {:else}
-        <span
-          class={[
-            'ei-av',
-            'ei-av-on',
-            'ei-av-static',
-            isDimmedByHover(entry.member.id) && 'dim',
-          ]}
-          style={entry.style}
-          title={readonlyCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
-          aria-label={readonlyCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
-        >
-          <span>{entry.initials}</span>
-          {#if normalizeQty(item) > 1 && entry.count > 0}
-            <span
-              class={[
-                'ei-av-cnt',
-                entry.count === normalizeQty(item) && 'ei-av-cnt-full',
-              ]}
-            >
-              {entry.count}
-            </span>
-          {/if}
-        </span>
-      {/if}
-    {/each}
   </div>
 {/snippet}
 
@@ -3002,7 +2677,7 @@
             <Icon name="x" size={13} />
           </button>
         </form>
-      {:else}
+      {:else if claimMode !== 'self'}
         <button
           type="button"
           data-demo="ei-claim-all"
@@ -3033,6 +2708,15 @@
             <Icon name="plus" size={13} />
           </button>
         {/if}
+      {/if}
+    {:else if claimMode === 'self'}
+      {#each selfStripEntries(scope) as entry (entry.member.id)}
+        {@render avatarButton(item, entry)}
+      {/each}
+      {#if scope.extraClaimedCount > 0}
+        <span class="ei-av ei-av-more ei-av-static mono-num" role="img" title="{scope.extraClaimedCount} more" aria-label="{scope.extraClaimedCount} more">
+          +{scope.extraClaimedCount}
+        </span>
       {/if}
     {:else if scope.allOn}
       <button
@@ -3161,65 +2845,87 @@
 {/snippet}
 
 {#snippet avatarButton(item: ExpenseItem, entry: ScopeAvatarEntry)}
-  <span class="ei-av-wrap" style={entry.style}>
-    <button
-      type="button"
-      data-demo="ei-claim-{entry.member.id}"
+  {#if claimMode === 'self' && !canChangeClaimsOf(entry.member.id)}
+    <span
       class={[
         'ei-av',
+        'ei-av-static',
         entry.state === 'on' && 'ei-av-on',
         entry.state === 'off' && 'ei-av-off',
         entry.state === 'part' && 'ei-av-part',
         isDimmedByHover(entry.member.id) && 'dim',
       ]}
       style={entry.style}
-      title={entry.title}
-      aria-label={entry.title}
-      aria-pressed={entry.count > 0}
-      onclick={(e) => {
-        e.stopPropagation();
-        handleWalkMember(item, entry.member.id);
-      }}
+      role="img"
+      title={readonlyCircleLabel(entry.member.display_name, entry.count, entry.scopeQty)}
+      aria-label={readonlyCircleLabel(entry.member.display_name, entry.count, entry.scopeQty)}
     >
       <span>{entry.initials}</span>
       {#if entry.scopeQty > 1 && entry.count > 0}
-        {#key entry.count}
-          <span class={['ei-av-cnt', entry.count === entry.scopeQty && 'ei-av-cnt-full']}>
-            {entry.count}
-          </span>
-        {/key}
+        <span class={['ei-av-cnt', entry.count === entry.scopeQty && 'ei-av-cnt-full']}>{entry.count}</span>
       {/if}
-    </button>
-    {#if entry.scopeQty > 1 && entry.count > 0}
+    </span>
+  {:else}
+    <span class="ei-av-wrap" style={entry.style}>
       <button
         type="button"
-        class="ei-av-dec"
-        aria-label="Remove 1 unit for {entry.member.display_name}"
-        title="Remove 1 unit for {entry.member.display_name}"
+        data-demo="ei-claim-{entry.member.id}"
+        class={[
+          'ei-av',
+          entry.state === 'on' && 'ei-av-on',
+          entry.state === 'off' && 'ei-av-off',
+          entry.state === 'part' && 'ei-av-part',
+          isDimmedByHover(entry.member.id) && 'dim',
+        ]}
+        style={entry.style}
+        title={entry.title}
+        aria-label={entry.title}
+        aria-pressed={entry.count > 0}
         onclick={(e) => {
           e.stopPropagation();
-          const wrap = e.currentTarget.closest('.ei-av-wrap');
-          const strip = e.currentTarget.closest('.ei-strip');
-          const wasLastUnit = entry.count === 1;
-          handleDecrementMember(item, entry.member.id);
-          if (wasLastUnit) {
-            void tick().then(() => {
-              const avatar = wrap?.querySelector<HTMLElement>('.ei-av');
-              if (avatar?.isConnected) {
-                avatar.focus({ preventScroll: true });
-              } else {
-                strip
-                  ?.querySelector<HTMLElement>('.ei-av-plus')
-                  ?.focus({ preventScroll: true });
-              }
-            });
-          }
+          handleWalkMember(item, entry.member.id);
         }}
       >
-        −
+        <span>{entry.initials}</span>
+        {#if entry.scopeQty > 1 && entry.count > 0}
+          {#key entry.count}
+            <span class={['ei-av-cnt', entry.count === entry.scopeQty && 'ei-av-cnt-full']}>
+              {entry.count}
+            </span>
+          {/key}
+        {/if}
       </button>
-    {/if}
-  </span>
+      {#if entry.scopeQty > 1 && entry.count > 0}
+        <button
+          type="button"
+          class="ei-av-dec"
+          aria-label="Remove 1 unit for {entry.member.display_name}"
+          title="Remove 1 unit for {entry.member.display_name}"
+          onclick={(e) => {
+            e.stopPropagation();
+            const wrap = e.currentTarget.closest('.ei-av-wrap');
+            const strip = e.currentTarget.closest('.ei-strip');
+            const wasLastUnit = entry.count === 1;
+            handleDecrementMember(item, entry.member.id);
+            if (wasLastUnit) {
+              void tick().then(() => {
+                const avatar = wrap?.querySelector<HTMLElement>('.ei-av');
+                if (avatar?.isConnected) {
+                  avatar.focus({ preventScroll: true });
+                } else {
+                  strip
+                    ?.querySelector<HTMLElement>('.ei-av-plus')
+                    ?.focus({ preventScroll: true });
+                }
+              });
+            }
+          }}
+        >
+          −
+        </button>
+      {/if}
+    </span>
+  {/if}
 {/snippet}
 
 <!-- Portaled Mobile Overflow Menu Bottom Sheet (< 640px) -->
@@ -3387,6 +3093,8 @@
 
 <style>
   .ei-sheet {
+    /* Sections open and close in this time (`REVEAL_MS`), and their chevrons turn with them. */
+    --reveal-duration: 200ms;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -4040,7 +3748,6 @@
 
   .ei-rounds-wrap {
     margin-top: 10px;
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-pill {
@@ -4115,19 +3822,11 @@
     padding: 6px 8px 4px;
   }
 
-  .ei-mode-self .ei-items {
-    padding: 0;
-  }
-
   .ei-items-hint {
     margin: 0;
     padding: 6px 10px 2px;
     font-size: 12px;
     color: var(--ink-muted);
-  }
-
-  .ei-mode-self .ei-items-hint {
-    padding: 12px 18px 2px;
   }
 
   .ei-item {
@@ -4165,70 +3864,6 @@
     font-weight: 600;
     pointer-events: none;
     white-space: nowrap;
-  }
-
-  /* Self-claim mode rows: native mobile sheet feel */
-  .ei-item-selfclaim {
-    padding: 13px 18px 14px;
-    border-radius: 0;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .ei-item-selfclaim:hover {
-    background: var(--bg-sidebar);
-  }
-
-  .ei-item-self-on,
-  .ei-item-self-part {
-    background: color-mix(in srgb, var(--bg-selected) 46%, transparent);
-  }
-
-  .ei-item-self-on:hover,
-  .ei-item-self-part:hover {
-    background: color-mix(in srgb, var(--bg-selected) 78%, transparent);
-  }
-
-  .ei-item-selfclaim .ei-item-name {
-    font-size: 15px;
-  }
-
-  .ei-item-selfclaim .ei-item-amt {
-    font-size: 14.5px;
-  }
-
-  .ei-sc-check {
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    border: 1.5px solid var(--border-strong);
-    background: var(--bg-canvas);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    color: var(--ink-inverse);
-    transition:
-      background var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast) var(--ease-out);
-  }
-
-  .ei-sc-check-on {
-    background: var(--focus-ring);
-    border-color: var(--focus-ring);
-  }
-
-  .ei-sc-check-part {
-    border: none;
-    background: transparent;
-  }
-
-  .ei-sc-half {
-    display: block;
-    width: 24px;
-    height: 24px;
   }
 
   .ei-item-top {
@@ -4295,37 +3930,6 @@
     background: var(--bg-hover);
   }
 
-  /* Qty-1 shared row toggle: spans indicator, name, price and check circle without nested buttons. */
-  .ei-qty1-toggle {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 1;
-    width: 100%;
-    min-width: 0;
-    margin: -3px -4px;
-    padding: 3px 4px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    font: inherit;
-    color: var(--ink-primary);
-    text-align: left;
-    cursor: pointer;
-    transition:
-      background var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out);
-  }
-
-  .ei-qty1-toggle:hover {
-    background: var(--bg-hover);
-  }
-
-  .ei-qty1-toggle:active {
-    background: var(--bg-selected);
-  }
-
   .ei-qty:active {
     background: var(--bg-selected);
   }
@@ -4348,7 +3952,7 @@
     align-items: center;
     color: var(--ink-muted);
     flex-shrink: 0;
-    transition: transform var(--dur-normal) var(--ease-out);
+    transition: transform var(--reveal-duration) var(--ease-out);
   }
 
   .ei-qty:hover .ei-chev {
@@ -4661,7 +4265,7 @@
 
   .ei-extras-row :global(.ei-extras-chev) {
     color: var(--ink-muted);
-    transition: transform var(--dur-normal) var(--ease-out);
+    transition: transform var(--reveal-duration) var(--ease-out);
   }
 
   .ei-extras-open .ei-extras-row :global(.ei-extras-chev) {
@@ -4670,7 +4274,6 @@
 
   .ei-extras-form {
     padding: 2px 18px 14px;
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-extras-grid {
@@ -4701,7 +4304,6 @@
     gap: 5px;
     font-size: 12px;
     color: var(--ink-secondary);
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-ro-row {
@@ -4867,7 +4469,7 @@
 
   .ei-people-toggle :global(.ei-people-chev) {
     color: var(--ink-muted);
-    transition: transform var(--dur-normal) var(--ease-out);
+    transition: transform var(--reveal-duration) var(--ease-out);
   }
 
   .ei-people-open .ei-people-toggle :global(.ei-people-chev) {
@@ -4876,7 +4478,6 @@
 
   .ei-people-list-self {
     padding: 0 8px 12px;
-    animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-person-self {
@@ -5178,18 +4779,6 @@
       padding: 4px 6px;
     }
 
-    .ei-mode-self .ei-items {
-      padding: 0;
-    }
-
-    .ei-mode-self .ei-items-hint {
-      padding: 12px 16px 2px;
-    }
-
-    .ei-item-selfclaim {
-      padding: 13px 16px 14px;
-    }
-
     .ei-extras-row,
     .ei-people-toggle {
       padding-left: 16px;
@@ -5251,18 +4840,6 @@
     .ei-inline-add-cancel {
       min-width: 44px;
       min-height: 44px;
-    }
-
-    .ei-qty1-toggle {
-      &::before {
-        content: '';
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        width: max(100%, 44px);
-        height: max(100%, 44px);
-        transform: translate(-50%, -50%);
-      }
     }
 
     .ei-rounds-wrap {
@@ -5340,13 +4917,14 @@
       animation: none;
     }
 
-    .ei-rounds-wrap,
     .ei-inline-add-form,
     .ei-pk-add-form {
       animation: none;
     }
 
-    .ei-chev {
+    .ei-chev,
+    .ei-extras-row :global(.ei-extras-chev),
+    .ei-people-toggle :global(.ei-people-chev) {
       transition: none;
     }
   }
@@ -5358,266 +4936,4 @@
     color: var(--ink-secondary);
   }
 
-  /* ---------- On a link page's slip (`paper`) ---------- */
-  .ei-paper {
-    background: transparent;
-  }
-
-  .ei-paper .ei-items {
-    padding: 0;
-  }
-
-  .ei-paper .ei-items-hint {
-    padding: 0 20px 12px;
-    font-size: 13.5px;
-    color: var(--ink-secondary);
-    text-align: center;
-  }
-
-  .ei-pr {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    min-height: 66px;
-    padding: 12px 20px;
-    border: none;
-    border-top: var(--slip-rule, 1px dashed var(--border-strong));
-    border-radius: 0;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .ei-pr:hover {
-    background: transparent;
-  }
-
-  .ei-pr.ei-pr-on {
-    background: var(--bg-selected);
-  }
-
-  .ei-pr.ei-pr-part {
-    background: color-mix(in srgb, var(--bg-selected) 55%, transparent);
-  }
-
-  @media (hover: hover) {
-    .ei-pr:hover {
-      background: var(--bg-sidebar);
-    }
-
-    .ei-pr.ei-pr-on:hover {
-      background: var(--bg-selected);
-    }
-  }
-
-  .ei-pr-line {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-  }
-
-  .ei-pr-main {
-    color: var(--ink-primary);
-    text-align: left;
-  }
-
-  /* A qty-1 row is one button: name and the small line on the left, the price, then the circle */
-  .ei-pr-toggle {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    width: calc(100% + 40px);
-    min-height: 66px;
-    margin: -12px -20px;
-    padding: 12px 20px;
-    background: transparent;
-    border: none;
-    cursor: pointer;
-  }
-
-  .ei-pr-toggle:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -3px;
-  }
-
-  .ei-pr-body {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .ei-pr .ei-item-name {
-    font-size: 15px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  /* The multi-quantity toggle keeps the rounds grid behind a quiet name and chevron */
-  /* A multi-unit row starts with the 44px toggle, so it needs less padding above */
-  .ei-pr:has(> .ei-pr-line) {
-    padding-top: 2px;
-  }
-
-  .ei-pr .ei-qty {
-    flex: 1;
-    justify-content: flex-start;
-    min-height: 44px;
-    margin-left: -6px;
-    padding: 4px 6px;
-  }
-
-  .ei-pr .ei-qty-open {
-    background: transparent;
-  }
-
-  .ei-pr-amt {
-    margin-left: auto;
-    flex-shrink: 0;
-    font-size: 14.5px;
-    font-weight: 500;
-    text-align: right;
-  }
-
-  .ei-pr-sub {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    margin-top: 5px;
-    min-width: 0;
-    font-size: 12.5px;
-    color: var(--ink-secondary);
-  }
-
-  .ei-pr-sub:empty {
-    display: none;
-  }
-
-  /* The circles' tap areas reach 7px above them: keep them clear of the toggle */
-  .ei-pr-line + .ei-pr-sub {
-    margin-top: 8px;
-  }
-
-  .ei-pr-qty {
-    white-space: nowrap;
-  }
-
-  .ei-pr-unclaimed {
-    color: var(--neg-ink);
-  }
-
-  .ei-pr-stack {
-    display: inline-flex;
-  }
-
-  .ei-pr-av {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    display: inline-grid;
-    place-items: center;
-    flex: none;
-    font-size: 8.5px;
-    font-weight: 600;
-    background: var(--av-bg);
-    color: var(--av-ink);
-    border: 1px var(--av-border, solid) var(--av-ring);
-    box-shadow: 0 0 0 1.5px var(--bg-canvas);
-  }
-
-  .ei-pr-on .ei-pr-av {
-    box-shadow: 0 0 0 1.5px var(--bg-selected);
-  }
-
-  .ei-pr-person {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-  }
-
-  .ei-pr-person + .ei-pr-person {
-    margin-left: -3px;
-  }
-
-  .ei-pr-stack-counts {
-    gap: 8px;
-  }
-
-  .ei-pr-stack-counts .ei-pr-person + .ei-pr-person {
-    margin-left: 0;
-  }
-
-  .ei-pr-cnt {
-    font-size: 11.5px;
-    color: var(--ink-secondary);
-  }
-
-  .ei-pr .ei-av-cnt {
-    box-shadow: 0 0 0 2px var(--bg-canvas);
-  }
-
-  .ei-pr .ei-rounds-wrap {
-    margin-top: 12px;
-  }
-
-  /* Tax and Breakdown: quiet rows under a dashed rule */
-  .ei-paper .ei-extras,
-  .ei-paper .ei-people-collapsible {
-    border-top: var(--slip-rule, 1px dashed var(--border-strong));
-  }
-
-  .ei-paper .ei-people-collapsible {
-    border-top: none;
-  }
-
-  .ei-paper .ei-extras-row,
-  .ei-paper .ei-people-toggle {
-    min-height: 44px;
-    padding: 8px 20px;
-    color: var(--ink-secondary);
-  }
-
-  .ei-paper .ei-extras {
-    padding-top: 4px;
-  }
-
-  .ei-paper .ei-people-collapsible {
-    padding-bottom: 6px;
-  }
-
-  .ei-paper .ei-extras-lbl,
-  .ei-paper .ei-extras-val,
-  .ei-paper .ei-people-toggle-lbl {
-    font-size: 13.5px;
-    font-weight: 400;
-    color: var(--ink-secondary);
-  }
-
-  .ei-paper .ei-extras-val {
-    font-family: var(--font-mono);
-  }
-
-  .ei-paper .ei-extras-row:hover,
-  .ei-paper .ei-people-toggle:hover {
-    background: transparent;
-    color: var(--ink-primary);
-  }
-
-  .ei-paper .ei-extras-readonly {
-    padding: 0 20px 8px;
-  }
-
-  .ei-paper .ei-people-list-self {
-    padding: 0 12px 6px;
-  }
-
-  @media (forced-colors: active) {
-    .ei-pr.ei-pr-on {
-      outline: 2px solid Highlight;
-      outline-offset: -2px;
-    }
-  }
 </style>

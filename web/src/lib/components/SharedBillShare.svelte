@@ -9,13 +9,13 @@
   import Icon from './Icon.svelte';
   import { formatMinor, minorToInputString } from '../currency';
   import { getPaymentMethodLabel } from '../stores/app.svelte';
-  import type { GroupMember, SharedExpenseResponse } from '../types';
+  import type { GroupMember, ItemizedSummary, SharedExpenseResponse } from '../types';
 
   interface Props {
     shared: SharedExpenseResponse;
     viewerMemberId: string;
-    /** The viewer's share with unsaved claims applied, while there are any. */
-    draftTotalMinor: number | null;
+    /** The bill with unsaved claims applied, while there are any. */
+    draftSummary: ItemizedSummary | null;
     unsavedCount: number;
     saving: boolean;
     /** A claim was saved and the amount to pay hasn't been re-read yet. */
@@ -35,7 +35,7 @@
   let {
     shared,
     viewerMemberId,
-    draftTotalMinor,
+    draftSummary,
     unsavedCount,
     saving,
     payStale,
@@ -92,20 +92,23 @@
   let settleCurrency = $derived(shared.expense.settle_currency || paidCurrency);
   let isUsdCurrency = $derived(settleCurrency.trim().toUpperCase() === 'USD');
 
-  let myBreakdown = $derived(shared.summary.members.find((m) => m.member_id === viewerMemberId) ?? null);
+  let isViewerPayer = $derived(shared.expense.paid_by_member_id === viewerMemberId);
+  let summary = $derived(dirty && draftSummary ? draftSummary : shared.summary);
+  let myBreakdown = $derived(summary.members.find((m) => m.member_id === viewerMemberId) ?? null);
+  /** Unclaimed items sit with the payer in the ledger. Their share here is what they claimed, as in Breakdown. */
+  let unclaimedOnMeMinor = $derived(isViewerPayer ? summary.unclaimed_with_extras_minor : 0);
   let mySplit = $derived(
     shared.expense.splits.find((s) => s.member_id === viewerMemberId) ??
       shared.summary.splits.find((s) => s.member_id === viewerMemberId) ??
       null,
   );
-  let myTotalMinor = $derived(myBreakdown?.total_minor ?? 0);
-  let shownTotalMinor = $derived(dirty && draftTotalMinor !== null ? draftTotalMinor : myTotalMinor);
-  let myExtrasMinor = $derived(myBreakdown?.extras_minor ?? 0);
-  let mySettleMinor = $derived(mySplit?.share_minor ?? myBreakdown?.settle_minor ?? myTotalMinor);
+  let myLedgerMinor = $derived(myBreakdown?.total_minor ?? 0);
+  let myClaimedMinor = $derived(myLedgerMinor - unclaimedOnMeMinor);
+  let myExtrasMinor = $derived(myClaimedMinor - (myBreakdown?.item_subtotal_minor ?? 0));
+  let mySettleMinor = $derived(mySplit?.share_minor ?? myBreakdown?.settle_minor ?? myLedgerMinor);
   let myPaidMinor = $derived(mySplit?.paid_minor ?? 0);
   let myRemainingMinor = $derived(Math.max(0, shared.viewer_payable_minor ?? 0));
   let formattedRemaining = $derived(formatMinor(myRemainingMinor, settleCurrency));
-  let isViewerPayer = $derived(shared.expense.paid_by_member_id === viewerMemberId);
   let hasPaidShare = $derived(!isViewerPayer && mySettleMinor > 0 && myPaidMinor >= mySettleMinor);
   // The viewer's net in the settle currency: positive when the group owes them.
   let myNetMinor = $derived(shared.viewer_net_minor ?? 0);
@@ -143,12 +146,17 @@
   let shareNote = $derived.by(() => {
     if (dirty) return '';
     if (!isViewerPayer && !hasPaidShare && myPaidMinor > 0) return `${formatMinor(myPaidMinor, settleCurrency)} paid`;
+    // Paid, and the group owes them on top: say so beside the Paid badge.
+    if (hasPaidShare && !payStale && myNetMinor > 0) return `You're owed ${formattedNet}`;
     return '';
   });
 
   let shareSub = $derived.by(() => {
-    if (dirty) return `${unsavedCount} unsaved ${unsavedCount === 1 ? 'change' : 'changes'}`;
-    if (myTotalMinor <= 0) return 'nothing claimed yet';
+    const unsaved = `${unsavedCount} unsaved ${unsavedCount === 1 ? 'change' : 'changes'}`;
+    const unclaimed = `${formatMinor(unclaimedOnMeMinor, paidCurrency)} unclaimed is on you`;
+    if (dirty) return unclaimedOnMeMinor > 0 ? `${unsaved} · ${unclaimed}` : unsaved;
+    if (unclaimedOnMeMinor > 0) return unclaimed;
+    if (myClaimedMinor <= 0) return 'nothing claimed yet';
     if (myExtrasMinor > 0) return `incl. ${formatMinor(myExtrasMinor, paidCurrency)} tax & tip`;
     if (myExtrasMinor < 0) return `incl. ${formatMinor(myExtrasMinor, paidCurrency)} discount`;
     return 'incl. tax & tip';
@@ -231,7 +239,7 @@
         Your share
         {#if shareNote}<span class="share-note">· {shareNote}</span>{/if}
       </p>
-      <p class="share-amt mono-num">{formatMinor(shownTotalMinor, paidCurrency)}</p>
+      <p class="share-amt mono-num">{formatMinor(myClaimedMinor, paidCurrency)}</p>
       <p class="share-sub" aria-live="polite">{shareSub}</p>
     </div>
 
@@ -262,12 +270,16 @@
             aria-controls={showDrawer ? 'pay-details' : undefined}
             onclick={() => (drawerOpen = !drawerOpen)}
           >
-            <span>Pay {firstName(payer.display_name)} <span class="mono-num">{formattedRemaining}</span></span>
+            <span class="pay-name">Pay {firstName(payer.display_name)}</span>
+            <span class="mono-num">{formattedRemaining}</span>
             <Icon name={showDrawer ? 'chevron-down' : 'chevron-right'} size={14} />
           </button>
         {:else if canPay && payer}
           <span class="pay-copy">
-            <span>Pay {firstName(payer.display_name)} <span class="mono-num">{formattedRemaining}</span></span>
+            <span class="pay-copy-text">
+              <span class="pay-name">Pay {firstName(payer.display_name)}</span>
+              <span class="mono-num">{formattedRemaining}</span>
+            </span>
             <button
               type="button"
               class="copy-btn"
@@ -320,9 +332,10 @@
     text-align: left;
   }
 
+  /* The share amount keeps its width; what sits beside it shrinks, wraps or trims the payer's name instead. */
   .share-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(min-content, 1fr) minmax(0, auto);
     grid-template-areas:
       'sum second'
       'main main'
@@ -350,8 +363,10 @@
     display: none;
   }
 
+  /* Spans both columns: its long group name mustn't widen them. */
   .share-main {
     grid-area: main;
+    contain: inline-size;
     display: flex;
     gap: 10px;
     margin-top: 10px;
@@ -373,6 +388,7 @@
 
   .share-error {
     grid-area: error;
+    contain: inline-size;
     margin: 8px 0 0;
     font-size: 13px;
     color: var(--neg-ink);
@@ -381,6 +397,7 @@
 
   .share-lbl,
   .share-sub {
+    contain: inline-size;
     margin: 0;
     font-size: 12.5px;
     color: var(--ink-secondary);
@@ -391,6 +408,7 @@
 
   .share-amt {
     margin: 0;
+    white-space: nowrap;
     font-size: 21px;
     font-weight: 600;
     line-height: 1.25;
@@ -441,14 +459,43 @@
     font-size: 15px;
   }
 
+  .soft.pay {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .pay-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .pay-copy {
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    min-width: 0;
     font-size: 13.5px;
     font-weight: 500;
     color: var(--ink-primary);
+  }
+
+  /* Name over amount when the two don't fit on one line */
+  .pay-copy-text {
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    column-gap: 4px;
+    min-width: 0;
+    text-align: right;
+  }
+
+  .pay-copy-text .mono-num {
     white-space: nowrap;
+  }
+
+  .copy-btn {
+    flex: none;
   }
 
   .copy-btn {
@@ -492,9 +539,9 @@
     border: 1px solid var(--pos-border);
     background: var(--pos-bg);
     color: var(--pos-ink);
+    min-width: 0;
     font-size: 13px;
     font-weight: 500;
-    white-space: nowrap;
   }
 
   .pay-drawer {
