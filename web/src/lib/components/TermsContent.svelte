@@ -133,12 +133,15 @@
   <p>
     <strong>Group invite links</strong> (<code>/join/…</code>) let someone join your group and see its full
     history. <strong>Bill links</strong> (<code>/e/…</code>) let anyone who has the link see that bill. If
-    they sign in and join the bill, they can also see the receipt photo and the payer's payout details.
+    they sign in and join, they become members of your group and can see its other expenses and members.
+    Guests who joined through a bill link earlier and haven't joined the group since still see only their
+    bills, the receipt photo and the payer's payout details.
   </p>
   <p>
-    Treat both kinds of link like a key. If one gets out, reset it in the app. Resetting a bill link also
-    removes the access of guests who joined through it. Resetting an invite link doesn't remove people who
-    already joined the group, and resetting either link can't erase copies someone already saved.
+    Treat both kinds of link like a key. If one gets out, reset it in the app. Resetting either link stops
+    new people from using the old one, but doesn't remove people who already joined the group. Resetting a
+    bill link does remove earlier bill guests' access to that bill. Resetting either link can't erase copies
+    someone already saved.
   </p>
   <p>
     <strong>API tokens</strong> (they start with <code>swf_</code>) let scripts and AI agents act as you,

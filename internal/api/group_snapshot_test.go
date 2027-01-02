@@ -346,14 +346,8 @@ func TestGroupSnapshotPermissions(t *testing.T) {
 	f := newSnapshotFixture(t, openSnapshotStore(t), nil)
 	ctx := t.Context()
 	itemized := f.itemized(t, nil)
-	shareToken, err := f.st.GetOrCreateExpenseShareToken(ctx, itemized.ID, false)
-	snapshotMust(t, err)
 	guest, guestToken := authTokenForTest(t, f.auth, "Guest", "guest-snapshot@example.com")
-	seat, _, _, err := f.st.GrantExpenseShareAccess(ctx, shareToken, guest.ID, "", guest.Name)
-	snapshotMust(t, err)
-	if seat.AccessScope != domain.MemberAccessScopeExpenseOnly {
-		t.Fatalf("expected an expense-only guest, got %q", seat.AccessScope)
-	}
+	seedLegacyShareGuest(t, f.st, f.group.ID, itemized.ID, guest.ID, "", guest.Name)
 	_, outsiderToken := authTokenForTest(t, f.auth, "Outsider", "outsider-snapshot@example.com")
 	groupsOnly, _, err := f.auth.CreateAPIToken(ctx, f.owner.ID, "groups", []string{auth.ScopeReadGroups})
 	snapshotMust(t, err)

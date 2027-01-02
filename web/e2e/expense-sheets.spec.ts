@@ -1,3 +1,7 @@
+import { existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Locator, Page } from '@playwright/test';
 import type { ItemizedExpenseDetail } from '../src/lib/types';
 import { Api, bar, expect, expectBackLeaves, fakeViewport, historyDepth, openApp, settled, sheet, test } from './fixtures';
@@ -8,11 +12,52 @@ const balances = (page: Page) => sheet(page, 'Group balances');
 const expense = (page: Page) => sheet(page, 'Expense details');
 const prompt = (page: Page) => page.getByRole('alertdialog', { name: 'Discard changes?' });
 const row = (page: Page, title: string) => page.locator('.et-mobile').getByText(title);
+/** A person's circle on an item row of an itemized bill. */
+const circle = (page: Page, item: string, name: string) =>
+  page.locator('.ei-item').filter({ hasText: item }).getByRole('button', { name: new RegExp(`^${name} ·`) });
 const saveBar = (root: Locator) => root.locator('.claim-save-bar');
 const saveClaims = (root: Locator) => saveBar(root).getByRole('button', { name: 'Save', exact: true }).click();
 const itemRow = (root: Locator, name: string) => root.locator('.ei-item').filter({ hasText: name });
 const shareAmount = (root: Locator, name: string) =>
   root.locator('.ei-person').filter({ hasText: name }).locator('.ei-amt');
+
+/** Someone with their own account, under a name of their choosing. Returns their email. */
+async function registerAs(guest: Api, name: string): Promise<string> {
+  const email = `${name.toLowerCase()}-${crypto.randomUUID()}@example.com`;
+  await guest.call('POST', '/auth/register', { name, email, password: 'password123!' });
+  return email;
+}
+
+/**
+ * Turns someone back into a guest who can only see one bill, as joining from a bill link did before it joined the
+ * group. Nothing in the API makes one any more, so this writes to the test server's database, found by the email.
+ */
+function makeBillOnlyGuest(email: string, expenseId: string): void {
+  const dirs = readdirSync(tmpdir()).filter((name) => name.startsWith('receipt-club-e2e-'));
+  for (const dir of dirs) {
+    const path = join(tmpdir(), dir, 'e2e.db');
+    if (!existsSync(path)) continue;
+    const db = new DatabaseSync(path);
+    try {
+      db.exec('PRAGMA busy_timeout = 5000');
+      const user = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: string } | undefined;
+      if (!user) continue;
+      const member = db.prepare('SELECT id FROM group_members WHERE user_id = ?').get(user.id) as { id: string };
+      db.prepare(`UPDATE group_members SET access_scope = 'expense_only' WHERE id = ?`).run(member.id);
+      db.prepare('INSERT OR IGNORE INTO expense_share_grants (expense_id, member_id) VALUES (?, ?)').run(expenseId, member.id);
+      return;
+    } finally {
+      db.close();
+    }
+  }
+  throw new Error(`no test database has ${email}`);
+}
+
+/** Joins the group from a bill link, the way someone who was sent it does. */
+async function joinFromLink(page: Page, name: string): Promise<void> {
+  await page.getByRole('button', { name: `I’m new, join as ${name}` }).click();
+  await expect(page.getByRole('region', { name: 'Your share' })).toBeVisible();
+}
 
 async function openBalances(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Balances', exact: true }).click();
@@ -890,25 +935,194 @@ test('a free item is flagged and can be restored after closing the sheet', async
 test('the receipt photo on the public page closes on Back', async ({ api, group, browser, baseURL }) => {
   const { id } = await api.addItemizedExpense(group, 'Night market');
   const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
-  // Someone who only has the link, not the group: members are sent into the app instead.
   const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.9' } });
-  const guest = new Api(context.request, baseURL!);
-  await guest.register();
-  await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
 
   const page = await context.newPage();
   await page.goto('/privacy');
   await page.goto(`/e/${share_token}`);
-  await expect(page.getByText('Pho bo tai')).toBeVisible();
+  await joinFromLink(page, 'Nora');
   await page.getByRole('button', { name: 'Receipt', exact: true }).click();
   await expect(sheet(page, 'Receipt photo')).toBeVisible();
-  // Neither is offered here: a guest can only claim for themselves.
+  // The bill link has no expense menu: resetting the link or deleting stays in the group.
   await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
-  await expect(page.locator('.ei-av-plus')).toHaveCount(0);
   await page.goBack();
   await expect(sheet(page, 'Receipt photo')).toBeHidden();
   await expect(page.getByText('Pho bo tai')).toBeVisible();
   await expectBackLeaves(page, '/privacy');
+  await context.close();
+});
+
+test('joining from a bill link stays on it through a refresh, then Go to the group opens the bill there', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.11' } });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
+  const page = await context.newPage();
+  // The focus refresh waits 3s after the last read; the clock skips that wait.
+  await page.clock.install();
+  await page.goto(`/e/${share_token}`);
+  await joinFromLink(page, 'Nora');
+  const share = page.getByRole('region', { name: 'Your share' });
+
+  // Mid-claim, coming back to the tab re-reads the bill, which now says Nora is a member. She stays put.
+  await circle(page, 'Pho bo tai', 'Nora').click();
+  await expect(share).toContainText('1 unsaved change');
+  await page.clock.fastForward(5000);
+  const reread = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(`/shared/${share_token}`));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect((await reread).ok()).toBe(true);
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
+  await expect(share).toContainText('1 unsaved change');
+
+  await share.getByRole('button', { name: 'Save', exact: true }).click();
+  await share.getByRole('button', { name: `Go to ${group.name}` }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(expense(page).locator('.ei-title')).toHaveText('Night market');
+  await context.close();
+});
+
+test('a member who opens the bill link stays on the bill, and can put someone else on an item', async ({
+  page,
+  api,
+  group,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  await page.goto(`/e/${share_token}`);
+  const share = page.getByRole('region', { name: 'Your share' });
+  await expect(share).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
+
+  await circle(page, 'Grilled squid', 'Jay').click();
+  const claimed = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`));
+  await share.getByRole('button', { name: 'Save', exact: true }).click();
+  expect((await claimed).ok()).toBe(true);
+  const stored = await api.call<{ items: { description: string; claims?: { member_id: string }[] }[] }>(
+    'GET',
+    `/expenses/${id}/itemized`,
+  );
+  const jayId = group.members.find((m) => m.display_name === 'Jay')!.id;
+  expect(stored.items.find((it) => it.description === 'Grilled squid')?.claims?.map((c) => c.member_id)).toEqual([jayId]);
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
+});
+
+test('signed out in another tab, Save on the bill goes back to sign-in and drops the draft', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.14' } });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
+  const page = await context.newPage();
+  await page.goto(`/e/${share_token}`);
+  await joinFromLink(page, 'Nora');
+  const share = page.getByRole('region', { name: 'Your share' });
+  await circle(page, 'Pho bo tai', 'Nora').click();
+  await expect(share).toContainText('1 unsaved change');
+
+  await context.clearCookies();
+  await share.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in to claim your items' })).toBeVisible();
+  await expect(share).toHaveCount(0);
+  await expect(circle(page, 'Pho bo tai', 'Nora')).toHaveAttribute('aria-pressed', 'false');
+  await context.close();
+});
+
+test('signed in from another tab, the open bill notices when they come back to it', async ({ api, group, browser, baseURL }) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.15' } });
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(`/e/${share_token}`);
+  await expect(page.getByRole('heading', { name: 'Sign in to claim your items' })).toBeVisible();
+
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
+  await page.clock.fastForward(5000);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await joinFromLink(page, 'Nora');
+  await expect(page.getByRole('region', { name: 'Your share' })).toBeVisible();
+  await context.close();
+});
+
+test('a failed re-read after signing in can be retried, and the joined group is there back home', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.13' } });
+  const guest = new Api(context.request, baseURL!);
+  const email = await registerAs(guest, 'Nora');
+  // Already in a group, so home has a list to go stale.
+  await guest.createGroup('Book club', []);
+  await context.clearCookies();
+
+  const page = await context.newPage();
+  await page.goto(`/e/${share_token}`);
+  await expect(page.getByText('Pho bo tai')).toBeVisible();
+  let failing = true;
+  await page.route(`**/api/v1/shared/${share_token}`, async (route) => {
+    if (!failing) return route.continue();
+    await route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE', message: 'Try later' } } });
+  });
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password').fill('password123!');
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  const retry = page.getByRole('button', { name: 'Try again' });
+  await expect(retry).toBeVisible();
+  failing = false;
+  await retry.click();
+
+  await joinFromLink(page, 'Nora');
+  await page.getByRole('link', { name: /Receipt Club/ }).click();
+  await expect(row(page, 'Night market')).toBeVisible();
+  await context.close();
+});
+
+test('a guest from before claiming joined groups joins when they go to the group', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.12' } });
+  const guest = new Api(context.request, baseURL!);
+  const email = await registerAs(guest, 'Nora');
+  await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
+  makeBillOnlyGuest(email, id);
+
+  const page = await context.newPage();
+  await page.goto(`/e/${share_token}`);
+  const share = page.getByRole('region', { name: 'Your share' });
+  await expect(share).toBeVisible();
+  const joins: (string | null)[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith(`/shared/${share_token}/join`)) joins.push(r.postData());
+  });
+  await share.getByRole('button', { name: `Go to ${group.name}` }).dblclick();
+  await expect(expense(page).locator('.ei-title')).toHaveText('Night market');
+  // Once, and with an empty body: a display name would rename their seat.
+  expect(joins).toHaveLength(1);
+  expect(JSON.parse(joins[0] || '{}')).toEqual({});
+  const members = await guest.call<{ members?: { display_name: string; access_scope: string }[] }>(
+    'GET',
+    `/groups/${group.id}/members`,
+  );
+  expect(members.members?.find((m) => m.display_name === 'Nora')?.access_scope).toBe('group');
   await context.close();
 });
 
@@ -921,16 +1135,14 @@ test('a guest stages their own claim and sees the payable amount after Save', as
   const { id } = await api.addItemizedExpense(group, 'Night market');
   const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
   const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.10' } });
-  const guest = new Api(context.request, baseURL!);
-  await guest.register();
-  await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
 
   const page = await context.newPage();
   await page.goto('/privacy');
   await page.goto(`/e/${share_token}`);
-  const action = page.locator('.se-sfoot-right');
-  await expect(action).toHaveText('Tap items above');
-  await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
+  await joinFromLink(page, 'Nora');
+  const share = page.getByRole('region', { name: 'Your share' });
+  await expect(share).toContainText('nothing claimed yet');
   const noraShare = page.locator('.ei-person').filter({ hasText: 'Nora' }).locator('.ei-amt');
   await expect(noraShare).toHaveText('CA$0.00');
 
@@ -938,15 +1150,20 @@ test('a guest stages their own claim and sees the payable amount after Save', as
   page.on('request', (request) => {
     if (request.method() === 'PUT' && request.url().endsWith('/claims')) claims.push(request.url());
   });
-  const staged = page.locator('.claim-save-bar');
-  await page.getByText('Pho bo tai').click();
-  await expect(staged).toContainText('1 unsaved change');
+  const save = share.getByRole('button', { name: 'Save', exact: true });
+  await circle(page, 'Pho bo tai', 'Nora').click();
+  await expect(share).toContainText('1 unsaved change');
   await expect(noraShare).toHaveText('CA$29.00');
   expect(claims).toEqual([]);
 
   await page.goBack();
   await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
-  await expect(staged).toBeVisible();
+  await expect(save).toBeVisible();
+  // The logo asks the same question.
+  await page.getByRole('link', { name: /Receipt Club/ }).click();
+  await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
+  await expect(save).toBeVisible();
 
   // Hold the re-read back so the updating state stays observable until the refreshed shared receipt lands.
   let release = () => {};
@@ -956,15 +1173,15 @@ test('a guest stages their own claim and sees the payable amount after Save', as
     await route.continue();
   });
   const claimed = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`));
-  await staged.getByRole('button', { name: 'Save', exact: true }).click();
+  await save.click();
   expect((await claimed).ok()).toBe(true);
-  await expect(staged).toBeHidden();
+  await expect(save).toHaveCount(0);
   expect(claims).toHaveLength(1);
-  await expect(page.locator('.se-f-amt')).toHaveText('CA$29.00');
-  await expect(action).toHaveText('Updating…');
+  await expect(share.locator('.share-amt')).toHaveText('CA$29.00');
+  await expect(share.getByRole('status')).toHaveText('Updating…');
   release();
 
-  await expect(action).toHaveText('Copy CA$29.00');
+  await expect(share.getByRole('button', { name: 'Copy CA$29.00' })).toBeVisible();
   await context.close();
 });
 

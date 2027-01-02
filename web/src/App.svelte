@@ -66,7 +66,6 @@
     Settlement,
     SuggestedTransfer,
     UpdateExpensePayload,
-    User,
   } from './lib/types';
 
   // Client-side route state
@@ -404,7 +403,8 @@
     if (welcome === '1') {
       mutated = true;
       url.searchParams.delete('welcome');
-      if (appState.user && !appState.user.payment_method) {
+      // Someone who signed up to claim a shared bill stays on it; payout setup can wait for the app
+      if (appState.user && !appState.user.payment_method && sharedToken === null) {
         onboardingPayoutOpen = true;
       }
     }
@@ -689,15 +689,12 @@
     pathname = targetPath;
   }
 
-  async function handleSharedAuthenticated(user: User): Promise<void> {
-    discardPendingExpense();
-    appState.user = user;
-    appState.authChecked = true;
-    try {
-      await appState.loadGroups();
-    } catch {
-      // User may only have expense_only access; ignore if groups list fails.
-    }
+  /** Someone joined from a shared bill and is still on it: have the group ready for when they leave. */
+  function handleSharedJoined(groupId: string): void {
+    appState.loadGroups(groupId).catch((err: unknown) => {
+      // `Go to <group>` loads the groups again, so this only matters if they go home instead.
+      console.error('Could not load groups after joining from a shared bill', err);
+    });
   }
 
   async function handleEnterGroupExpense(
@@ -1817,8 +1814,8 @@
   <SharedExpenseView
     token={sharedToken}
     currentUser={appState.user}
-    onAuthenticated={handleSharedAuthenticated}
     onEnterGroupExpense={(gid: string, eid: string) => void handleEnterGroupExpense(gid, eid)}
+    onJoined={handleSharedJoined}
     onGoHome={handleNavigateHome}
   />
 {:else if !appState.user}

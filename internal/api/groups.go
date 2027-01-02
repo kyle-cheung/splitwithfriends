@@ -582,8 +582,6 @@ func writeGroupStoreError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusConflict, "ALREADY_MEMBER", "You are already a member of this group", nil)
 	case errors.Is(err, store.ErrSeatAlreadyClaimed):
 		WriteError(w, http.StatusConflict, "SEAT_ALREADY_CLAIMED", "That member seat has already been claimed or does not exist", nil)
-	case errors.Is(err, store.ErrSeatRequiresGroupInvite):
-		WriteError(w, http.StatusConflict, "SEAT_REQUIRES_GROUP_INVITE", "That member seat has activity on other group expenses and requires a group invite link to claim", nil)
 	case errors.Is(err, store.ErrSeatMergeConflict):
 		WriteError(w, http.StatusConflict, "SEAT_MERGE_CONFLICT", "Cannot merge your guest seat into this member because both have activity on the same expense or settlement", nil)
 	default:

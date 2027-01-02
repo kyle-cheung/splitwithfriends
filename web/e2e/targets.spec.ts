@@ -49,7 +49,7 @@ test.describe('360px wide', () => {
       await page.goto('/how-it-works');
       await check('how it works', page.locator('body'));
       await page.goto('/login');
-      await expect(page.getByPlaceholder('Email address')).toBeVisible();
+      await expect(page.getByLabel('Email address')).toBeVisible();
       await check('sign in', page.locator('body'));
       await page.goto('/signup');
       await expect(page.getByPlaceholder('Your name')).toBeVisible();
@@ -62,12 +62,24 @@ test.describe('360px wide', () => {
       const { invite_token } = await api.call<{ invite_token: string }>('GET', `/groups/${group.id}/invites`);
       await asGuest(page, baseURL!, false);
       await page.goto(`/join/${invite_token}`);
-      await expect(page.getByPlaceholder('Email address')).toBeVisible();
+      await expect(page.getByLabel('Email address')).toBeVisible();
       await check('join, signed out', page.locator('body'));
       await asGuest(page, baseURL!, true);
       await page.goto(`/join/${invite_token}`);
+      await expect(page.getByRole('button', { name: 'Join as someone new' })).toBeVisible();
+      await check('join, picking a seat', page.locator('body'));
+      await page.getByRole('button', { name: 'Join as someone new' }).click();
       await expect(page.getByLabel('Display name')).toBeVisible();
-      await check('join, signed in', page.locator('body'));
+      await check('join, as someone new', page.locator('body'));
+    });
+
+    test('phone scan page', async ({ page, api, group, baseURL }) => {
+      expect(group.id).toBeTruthy();
+      const { handoff_path } = await api.call<{ handoff_path: string }>('POST', '/receipt-handoffs');
+      await asGuest(page, baseURL!, false);
+      await page.goto(handoff_path);
+      await expect(page.getByRole('button', { name: 'Choose from library' })).toBeVisible();
+      await check('phone scan', page.locator('body'));
     });
 
     test('shared expense page', async ({ page, api, group, baseURL }) => {
@@ -81,21 +93,22 @@ test.describe('360px wide', () => {
       };
       await asGuest(page, baseURL!, false);
       await open();
-      await page.getByRole('tab', { name: 'Create account' }).click();
+      await page.getByRole('button', { name: 'Sign up', exact: true }).click();
       await check('shared expense, signed out', page.locator('body'));
       const guest = await asGuest(page, baseURL!, true);
       await open();
       await check('shared expense, choosing a seat', page.locator('body'));
-      await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
-      await open();
-      await page.getByText('Pho bo tai').click();
+      // Joining makes a member, who stays on the receipt to claim.
+      await page.getByRole('button', { name: /^I’m new, join as/ }).click();
+      await expect(page.getByRole('region', { name: 'Your share' })).toBeVisible();
+      // The guest is a second Alex Tester: find their own circle.
+      const { viewer_member_id } = await guest.call<{ viewer_member_id: string }>('GET', `/shared/${share_token}`);
+      await page.locator(`.ei-item:has-text("Pho bo tai") [data-demo="ei-claim-${viewer_member_id}"]`).click();
       await check('shared expense, staged claim', page.locator('body'));
       const claimed = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`));
-      await page.locator('.claim-save-bar').getByRole('button', { name: 'Save', exact: true }).click();
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
       expect((await claimed).ok()).toBe(true);
-      await open();
       await page.getByRole('button', { name: /^Pay Alex/ }).click();
-      await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
       await page.locator('.ei-qty').click();
       await check('shared expense, claimed', page.locator('body'));
     });
