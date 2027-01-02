@@ -191,8 +191,9 @@ test('signing up from an invite lands back on the invite, even after a reload', 
   await expect(codeHeading(page)).toBeVisible();
 
   await enterCode(page, await lastCode(page.request, email));
-  await expect(page.getByLabel('Display name')).toHaveValue('Sam Signup');
   await expect(page).toHaveURL(new RegExp(`${path}$`));
+  await page.getByRole('button', { name: 'Join as someone new' }).click();
+  await expect(page.getByLabel('Display name')).toHaveValue('Sam Signup');
   await page.getByRole('button', { name: 'Join group' }).click();
   await expect(page).toHaveURL(`${codesURL}/`);
 });
