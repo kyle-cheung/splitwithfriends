@@ -5,6 +5,7 @@
   import GlassSegmentedControl from '../glass/GlassSegmentedControl.svelte';
   import GlassSurface from '../glass/GlassSurface.svelte';
   import LegalLinks from '../LegalLinks.svelte';
+  import LogoMark from '../LogoMark.svelte';
   import PhoneDemo from './PhoneDemo.svelte';
   import { createLandingDemoStore } from '../../landing/demoStore.svelte';
   import { SCENARIOS, type LandingScenarioId } from '../../landing/scenarios';
@@ -629,9 +630,9 @@
         {/if}
       </div>
 
-      <!-- Minimal Top Bar: static serif wordmark + quiet Sign in -->
+      <!-- Minimal Top Bar: logo mark, serif wordmark, quiet Sign in -->
       <header class="landing-top">
-        <span class="landing-wordmark">Receipt Club</span>
+        <span class="landing-wordmark"><LogoMark />Receipt Club</span>
         <button
           type="button"
           class="landing-signin"
@@ -1018,6 +1019,9 @@
   }
 
   .landing-wordmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
     font-family: var(--font-serif);
     font-size: clamp(26px, calc(var(--u) * 36), 44px);
     font-weight: 400;

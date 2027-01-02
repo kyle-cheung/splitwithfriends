@@ -1,29 +1,45 @@
 :root {
   /* Surfaces */
   --bg-canvas: #ffffff;
+  --bg-cream: #faf3eb; /* Sign-in and join pages only */
+  --bg-accent-soft: #fadcba; /* Peach, for small warm fills */
+  --bg-panel: #ffffff; /* Right-hand panels */
   --bg-sidebar: #f7f8fa;
   --bg-subtle: #f3f4f6;
   --bg-hover: #eef0f3;
-  --bg-selected: #eff6ff;
+  --bg-selected: #eef0fc;
   --bg-elevated: #ffffff;
 
   /* Borders */
   --border-hairline: #e5e7eb;
   --border-subtle: #f0f1f3;
   --border-strong: #d1d5db;
-  --border-selected: #dbeafe;
+  --border-selected: #d3d8f7;
+  --accent-ink: #2030c8;
+  --accent-border: #b8bff2;
+  --accent-border-strong: #8d98ea;
 
   /* Typography / Ink */
   --ink-primary: #111827;
   --ink-secondary: #4b5563;
-  --ink-muted: #9ca3af;
+  --ink-muted: #8b919d;
   --ink-inverse: #ffffff;
 
   /* Actions & Focus */
-  --action-primary: #111827;
-  --action-primary-hover: #1f2937;
-  --focus-ring: #2563eb;
-  --focus-ring-soft: rgba(37, 99, 235, 0.14);
+  --action-primary: #2030c8;
+  --action-primary-hover: #1825a0;
+  --action-primary-rgb: 32 48 200; /* The primary colour as channels, for the glass button */
+  --action-hover-brightness: 0.82;
+  --action-disabled-bg: rgba(17, 24, 39, 0.07);
+  --action-disabled-ink: #7b818d;
+  --action-disabled-opacity: 1;
+  --action-disabled-rim: 0;
+  /* A picked option that is not the main button */
+  --chosen-bg: #eef0fc;
+  --chosen-border: #b8bff2;
+  --chosen-ink: #2030c8;
+  --focus-ring: #2030c8;
+  --focus-ring-soft: rgba(32, 48, 200, 0.14);
 
   /* Semantic Status */
   --pos-ink: #059669;
@@ -34,9 +50,9 @@
   --neg-bg: #fff1f2;
   --neg-border: #fecdd3;
 
-  --warn-ink: #d97706;
-  --warn-bg: #fffbeb;
-  --warn-border: #fde68a;
+  --warn-ink: #b83a12;
+  --warn-bg: #fff1ea;
+  --warn-border: #fbcbb5;
 
   /* Fonts */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;

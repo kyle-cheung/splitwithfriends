@@ -1209,7 +1209,7 @@
     height: 100%;
     display: flex;
     flex-direction: column;
-    background: #fafbfc;
+    background: var(--bg-panel);
     color: var(--ink-primary);
   }
 

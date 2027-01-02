@@ -1036,7 +1036,7 @@
     border-color: var(--focus-ring);
     box-shadow:
       0 0 0 3px var(--focus-ring-soft),
-      0 4px 16px -4px rgba(37, 99, 235, 0.14);
+      0 4px 16px -4px var(--focus-ring-soft);
   }
 
   .qa-main-row.has-error {
@@ -1130,7 +1130,13 @@
   }
 
   .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger.open),
-  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible),
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible) {
+    background: var(--bg-hover);
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--focus-ring-soft);
+    color: var(--ink-primary);
+  }
+
   .qa-amount-wrap :global(.qa-currency-trigger .ps-label) {
     display: none;
   }

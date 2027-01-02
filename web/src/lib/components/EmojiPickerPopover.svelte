@@ -402,7 +402,7 @@
 
   :global(.ep-search-wrap:focus-within) {
     background: var(--bg-canvas, #ffffff);
-    border-color: var(--focus-ring, #2563eb);
+    border-color: var(--focus-ring);
     box-shadow: 0 0 0 2.5px var(--focus-ring-soft, rgba(37, 99, 235, 0.14));
   }
 
@@ -500,7 +500,7 @@
 
   :global(.ep-auto-btn:focus-visible) {
     outline: none;
-    border-color: var(--focus-ring, #2563eb);
+    border-color: var(--focus-ring);
     box-shadow: 0 0 0 2.5px var(--focus-ring-soft, rgba(37, 99, 235, 0.14));
   }
 
@@ -539,8 +539,8 @@
     gap: 8px;
     padding: 6px 9px;
     border-radius: var(--radius-sm, 6px);
-    border: 1px solid var(--border-selected, #dbeafe);
-    background: var(--bg-selected, #eff6ff);
+    border: 1px solid var(--border-selected);
+    background: var(--bg-selected);
     color: var(--ink-primary, #111827);
     font-size: 12.5px;
     font-weight: 500;
@@ -551,7 +551,7 @@
   }
 
   :global(.ep-custom-use:hover) {
-    border-color: var(--focus-ring, #2563eb);
+    border-color: var(--focus-ring);
   }
 
   :global(.ep-custom-emoji) {
@@ -611,12 +611,12 @@
 
   :global(.ep-cell:focus-visible) {
     outline: none;
-    box-shadow: inset 0 0 0 1.5px var(--focus-ring, #2563eb);
+    box-shadow: inset 0 0 0 1.5px var(--focus-ring);
   }
 
   :global(.ep-cell.selected) {
-    background: var(--bg-selected, #eff6ff);
-    box-shadow: inset 0 0 0 1.5px var(--focus-ring, #2563eb);
+    background: var(--bg-selected);
+    box-shadow: inset 0 0 0 1.5px var(--focus-ring);
   }
 
   :global(.ep-cell.auto-active) {

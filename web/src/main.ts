@@ -1,5 +1,6 @@
 import { mount } from 'svelte';
 import './styles/tokens.css';
+import './styles/landing-tokens.css';
 import './styles/global.css';
 import './styles/touch.css';
 import App from './App.svelte';

@@ -612,7 +612,7 @@
     display: flex;
     flex-direction: column;
     background: #ffffff;
-    border: 1px solid #e5e7eb;
+    border: 1px solid var(--border-hairline);
     border-radius: 8px;
     padding: 4px;
     box-shadow:
@@ -710,7 +710,7 @@
   }
 
   :global(.ps-option.highlighted) {
-    background: #f3f4f6;
+    background: var(--bg-subtle);
   }
 
   :global(.ps-option.selected) {

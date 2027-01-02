@@ -662,6 +662,13 @@
   }
 
   .sidebar {
+    /* The one warm surface in the app: everything inside takes warm versions of the neutral colours */
+    --bg-sidebar: #fdfaf6;
+    --bg-subtle: #f7f0e7;
+    --bg-hover: #f7f0e7;
+    --border-hairline: #f0e8de;
+    --border-strong: #ddd2c5;
+    --ink-muted: #858490;
     width: var(--sidebar-width);
     flex-shrink: 0;
     height: 100%;
@@ -1059,7 +1066,7 @@
     width: 26px;
     height: 26px;
     border-radius: var(--radius-full);
-    background: var(--bg-canvas);
+    background: var(--bg-accent-soft);
     border: 1px solid var(--border-hairline);
     color: var(--ink-primary);
     font-size: 10.5px;

@@ -1,16 +1,17 @@
 <script lang="ts">
+  import LogoMark from './LogoMark.svelte';
   import { tick, untrack } from 'svelte';
   import GlassButton from './glass/GlassButton.svelte';
   import GlassSurface from './glass/GlassSurface.svelte';
   import GoogleContinueButton from './GoogleContinueButton.svelte';
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
+  import PaperBackdrop from './PaperBackdrop.svelte';
   import PopoverSelect from './PopoverSelect.svelte';
   import SignupCodeStep from './SignupCodeStep.svelte';
   import TurnstileCheck from './TurnstileCheck.svelte';
   import { CURRENCY_OPTIONS } from '../currency';
   import { detectHomeCurrency } from '../detectCurrency';
-  import { attachPaperGrain } from '../landing/grain';
   import { readPendingSignup } from '../pendingSignup';
   import { signupErrorMessage } from '../signupErrors';
   import { appState, extractErrorMessage } from '../stores/app.svelte';
@@ -171,10 +172,7 @@
 
 <div class="auth-shell {embedded ? 'embedded' : ''} {frameless ? 'frameless' : ''}">
   {#if !embedded && !frameless}
-    <!-- The landing page's paper, so the glass has something to catch -->
-    <div class="auth-paper" aria-hidden="true">
-      <canvas {@attach (canvas) => attachPaperGrain(canvas)}></canvas>
-    </div>
+    <PaperBackdrop />
   {/if}
   {#if !embedded && !frameless && onBackToLanding}
     <button
@@ -192,7 +190,7 @@
     {#if !embedded && !frameless}
       <div class={['auth-head', codeStepVisible && 'mark-only']}>
         <span class="auth-mark" aria-hidden="true">
-          <Icon name="receipt" size={18} strokeWidth={2.05} />
+          <LogoMark />
         </span>
         {#if !codeStepVisible}
           <h1 class="auth-title">{headingText}</h1>
@@ -424,32 +422,7 @@
     align-items: center;
     justify-content: center;
     padding: 40px 20px;
-    background: #eef0f3;
-  }
-
-  /* Landing page paper: its dinner tint and grain, both softened, with the glow behind the form */
-  .auth-paper,
-  .auth-paper canvas {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-  }
-
-  .auth-paper::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    opacity: 0.6;
-    background:
-      radial-gradient(var(--glow-width, 54%) 68% at 50% 56%, #f4d3b0 0%, rgba(244, 211, 176, 0) 72%),
-      radial-gradient(95% 110% at 50% 36%, #fdf9f3 0%, #f6eee4 54%, #ecdcc9 100%);
-  }
-
-  .auth-paper canvas {
-    opacity: 0.6;
-    image-rendering: pixelated;
+    background: var(--bg-cream);
   }
 
   .auth-shell.embedded {
@@ -531,18 +504,9 @@
   }
 
   .auth-mark {
-    width: 42px;
-    height: 42px;
-    border-radius: 11px;
-    background: var(--action-primary);
-    color: var(--ink-inverse);
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     margin-bottom: 18px;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.16),
-      0 6px 16px -6px rgba(17, 24, 39, 0.35);
+    font-size: 46px;
   }
 
   .auth-title {
@@ -752,17 +716,7 @@
     }
   }
 
-  @media (forced-colors: active) {
-    .auth-paper {
-      display: none;
-    }
-  }
-
   @media (max-width: 767px) {
-    .auth-paper {
-      --glow-width: 105%;
-    }
-
     .auth-back-top {
       top: 14px;
       left: 12px;

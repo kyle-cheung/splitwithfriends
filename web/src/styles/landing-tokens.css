@@ -1,0 +1,29 @@
+/*
+ * The landing and How it works pages, and the demo phone inside them, keep the neutral colours the app had before the
+ * brand palette. Set on the root so menus portaled to <body> match. Delete this file to bring them onto tokens.css.
+ */
+:root:has(.landing-root, .how) {
+  --bg-selected: #eff6ff;
+  --border-selected: #dbeafe;
+  --ink-muted: #9ca3af;
+  --action-primary: #111827;
+  --action-primary-hover: #1f2937;
+  --focus-ring: #2563eb;
+  --focus-ring-soft: rgba(37, 99, 235, 0.14);
+  --warn-ink: #d97706;
+  --warn-bg: #fffbeb;
+  --warn-border: #fde68a;
+  --bg-panel: #fafbfc;
+  --accent-ink: #1d4ed8;
+  --accent-border: #bfdbfe;
+  --accent-border-strong: #93c5fd;
+  --action-primary-rgb: 17 24 39;
+  --action-hover-brightness: 1.13;
+  --action-disabled-bg: var(--action-primary);
+  --action-disabled-ink: var(--ink-inverse);
+  --action-disabled-opacity: 0.55;
+  --action-disabled-rim: 1;
+  --chosen-bg: var(--action-primary);
+  --chosen-border: var(--action-primary);
+  --chosen-ink: var(--ink-inverse);
+}

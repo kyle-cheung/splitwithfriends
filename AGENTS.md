@@ -34,7 +34,7 @@ Read only the doc(s) relevant to your task instead of loading the entire reposit
 | Server bootstrap, middleware, DB schema, migrations, Railway deploy | [`docs/architecture.md`](docs/architecture.md) | `cmd/server/main.go`, `internal/config/config.go`, `internal/api/router.go`, `internal/store/db.go`, `internal/store/migrations/`, `internal/store/audit.go`, `Dockerfile`, `railway.toml` |
 | Currencies, split math, balances, settlements, seat claiming & backfill | [`docs/financial-model.md`](docs/financial-model.md) | `internal/domain/currency.go`, `internal/split/split.go`, `internal/split/ledger.go`, `internal/store/expenses.go`, `internal/store/settlements.go`, `internal/store/invites.go`, `web/src/lib/currency.ts` |
 | Auth (sessions/CSRF vs Bearer tokens), scopes, rate limits, security hardening, `/api/v1` routes & error codes | [`docs/api-and-security.md`](docs/api-and-security.md) | `internal/auth/auth.go`, `internal/api/middleware.go`, `internal/api/idempotency.go`, `internal/api/errors.go`, `internal/api/*_handlers.go`, `internal/api/openapi.go` |
-| Svelte 5 UI, Linear Light tokens, `PopoverSelect`, shortcuts, payment helpers, mobile sheets & Back button, Landing Page & phone demo | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/components/landing/`, `web/src/lib/landing/`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/components/Sheet.svelte`, `web/src/lib/overlays/`, `web/src/lib/payments.ts`, `web/e2e/`, `web/src/lib/components/SettleModal.svelte`, `web/src/lib/components/ExpenseChangeHistory.svelte`, `web/src/lib/time.ts` |
+| Svelte 5 UI, design system (palette, colour rules, tokens), `PopoverSelect`, shortcuts, payment helpers, mobile sheets & Back button, Landing Page & phone demo | [`docs/frontend-and-ux.md`](docs/frontend-and-ux.md) | `web/src/App.svelte`, `web/src/lib/components/landing/`, `web/src/lib/landing/`, `web/src/lib/stores/app.svelte.ts`, `web/src/styles/tokens.css`, `web/src/styles/landing-tokens.css`, `web/src/lib/components/LogoMark.svelte`, `web/src/lib/components/PopoverSelect.svelte`, `web/src/lib/components/Sheet.svelte`, `web/src/lib/overlays/`, `web/src/lib/payments.ts`, `web/e2e/`, `web/src/lib/components/SettleModal.svelte`, `web/src/lib/components/ExpenseChangeHistory.svelte`, `web/src/lib/time.ts` |
 
 ## Non-Negotiable Invariants
 
@@ -54,6 +54,7 @@ Read only the doc(s) relevant to your task instead of loading the entire reposit
    - **Zero native `<select>` elements** anywhere in `web/src/` — always use `PopoverSelect.svelte`.
    - Use natural **Arrow keys (`↑`/`↓`)** for table navigation — **no `J`/`K` shortcuts**.
    - **No expense categories** and **no top KPI summary banner** above the expense table.
+   - **Colours come from tokens**, never hex values in a component, and follow the [colour rules](docs/frontend-and-ux.md#design-system). Solid blue is only for the main button and whatever is open or focused.
    - Enforce `group.available_currencies` in pickers and backend store validation.
 
 ## Testing Discipline (No Redundant or Code-Restating Tests)

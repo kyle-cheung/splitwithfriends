@@ -565,7 +565,7 @@ test.describe('on desktop', () => {
 
     await colHead(item, 1).click();
     await expect(colHead(item, 1)).toHaveClass(/irg-col--full/);
-    await expect(colHead(item, 1)).toHaveCSS('background-color', 'rgb(239, 246, 255)');
+    await expect(colHead(item, 1)).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 
     // Scroll the single matrix container horizontally and assert header 8 aligns with Jay's unit 8 pip.
     const scroller = item.locator('.irg-matrix-scroll');

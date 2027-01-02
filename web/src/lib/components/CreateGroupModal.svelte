@@ -1006,7 +1006,7 @@
   }
 
   .cur-tag[aria-pressed='true']:hover:not(:disabled) {
-    border-color: #93c5fd;
+    border-color: var(--accent-border-strong);
     background: var(--border-selected);
   }
 

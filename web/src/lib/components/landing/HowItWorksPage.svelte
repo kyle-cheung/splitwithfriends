@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import GlassButton from '../glass/GlassButton.svelte';
+  import LogoMark from '../LogoMark.svelte';
   import LegalLinks from '../LegalLinks.svelte';
   import {
     FAQ_TITLE,
@@ -34,7 +35,7 @@
   <div class="how-inner">
     <header class="how-top">
       <a class="how-wordmark" href="/" onclick={(e) => interceptLinkClick(e, onNavigateHome)}>
-        {LEGAL_CONFIG.productName}
+        <LogoMark />{LEGAL_CONFIG.productName}
       </a>
       <a
         class="how-signin"
@@ -108,6 +109,9 @@
   }
 
   .how-wordmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
     font-family: var(--font-serif);
     font-size: 34px;
     line-height: 1;

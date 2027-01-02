@@ -396,3 +396,23 @@ test('a foreign expense can be settled in the group currency from one row', asyn
   expect(sent).toMatchObject({ settle_currency: 'CAD', settle_amount_minor: 3289 });
   expect(total(sent.splits)).toBe(3289);
 });
+
+test.describe('desktop bar', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: false });
+
+  test('the currency menu opens under its button, which stays visible', async ({ page, group }) => {
+    expect(group.id).toBeTruthy();
+    await openApp(page);
+    const trigger = page.getByRole('button', { name: /^Expense currency/ });
+    await trigger.click();
+    const menu = page.getByRole('listbox');
+    await expect(menu).toBeVisible();
+    await expect(trigger).toBeVisible();
+    const [button, list] = [(await trigger.boundingBox())!, (await menu.boundingBox())!];
+    expect(list.x).toBeLessThan(button.x + button.width);
+    expect(list.x + list.width).toBeGreaterThan(button.x);
+    expect(list.y).toBeGreaterThanOrEqual(button.y + button.height - 1);
+    await menu.getByRole('option', { name: /USD/ }).click();
+    await expect(page.getByRole('button', { name: 'Expense currency (USD)' })).toBeVisible();
+  });
+});

@@ -1894,11 +1894,11 @@
   }
 
   .et-row.selected:hover {
-    background: #e8f1fe;
+    background: #e5e8fa;
   }
 
   .et-row.inspected {
-    background: #f4f6f9;
+    background: #f3f4fd;
     box-shadow: inset 2px 0 0 var(--action-primary);
   }
 
@@ -2568,7 +2568,7 @@
   }
 
   .et-share-label.tone-warn {
-    color: var(--warn-ink);
+    color: var(--neg-ink);
   }
 
   /* Compact interactive [S] keycap button (1:1 visual language & glide motion with .et-kbd) */

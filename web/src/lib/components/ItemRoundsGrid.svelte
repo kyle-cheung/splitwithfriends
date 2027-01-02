@@ -533,9 +533,9 @@
     --irg-neg: var(--neg, var(--neg-ink, #e11d48));
     --irg-neg-line: var(--neg-line, var(--neg-border, #fecdd3));
     --irg-neg-bg: var(--neg-bg, #fff1f2);
-    --irg-accent: var(--accent, var(--focus-ring, #2563eb));
-    --irg-accent-soft: var(--accent-soft, var(--bg-selected, #eff6ff));
-    --irg-accent-ring: var(--accent-ring, var(--border-selected, #dbeafe));
+    --irg-accent: var(--accent, var(--focus-ring));
+    --irg-accent-soft: var(--accent-soft, var(--bg-selected));
+    --irg-accent-ring: var(--accent-ring, var(--border-selected));
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
@@ -565,7 +565,7 @@
   }
   :where(.irg button:focus-visible),
   :where(.irg input:focus-visible) {
-    outline: 2px solid var(--focus-ring, #2563eb);
+    outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
   }
   @keyframes irgExpand {
