@@ -2466,7 +2466,7 @@
     flex-shrink: 0;
     height: 100%;
     border-left: 1px solid var(--border-hairline);
-    background: #fafbfc;
+    background: var(--bg-panel);
     overflow: hidden;
     display: flex;
     flex-direction: column;

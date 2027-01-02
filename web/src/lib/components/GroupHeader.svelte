@@ -1421,7 +1421,7 @@
 
   :global(.gh-panel .pop-chip-x:hover) {
     opacity: 1;
-    background: rgba(37, 99, 235, 0.12);
+    background: var(--focus-ring-soft);
   }
 
   :global(.gh-panel .pop-segmented) {
@@ -1585,9 +1585,9 @@
     font-weight: 500;
     padding: 0 5px;
     border-radius: var(--radius-xs);
-    background: var(--warn-bg);
-    border: 1px solid var(--warn-border);
-    color: var(--warn-ink);
+    background: var(--neg-bg);
+    border: 1px solid var(--neg-border);
+    color: var(--neg-ink);
     line-height: 1.5;
   }
 

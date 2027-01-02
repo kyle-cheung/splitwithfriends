@@ -187,8 +187,8 @@
     height: 20px;
     padding: 0 5px;
     border-radius: var(--radius-xs);
-    background: var(--action-primary);
-    color: var(--ink-inverse);
+    background: var(--chosen-bg);
+    color: var(--chosen-ink);
     font-size: 11px;
   }
 

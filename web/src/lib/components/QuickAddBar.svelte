@@ -1384,7 +1384,7 @@
     border-color: var(--focus-ring);
     box-shadow:
       0 0 0 3px var(--focus-ring-soft),
-      0 4px 16px -4px rgba(37, 99, 235, 0.14);
+      0 4px 16px -4px var(--focus-ring-soft);
   }
 
   .qa-main-row.has-error {

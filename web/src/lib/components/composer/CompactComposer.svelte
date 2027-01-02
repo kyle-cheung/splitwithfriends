@@ -8,6 +8,7 @@
   import { amountPlaceholder, getCurrencyInfo } from '../../currency';
   import type { SplitEditor } from '../../splitEditor.svelte';
   import type { DefaultSplitType } from '../../types';
+  import GlassButton from '../glass/GlassButton.svelte';
   import Icon from '../Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from '../PopoverSelect.svelte';
   import ComposerFxRow, { type ComposerFx } from './ComposerFxRow.svelte';
@@ -233,14 +234,11 @@
         </div>
       </div>
 
-      <button
-        type="submit"
-        data-demo="qa-submit"
-        class="btn btn-primary cc-submit"
-        disabled={!canSubmit}
-      >
-        {submitting ? 'Adding...' : 'Add expense'}
-      </button>
+      <div class="cc-submit">
+        <GlassButton type="submit" data-demo="qa-submit" disabled={!canSubmit}>
+          {submitting ? 'Adding...' : 'Add expense'}
+        </GlassButton>
+      </div>
     </div>
 
     {#if choices}
@@ -482,11 +480,14 @@
   }
 
   .cc-submit {
-    width: 100%;
+    --glass-button-radius: 13px;
     height: 48px;
-    border-radius: 13px;
+  }
+
+  .cc-submit :global(button) {
+    width: 100%;
+    height: 100%;
     font-size: 16px;
-    font-weight: 600;
   }
 
   .cc-choices {

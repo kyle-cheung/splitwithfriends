@@ -3938,12 +3938,12 @@
 
   .ei-pill-on {
     background: var(--bg-selected);
-    border-color: #bfdbfe;
-    color: #1d4ed8;
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
   }
 
   button.ei-pill-on:hover {
-    border-color: #93c5fd;
+    border-color: var(--accent-border-strong);
     color: #1e40af;
   }
 

@@ -3,6 +3,7 @@
   import BrandMark from './BrandMark.svelte';
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
+  import PaperBackdrop from './PaperBackdrop.svelte';
   import { api, APIError } from '../api/client';
   import { resolveGroupEmoji } from '../groupEmoji';
   import { appState, extractErrorMessage, getInitials } from '../stores/app.svelte';
@@ -173,6 +174,7 @@
 </script>
 
 <div class="join-shell">
+  <PaperBackdrop />
   <div class="join-container">
     <!-- Subtle brand bar -->
     <div class="join-brand">
@@ -405,7 +407,7 @@
 <style>
   .join-shell {
     min-height: 100%;
-    background: var(--bg-sidebar);
+    background: var(--bg-cream);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -414,6 +416,7 @@
   }
 
   .join-container {
+    position: relative;
     width: 100%;
     max-width: 440px;
     display: flex;

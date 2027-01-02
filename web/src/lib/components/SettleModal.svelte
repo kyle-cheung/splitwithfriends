@@ -1277,9 +1277,9 @@
   }
 
   .sm-pill.active {
-    background: var(--action-primary);
-    border-color: var(--action-primary);
-    color: var(--ink-inverse);
+    background: var(--chosen-bg);
+    border-color: var(--chosen-border);
+    color: var(--chosen-ink);
   }
 
   @media (max-width: 767px) {

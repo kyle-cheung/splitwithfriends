@@ -1,4 +1,4 @@
-<!-- Dark glass primary button: deep ink, with light catching only the rim. The parent sets its height, padding and font size. -->
+<!-- Glass primary button: the primary colour, with light catching only the rim. The parent sets its height, padding and font size, and `--glass-button-radius` if it is not a capsule. -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
@@ -29,31 +29,42 @@
     );
     position: relative;
     padding: 0 20px;
-    border-radius: 999px;
-    color: #ffffff;
+    border-radius: var(--glass-button-radius, 999px);
+    color: var(--ink-inverse);
     font-weight: 600;
     letter-spacing: -0.012em;
     white-space: nowrap;
-    background: rgba(17, 24, 39, 0.92);
+    background: rgb(var(--action-primary-rgb) / 0.92);
     box-shadow:
-      0 0 0 0.5px rgba(17, 24, 39, 0.8),
-      0 1px 2px rgba(17, 24, 39, 0.2),
-      0 7px 14px -5px rgba(17, 24, 39, 0.45);
+      0 0 0 0.5px rgb(var(--action-primary-rgb) / 0.8),
+      0 1px 2px rgb(var(--action-primary-rgb) / 0.2),
+      0 7px 14px -5px rgb(var(--action-primary-rgb) / 0.45);
     transition:
       filter 150ms ease,
       transform 150ms var(--ease-out);
   }
 
-  .glass-button:hover:not(:disabled) {
-    filter: brightness(1.13);
+  /* Phones keep :hover after a tap, which would leave the button dark */
+  @media (hover: hover) {
+    .glass-button:hover:not(:disabled) {
+      filter: brightness(var(--action-hover-brightness));
+    }
   }
 
   .glass-button:active:not(:disabled) {
     transform: scale(0.975);
   }
 
+  .glass-button:disabled {
+    --glass-rim-opacity: var(--action-disabled-rim);
+    background: var(--action-disabled-bg);
+    color: var(--action-disabled-ink);
+    opacity: var(--action-disabled-opacity);
+    box-shadow: none;
+  }
+
   @media (prefers-reduced-transparency: reduce) {
-    .glass-button {
+    .glass-button:not(:disabled) {
       background: var(--action-primary);
     }
   }

@@ -149,6 +149,14 @@ kbd {
   border-color: var(--action-primary-hover);
 }
 
+/* Nothing to do yet: it turns blue once it can be pressed */
+.btn-primary:disabled {
+  background: var(--action-disabled-bg);
+  color: var(--action-disabled-ink);
+  opacity: var(--action-disabled-opacity);
+  border-color: transparent;
+}
+
 .btn-ghost {
   background: transparent;
   border-color: transparent;
