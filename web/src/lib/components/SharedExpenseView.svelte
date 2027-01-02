@@ -302,6 +302,8 @@
     try {
       const res = await api.shared.join(activeToken, seatId ? { member_id: seatId } : { display_name: currentUser.name });
       if (token !== activeToken) return;
+      // A preview requested before joining still says there's no seat: drop it.
+      reqSeq += 1;
       lastRefreshAt = Date.now();
       shared = res;
     } catch (err) {

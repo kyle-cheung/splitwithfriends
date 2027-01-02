@@ -11,7 +11,7 @@
   --bg-hover: #eef0f3;
   --bg-selected: #eef0fc;
   --bg-elevated: #ffffff;
-  --bg-paper-bar: rgba(253, 248, 241, 0.9); /* A bar pinned over the paper on link pages */
+  --bg-paper-bar: rgba(253, 248, 241, 0.97); /* A bar pinned over the paper on link pages */
 
   /* Borders */
   --border-hairline: #e5e7eb;
