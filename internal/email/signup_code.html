@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light">
+<meta name="format-detection" content="telephone=no,date=no,address=no,email=no,url=no">
+<title>{{.Subject}}</title>
+<!--[if !mso]><!--><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif&amp;family=Inter:wght@400;500&amp;family=JetBrains+Mono:wght@600&amp;display=swap"><!--<![endif]-->
+<style>:root{color-scheme:light only}</style>
+</head>
+<body style="margin:0;padding:0;background-color:#faf3eb">
+<div style="display:none;max-height:0;overflow:hidden">{{.Expiry}}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#faf3eb" style="background-color:#faf3eb;background-image:radial-gradient(70% 43% at 50% 56%,#f5dfc6 0%,rgba(245,223,198,0) 100%)">
+<tr><td align="center" style="padding:32px 20px 36px">
+<img src="{{.BaseURL}}/email/logo.png" width="140" height="32" alt="Receipt Club" style="display:block;border:0;font:400 18px/32px Georgia,serif;color:#111827">
+<table role="presentation" width="360" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:360px;margin-top:20px">
+<tr><td colspan="2" align="center" bgcolor="#ffffff" style="background-color:#ffffff;padding:26px 24px 22px">
+<div style="font:400 32px/36px 'Instrument Serif',Georgia,serif;letter-spacing:-0.48px;color:#111827">Your verification code</div>
+<div style="padding-top:8px;font:400 14px/21px Inter,-apple-system,'Segoe UI',Arial,sans-serif;color:#4b5563">Enter this code to finish creating your account.</div>
+</td></tr>
+<tr><td colspan="2" align="center" bgcolor="#ffffff" style="background-color:#ffffff;border-top:1px dashed #e5e7eb;padding:22px 0 22px 5px;font:600 42px/50px 'JetBrains Mono',Menlo,Consolas,'Courier New',monospace;letter-spacing:5px;color:#111827"><span style="-webkit-user-select:all;user-select:all">{{.Code}}</span></td></tr>
+<tr><td bgcolor="#ffffff" style="background-color:#ffffff;border-top:1px dashed #e5e7eb;padding:11px 0 19px 22px;font:500 14px/20px Inter,-apple-system,'Segoe UI',Arial,sans-serif;color:#111827">Expires in</td>
+<td align="right" bgcolor="#ffffff" style="background-color:#ffffff;border-top:1px dashed #e5e7eb;padding:11px 22px 19px 0;font:600 13px/20px 'JetBrains Mono',Menlo,Consolas,'Courier New',monospace;color:#111827">10 minutes</td></tr>
+<tr><td colspan="2" style="font-size:0;line-height:0"><img src="{{.BaseURL}}/email/receipt-edge.png" width="360" alt="" style="display:block;border:0;width:100%;height:auto"></td></tr>
+</table>
+<table role="presentation" width="300" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:300px">
+<tr><td align="center" style="padding-top:4px;font:400 13px/20px Inter,-apple-system,'Segoe UI',Arial,sans-serif;color:#4b5563">{{.Ignore}}</td></tr>
+<tr><td align="center" style="padding-top:28px;font:400 12px/20px Inter,-apple-system,'Segoe UI',Arial,sans-serif;color:#4b5563"><a href="{{.BaseURL}}/terms" style="color:#4b5563;text-decoration:none">Terms</a> &nbsp;&nbsp;&nbsp;&nbsp; <a href="{{.BaseURL}}/privacy" style="color:#4b5563;text-decoration:none">Privacy</a></td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>
