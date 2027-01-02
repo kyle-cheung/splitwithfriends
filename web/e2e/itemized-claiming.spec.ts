@@ -306,23 +306,28 @@ test.describe('on mobile', () => {
     const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
     const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.42' } });
     const guest = new Api(context.request, baseURL!);
-    await guest.register();
-    await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Maya' });
+    await guest.call('POST', '/auth/register', {
+      name: 'Maya',
+      email: `maya-${crypto.randomUUID()}@example.com`,
+      password: 'password123!',
+    });
 
     const page = await context.newPage();
     await page.goto('/privacy');
     await page.goto(`/e/${share_token}`);
+    await page.getByRole('button', { name: 'I’m new, join as Maya' }).click();
     await expect(page.getByText('Pho bo tai')).toBeVisible();
     await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
     const mayaAmt = page.locator('.ei-person').filter({ hasText: 'Maya' }).locator('.ei-amt');
     await expect(mayaAmt).toHaveText('CA$0.00');
-    await expect(page.locator('.se-f-amt')).toHaveText('CA$0.00');
+    const share = page.getByRole('region', { name: 'Your share' });
+    await expect(share.locator('.share-amt')).toHaveText('CA$0.00');
 
     // Qty 1 keeps the whole-row tap (including the right-side check circle).
     const pho = itemRow(page, 'Pho bo tai');
     await pho.locator('.ei-sc-check').click();
     await expect(mayaAmt).toHaveText('CA$29.00');
-    await expect(page.locator('.claim-save-bar')).toContainText('1 unsaved change');
+    await expect(share).toContainText('1 unsaved change');
 
     // Qty 2 walks one unit at a time from Maya's own circle.
     const bia = itemRow(page, 'Bia hoi');
@@ -356,18 +361,18 @@ test.describe('on mobile', () => {
     const saved = page.waitForResponse(
       (r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`),
     );
-    await page.locator('.claim-save-bar').getByRole('button', { name: 'Save', exact: true }).click();
+    await share.getByRole('button', { name: 'Save', exact: true }).click();
     expect((await saved).ok()).toBe(true);
-    await expect(page.locator('.claim-save-bar')).toBeHidden();
+    await expect(share.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
     await expect(mayaAmt).toHaveText('CA$50.00');
-    await expect(page.locator('.se-f-amt')).toHaveText('CA$50.00');
+    await expect(share.locator('.share-amt')).toHaveText('CA$50.00');
 
-    await page.reload();
-    await expect(page.getByText('Pho bo tai')).toBeVisible();
-    await expectChip(circle(itemRow(page, 'Bia hoi'), 'Maya'), '2', true);
-    await expect(page.locator('.se-f-amt')).toHaveText('CA$50.00');
-    await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
-    await expect(mayaAmt).toHaveText('CA$50.00');
+    // Saved for real: Maya is a member now, so she can read the expense from the group.
+    const stored = await guest.call<{ summary: { members: { member_id: string; total_minor: number }[] }; viewer_member_id: string }>(
+      'GET',
+      `/expenses/${id}/itemized`,
+    );
+    expect(stored.summary.members.find((m) => m.member_id === stored.viewer_member_id)?.total_minor).toBe(5000);
     await context.close();
   });
 });
