@@ -104,94 +104,12 @@ func (s *Store) JoinGroupClaimSeat(ctx context.Context, token, userID, memberID 
 		return nil, nil, ErrAlreadyMember
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
-	nowStr := formatGroupTime(now)
-
-	targetMemberID := memberID
-	if existingID != "" && existingScope == domain.MemberAccessScopeExpenseOnly {
-		if existingID == memberID {
-			if _, err := tx.ExecContext(
-				ctx,
-				`UPDATE group_members
-				 SET access_scope = 'group', claimed_at = COALESCE(claimed_at, ?)
-				 WHERE id = ? AND group_id = ?`,
-				nowStr,
-				existingID,
-				group.ID,
-			); err != nil {
-				return nil, nil, fmt.Errorf("upgrade expense_only member scope: %w", err)
-			}
-			targetMemberID = existingID
-		} else {
-			// Verify target placeholder seat exists and is unclaimed.
-			var placeholderCount int
-			if err := tx.QueryRowContext(
-				ctx,
-				`SELECT COUNT(1) FROM group_members WHERE id = ? AND group_id = ? AND user_id IS NULL`,
-				memberID,
-				group.ID,
-			).Scan(&placeholderCount); err != nil {
-				return nil, nil, fmt.Errorf("check placeholder seat: %w", err)
-			}
-			if placeholderCount == 0 {
-				return nil, nil, ErrSeatAlreadyClaimed
-			}
-
-			// Safely merge expense_only seat into target placeholder if no conflicting splits/claims exist;
-			// otherwise return an explicit conflict error instead of silently leaving the placeholder unclaimed.
-			merged, err := tryMergeExpenseOnlySeatTx(ctx, tx, existingID, memberID)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !merged {
-				return nil, nil, ErrSeatMergeConflict
-			}
-			res, err := tx.ExecContext(
-				ctx,
-				`UPDATE group_members
-				 SET user_id = ?, claimed_at = ?, access_scope = 'group'
-				 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
-				userID,
-				nowStr,
-				memberID,
-				group.ID,
-			)
-			if err != nil {
-				return nil, nil, fmt.Errorf("claim placeholder seat after merge: %w", err)
-			}
-			affected, err := res.RowsAffected()
-			if err != nil {
-				return nil, nil, fmt.Errorf("check claimed seat rows: %w", err)
-			}
-			if affected == 0 {
-				return nil, nil, ErrSeatAlreadyClaimed
-			}
-			targetMemberID = memberID
-		}
-	} else {
-		res, err := tx.ExecContext(
-			ctx,
-			`UPDATE group_members
-			 SET user_id = ?, claimed_at = ?, access_scope = 'group'
-			 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
-			userID,
-			nowStr,
-			memberID,
-			group.ID,
-		)
-		if err != nil {
-			return nil, nil, fmt.Errorf("claim placeholder seat: %w", err)
-		}
-		affected, err := res.RowsAffected()
-		if err != nil {
-			return nil, nil, fmt.Errorf("check claimed seat rows: %w", err)
-		}
-		if affected == 0 {
-			return nil, nil, ErrSeatAlreadyClaimed
-		}
+	nowStr := formatGroupTime(time.Now().UTC().Truncate(time.Second))
+	if err := claimSeatTx(ctx, tx, group.ID, userID, memberID, existingID, existingScope, nowStr); err != nil {
+		return nil, nil, err
 	}
 
-	member, err := getMemberByIDTx(ctx, tx, group.ID, targetMemberID)
+	member, err := getMemberByIDTx(ctx, tx, group.ID, memberID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reload claimed member: %w", err)
 	}
@@ -245,37 +163,9 @@ func (s *Store) JoinGroupAsNewMember(
 
 	now := time.Now().UTC().Truncate(time.Second)
 	nowStr := formatGroupTime(now)
-	memberID := existingID
-
-	if existingID != "" && existingScope == domain.MemberAccessScopeExpenseOnly {
-		if _, err := tx.ExecContext(
-			ctx,
-			`UPDATE group_members
-			 SET access_scope = 'group', display_name = ?, claimed_at = COALESCE(claimed_at, ?)
-			 WHERE id = ? AND group_id = ?`,
-			displayName,
-			nowStr,
-			existingID,
-			group.ID,
-		); err != nil {
-			return nil, nil, 0, fmt.Errorf("upgrade expense_only member to full group access: %w", err)
-		}
-	} else {
-		memberID = NewID("mem")
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
-			 VALUES (?, ?, ?, ?, ?, 'group', ?, ?)`,
-			memberID,
-			group.ID,
-			userID,
-			displayName,
-			string(domain.MemberRoleMember),
-			nowStr,
-			nowStr,
-		); err != nil {
-			return nil, nil, 0, fmt.Errorf("insert joined member: %w", err)
-		}
+	memberID, err := joinAsNewMemberTx(ctx, tx, group.ID, userID, displayName, existingID, existingScope, nowStr)
+	if err != nil {
+		return nil, nil, 0, err
 	}
 
 	backfilledCount := 0
@@ -340,6 +230,117 @@ func lookupExistingMembershipTx(ctx context.Context, tx *sql.Tx, groupID, userID
 		return "", "", fmt.Errorf("check existing membership: %w", err)
 	}
 	return memberID, domain.MemberAccessScope(scopeRaw), nil
+}
+
+// claimSeatTx gives userID the unclaimed seat memberID with full group access. It is shared by the
+// invite and bill-link joins; callers handle users who are already full members first. A bill-only
+// (expense_only) seat the user already holds is upgraded in place when it is the picked seat, and
+// otherwise merged into the picked seat (ErrSeatMergeConflict when both are on the same expense or
+// settlement). Returns ErrSeatAlreadyClaimed when the seat is taken or not in the group.
+func claimSeatTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	groupID, userID, memberID, existingID string,
+	existingScope domain.MemberAccessScope,
+	nowStr string,
+) error {
+	if existingID != "" && existingScope == domain.MemberAccessScopeExpenseOnly {
+		if existingID == memberID {
+			return upgradeExpenseOnlyMemberTx(ctx, tx, groupID, existingID, "", nowStr)
+		}
+		var placeholderCount int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COUNT(1) FROM group_members WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+			memberID,
+			groupID,
+		).Scan(&placeholderCount); err != nil {
+			return fmt.Errorf("check placeholder seat: %w", err)
+		}
+		if placeholderCount == 0 {
+			return ErrSeatAlreadyClaimed
+		}
+		merged, err := tryMergeExpenseOnlySeatTx(ctx, tx, existingID, memberID)
+		if err != nil {
+			return err
+		}
+		if !merged {
+			return ErrSeatMergeConflict
+		}
+	}
+
+	res, err := tx.ExecContext(
+		ctx,
+		`UPDATE group_members
+		 SET user_id = ?, claimed_at = ?, access_scope = 'group'
+		 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+		userID,
+		nowStr,
+		memberID,
+		groupID,
+	)
+	if err != nil {
+		return fmt.Errorf("claim placeholder seat: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check claimed seat rows: %w", err)
+	}
+	if affected == 0 {
+		return ErrSeatAlreadyClaimed
+	}
+	return nil
+}
+
+// joinAsNewMemberTx adds userID to the group with full access under displayName, shared by the
+// invite and bill-link joins. A bill-only (expense_only) seat the user already holds is upgraded in
+// place instead, keeping its claims, splits and settlements. Returns the member ID.
+func joinAsNewMemberTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	groupID, userID, displayName, existingID string,
+	existingScope domain.MemberAccessScope,
+	nowStr string,
+) (string, error) {
+	if existingID != "" && existingScope == domain.MemberAccessScopeExpenseOnly {
+		return existingID, upgradeExpenseOnlyMemberTx(ctx, tx, groupID, existingID, displayName, nowStr)
+	}
+	memberID := NewID("mem")
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
+		 VALUES (?, ?, ?, ?, ?, 'group', ?, ?)`,
+		memberID,
+		groupID,
+		userID,
+		displayName,
+		string(domain.MemberRoleMember),
+		nowStr,
+		nowStr,
+	); err != nil {
+		return "", fmt.Errorf("insert joined member: %w", err)
+	}
+	return memberID, nil
+}
+
+// upgradeExpenseOnlyMemberTx gives a bill-only seat full group access in place. An empty
+// displayName keeps the seat's current name.
+func upgradeExpenseOnlyMemberTx(ctx context.Context, tx *sql.Tx, groupID, memberID, displayName, nowStr string) error {
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE group_members
+		 SET access_scope = 'group',
+		     display_name = COALESCE(NULLIF(?, ''), display_name),
+		     claimed_at = COALESCE(claimed_at, ?)
+		 WHERE id = ? AND group_id = ?`,
+		displayName,
+		nowStr,
+		memberID,
+		groupID,
+	); err != nil {
+		return fmt.Errorf("upgrade expense_only member to full group access: %w", err)
+	}
+	return nil
 }
 
 func tryMergeExpenseOnlySeatTx(ctx context.Context, tx *sql.Tx, fromMemberID, toMemberID string) (bool, error) {

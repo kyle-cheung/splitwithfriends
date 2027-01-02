@@ -26,8 +26,13 @@
     nextPath?: string;
     onAuthenticated?: () => void;
     onBackToLanding?: () => void;
+    /** Inline on a link page's paper, with no card. Also set by AuthModal together with `frameless`. */
     embedded?: boolean;
     frameless?: boolean;
+    /** The serif heading on paper, such as "Sign in to claim your items". Embedded only. */
+    heading?: string;
+    /** The heading while creating an account. Falls back to `heading`. */
+    registerHeading?: string;
   }
 
   let {
@@ -39,7 +44,14 @@
     onBackToLanding,
     embedded = false,
     frameless = false,
+    heading,
+    registerHeading,
   }: Props = $props();
+
+
+  let stackEl = $state<HTMLDivElement | null>(null);
+  let headingEl = $state<HTMLHeadingElement | null>(null);
+  let codeStep = $state<SignupCodeStep | null>(null);
 
   let googleEnabled = $derived(appState.authProviders.google);
   let passwordEnabled = $derived(appState.authProviders.password);
@@ -72,6 +84,10 @@
   let codeStepVisible = $derived(passwordEnabled && mode === 'register' && pendingSignup !== null);
   let emailFormVisible = $derived(passwordEnabled && (showEmailForm || !googleEnabled));
 
+  /** On a link page's paper. AuthModal sets `embedded` too, but `frameless` keeps its own look. */
+  let paper = $derived(embedded && !frameless);
+  let paperHeading = $derived(mode === 'register' ? (registerHeading ?? heading) : heading);
+
   /**
    * On an invite the form can be showing before anyone chooses it, and Cloudflare must not see that page until
    * they do. There the check waits for the first touch of the form.
@@ -84,14 +100,45 @@
     mode === 'register' ? 'Sign up for Receipt Club' : 'Log in to Receipt Club',
   );
 
+  /** The first control someone would use next: the code field, the first form field, or the Google button. */
+  export function focus(options?: FocusOptions): void {
+    if (codeStepVisible) {
+      codeStep?.focus();
+      return;
+    }
+    stackEl
+      ?.querySelector<HTMLElement>('input:not([disabled]), button:not([disabled])')
+      ?.focus(options);
+  }
+
+  /** On paper, a step change moves focus to what changed. The standalone page and the modal keep theirs. */
+  async function focusAfterStep(target: 'heading' | 'control'): Promise<void> {
+    if (!paper) return;
+    await tick();
+    if (target === 'heading' && headingEl) {
+      headingEl.focus();
+    } else {
+      focus();
+    }
+  }
+
   function switchMode(next: 'login' | 'register'): void {
     mode = next;
     errorMessage = '';
+    void focusAfterStep('heading');
+  }
+
+  function showEmailStep(show: boolean): void {
+    showEmailForm = show;
+    errorMessage = '';
+    void focusAfterStep('control');
   }
 
   async function verifySignup(verificationId: string, code: string): Promise<void> {
+    // Read before awaiting: signing in can unmount this form (a shared bill hides it once someone is signed in)
+    const done = onAuthenticated;
     await appState.verifySignup(verificationId, code);
-    onAuthenticated?.();
+    done?.();
   }
 
   /** Back to the form with what was typed. After a reload, only the email is still known. */
@@ -105,6 +152,7 @@
   async function handleSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     if (submitting) return;
+    const done = onAuthenticated;
 
     errorMessage = '';
     const trimmedEmail = email.trim();
@@ -151,7 +199,7 @@
           return;
         }
       }
-      onAuthenticated?.();
+      done?.();
     } catch (err) {
       if (submittedMode === 'register') {
         turnstile?.reset();
@@ -170,7 +218,7 @@
   }
 </script>
 
-<div class="auth-shell {embedded ? 'embedded' : ''} {frameless ? 'frameless' : ''}">
+<div class={['auth-shell', embedded && 'embedded', frameless && 'frameless', paper && 'paper']}>
   {#if !embedded && !frameless}
     <PaperBackdrop />
   {/if}
@@ -186,7 +234,7 @@
     </button>
   {/if}
 
-  <div class="auth-stack">
+  <div class="auth-stack" bind:this={stackEl}>
     {#if !embedded && !frameless}
       <div class={['auth-head', codeStepVisible && 'mark-only']}>
         <span class="auth-mark" aria-hidden="true">
@@ -207,6 +255,17 @@
           </p>
         {/if}
       </div>
+    {:else if paper}
+      {#if !codeStepVisible && (paperHeading || subtitle)}
+        <div class="paper-head">
+          {#if paperHeading}
+            <h2 bind:this={headingEl} class="paper-title" tabindex="-1">{paperHeading}</h2>
+          {/if}
+          {#if subtitle}
+            <p class="paper-lead">{subtitle}</p>
+          {/if}
+        </div>
+      {/if}
     {:else if subtitle && !codeStepVisible}
       <p class="auth-sub embedded-sub">{subtitle}</p>
     {/if}
@@ -218,6 +277,7 @@
       </div>
     {:else if codeStepVisible && pendingSignup}
       <SignupCodeStep
+        bind:this={codeStep}
         bind:pending={pendingSignup}
         bind:busy={codeStepBusy}
         verify={verifySignup}
@@ -251,13 +311,7 @@
         {#if passwordEnabled}
           <div class="email-choice">
             <GlassSurface>
-              <button
-                type="button"
-                onclick={() => {
-                  showEmailForm = true;
-                  errorMessage = '';
-                }}
-              >
+              <button type="button" onclick={() => showEmailStep(true)}>
                 Continue with email
               </button>
             </GlassSurface>
@@ -290,44 +344,57 @@
       {/if}
 
       <form class="auth-form" onsubmit={handleSubmit} onfocusin={() => (formUsed = true)} novalidate>
+        <!-- Labels show on paper; elsewhere the placeholder says it and the label is for screen readers -->
         {#if mode === 'register'}
+          <label class="auth-field">
+            <span class={paper ? 'field-label' : 'sr-only'}>Your name</span>
+            <input
+              id="auth-name"
+              class="input auth-input"
+              type="text"
+              bind:value={name}
+              placeholder={paper ? undefined : 'Your name'}
+              autocomplete="name"
+              required
+              disabled={submitting}
+            />
+          </label>
+        {/if}
+
+        <label class="auth-field">
+          <span class={paper ? 'field-label' : 'sr-only'}>Email address</span>
           <input
-            id="auth-name"
+            id="auth-email"
             class="input auth-input"
-            type="text"
-            bind:value={name}
-            placeholder="Your name"
-            aria-label="Your name"
-            autocomplete="name"
+            type="email"
+            bind:value={email}
+            placeholder={paper ? undefined : 'Email address'}
+            autocomplete="email"
             required
             disabled={submitting}
           />
-        {/if}
+        </label>
 
-        <input
-          id="auth-email"
-          class="input auth-input"
-          type="email"
-          bind:value={email}
-          placeholder="Email address"
-          aria-label="Email address"
-          autocomplete="email"
-          required
-          disabled={submitting}
-        />
-
-        <input
-          id="auth-password"
-          class="input auth-input"
-          type="password"
-          bind:value={password}
-          placeholder={mode === 'register' ? 'Password (6+ characters)' : 'Password'}
-          aria-label="Password"
-          minlength={mode === 'register' ? 6 : undefined}
-          autocomplete={mode === 'register' ? 'new-password' : 'current-password'}
-          required
-          disabled={submitting}
-        />
+        <label class="auth-field">
+          <span class={paper ? 'field-label' : 'sr-only'}>Password</span>
+          <input
+            id="auth-password"
+            class="input auth-input"
+            type="password"
+            bind:value={password}
+            placeholder={paper
+              ? mode === 'register'
+                ? '6+ characters'
+                : undefined
+              : mode === 'register'
+                ? 'Password (6+ characters)'
+                : 'Password'}
+            minlength={mode === 'register' ? 6 : undefined}
+            autocomplete={mode === 'register' ? 'new-password' : 'current-password'}
+            required
+            disabled={submitting}
+          />
+        </label>
 
         {#if mode === 'register'}
           {#if !showAdvanced}
@@ -379,10 +446,7 @@
           <button
             type="button"
             class="auth-back-options"
-            onclick={() => {
-              showEmailForm = false;
-              errorMessage = '';
-            }}
+            onclick={() => showEmailStep(false)}
           >
             <Icon name="chevron-left" size={13} />
             <span>Other sign-in options</span>
@@ -407,7 +471,7 @@
 
     {#if googleEnabled || passwordEnabled}
       <div class="auth-legal-wrap">
-        <LegalLinks variant="consent" newTab compact={embedded || frameless} />
+        <LegalLinks variant="consent" newTab compact={(embedded || frameless) && !paper} />
       </div>
     {/if}
   </div>
@@ -708,6 +772,116 @@
     align-self: stretch;
     width: auto;
     margin-top: 18px;
+  }
+
+  /* A form field and its label. Off paper the label is for screen readers only */
+  .auth-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  /* On a link page's paper: no card, a serif heading, visible labels */
+  .auth-shell.paper {
+    min-height: auto;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .paper-head {
+    margin-bottom: var(--link-block-gap, 16px);
+    text-align: var(--link-align, center);
+  }
+
+  .paper-title {
+    margin: 0;
+    font-family: var(--font-serif);
+    font-size: var(--link-heading-size, 27px);
+    font-weight: 400;
+    line-height: 1.12;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+    color: var(--ink-primary);
+  }
+
+  .paper-title:focus {
+    outline: none;
+  }
+
+  .paper-title:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 4px;
+    border-radius: 2px;
+  }
+
+  .paper-lead {
+    margin: 4px 0 0;
+    font-size: var(--link-lead-size, 13.5px);
+    line-height: 1.45;
+    color: var(--ink-secondary);
+    text-wrap: balance;
+  }
+
+  .field-label {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    text-align: left;
+  }
+
+  .auth-shell.paper .auth-input {
+    height: 46px;
+    font-size: 16px;
+    border-color: var(--border-strong);
+    background: var(--bg-canvas);
+  }
+
+  .auth-shell.paper .auth-error {
+    padding: 0;
+    border: none;
+    background: none;
+    font-size: 13px;
+  }
+
+  .auth-shell.paper .auth-switch {
+    margin-top: 6px;
+  }
+
+  .auth-shell.paper .email-step-links {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    column-gap: 20px;
+    row-gap: 0;
+    margin-top: 6px;
+  }
+
+  .auth-shell.paper .auth-switch-btn,
+  .auth-shell.paper .auth-back-options {
+    min-height: 44px;
+  }
+
+  .auth-shell.paper .auth-legal-wrap {
+    align-self: stretch;
+    width: auto;
+    margin-top: 6px;
+  }
+
+  /* The code step's heading takes the paper heading's place */
+  .auth-shell.paper :global(.code-head) {
+    margin-bottom: var(--link-block-gap, 16px);
+    text-align: var(--link-align, center);
+  }
+
+  .auth-shell.paper :global(.code-title) {
+    font-family: var(--font-serif);
+    font-size: var(--link-heading-size, 27px);
+    font-weight: 400;
+    line-height: 1.12;
+    letter-spacing: -0.015em;
   }
 
   @media (prefers-reduced-motion: reduce) {

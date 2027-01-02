@@ -232,7 +232,10 @@ func WithIdempotency(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 		statusCode := rec.statusCode
 		bodyBytes := rec.body.Bytes()
 
-		if statusCode < http.StatusInternalServerError {
+		// 401 and 403 are authorization refusals that wrote nothing. Leaving them unstored lets a
+		// caller retry with the same key once its credentials or scopes are fixed.
+		authRefused := statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden
+		if statusCode < http.StatusInternalServerError && !authRefused {
 			// Detach from request cancellation so a dropped client connection after DB commit
 			// still persists the idempotency record for safe retries.
 			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), idempotencyPersistTTL)
@@ -305,6 +308,7 @@ func verifyIdempotentReplayAccess(
 		ID           string `json:"id"`
 		GroupID      string `json:"group_id"`
 		CreatedGroup bool   `json:"created_group"`
+		ShareToken   string `json:"share_token"`
 		Group        *struct {
 			ID string `json:"id"`
 		} `json:"group"`
@@ -326,6 +330,17 @@ func verifyIdempotentReplayAccess(
 			"INSUFFICIENT_SCOPE",
 			"API token lacks required scope",
 			map[string]any{"required_scope": auth.ScopeManageGroups},
+		)
+		return false
+	}
+	// A share token lets people join the group, so replaying one needs manage:invites too.
+	if envelope.ShareToken != "" && p.AuthMethod == AuthMethodBearer && !p.HasScope(auth.ScopeManageInvites) {
+		WriteError(
+			w,
+			http.StatusForbidden,
+			"INSUFFICIENT_SCOPE",
+			"API token lacks required scope",
+			map[string]any{"required_scope": auth.ScopeManageInvites},
 		)
 		return false
 	}
