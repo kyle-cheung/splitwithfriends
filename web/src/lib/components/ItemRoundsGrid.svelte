@@ -357,7 +357,7 @@
   onpointercancel={endPaint}
 />
 
-<div class="irg" bind:this={gridEl}>
+<div class={['irg', qty <= 4 && 'irg--roomy']} bind:this={gridEl}>
   {#if isLarge}
     <div class="irg-step-head">
       {#if canAssignOthers}
@@ -474,7 +474,7 @@
               {#if row.interactive}
                 <button
                   type="button"
-                  class={`irg-pip${isOn(row.member.id, unitIndex) ? ' irg-pip--on' : ''}${claimantCount(unitIndex) === 0 ? ' irg-pip--empty-col' : ''}${hoveredCol === unitIndex ? ' irg-pip--col-hover' : ''}`}
+                  class={`irg-pip${isOn(row.member.id, unitIndex) ? ' irg-pip--on' : ''}${hoveredCol === unitIndex ? ' irg-pip--col-hover' : ''}`}
                   data-irg-member={row.member.id}
                   data-irg-unit={unitIndex}
                   title={`${row.member.display_name} · unit ${unitIndex}`}
@@ -489,7 +489,7 @@
                 </button>
               {:else}
                 <span
-                  class={`irg-pip irg-pip--static${isOn(row.member.id, unitIndex) ? ' irg-pip--on' : ''}${claimantCount(unitIndex) === 0 ? ' irg-pip--empty-col' : ''}${hoveredCol === unitIndex ? ' irg-pip--col-hover' : ''}`}
+                  class={`irg-pip irg-pip--static${isOn(row.member.id, unitIndex) ? ' irg-pip--on' : ''}${hoveredCol === unitIndex ? ' irg-pip--col-hover' : ''}`}
                   data-irg-member={row.member.id}
                   data-irg-unit={unitIndex}
                   role="img"
@@ -528,7 +528,7 @@
 <style>
   .irg {
     --irg-cell: 28px;
-    --irg-who: 112px;
+    --irg-who: 124px;
     --irg-dot: 18px;
     --irg-neg: var(--neg, var(--neg-ink, #e11d48));
     --irg-neg-line: var(--neg-line, var(--neg-border, #fecdd3));
@@ -625,8 +625,10 @@
     position: sticky;
     left: 0;
     z-index: 2;
-    background: var(--bg-canvas, #ffffff);
-    box-shadow: inset -1px 0 0 var(--border-hairline);
+    /* Opaque, so columns scroll behind it, but the same colour as the item it sits on */
+    background: var(--ei-item-surface, var(--bg-canvas));
+    box-shadow: 4px 0 4px -1px var(--ei-item-surface, var(--bg-canvas));
+    transition: background var(--dur-fast) var(--ease-out);
   }
   .irg-person {
     width: var(--irg-who);
@@ -642,8 +644,10 @@
     position: sticky;
     left: 0;
     z-index: 2;
-    background: var(--bg-canvas, #ffffff);
-    box-shadow: inset -1px 0 0 var(--border-hairline);
+    /* Opaque, so columns scroll behind it, but the same colour as the item it sits on */
+    background: var(--ei-item-surface, var(--bg-canvas));
+    box-shadow: 4px 0 4px -1px var(--ei-item-surface, var(--bg-canvas));
+    transition: background var(--dur-fast) var(--ease-out);
   }
   .irg-person:hover .irg-name {
     color: var(--ink-primary);
@@ -753,7 +757,7 @@
     width: var(--irg-dot);
     height: var(--irg-dot);
     border-radius: 50%;
-    border: 1.5px solid var(--border-strong);
+    border: 1.25px solid var(--border-strong);
     background: var(--bg-elevated, #ffffff);
     display: block;
     transition:
@@ -761,23 +765,21 @@
       background 0.13s ease,
       border-color 0.13s ease;
   }
+  /* The person's chip colour at full strength, with the same lit top */
   .irg-pip--on .irg-pip-dot {
-    background: var(--av-dot, #9ca3af);
-    border-color: var(--av-dot, #9ca3af);
+    border-color: color-mix(in srgb, var(--av-dot) 82%, var(--av-ink));
+    background: linear-gradient(180deg, color-mix(in srgb, var(--av-dot) 62%, #ffffff), var(--av-dot) 70%);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.7),
+      0 1px 2px rgba(17, 24, 39, 0.14);
     animation: irgPipPop 0.18s var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
-  }
-  .irg-pip--empty-col .irg-pip-dot {
-    border-color: var(--irg-neg-line);
   }
   @media (hover: hover) and (pointer: fine) {
     button.irg-pip:hover .irg-pip-dot {
       transform: scale(1.12);
     }
-    button.irg-pip:hover:not(.irg-pip--on):not(.irg-pip--empty-col) .irg-pip-dot {
+    button.irg-pip:hover:not(.irg-pip--on) .irg-pip-dot {
       border-color: var(--av-dot, #9ca3af);
-    }
-    button.irg-pip--empty-col:hover .irg-pip-dot {
-      border-color: var(--irg-neg);
     }
   }
   .irg-pip--col-hover {
@@ -1064,12 +1066,15 @@
     .irg-clear-slot {
       display: none;
     }
+    /* touch.css gives it a 44px tap area */
     .irg-all-btn {
       min-width: 44px;
-      min-height: 44px;
-      height: 44px;
+      height: 30px;
       padding: 0 12px;
       font-size: 13px;
+    }
+    .irg--roomy {
+      --irg-who: 100px;
     }
     .irg-add-btn {
       min-height: 44px;

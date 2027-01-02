@@ -222,9 +222,12 @@ test.describe('layout', () => {
     await openHarness(page);
     await page.getByRole('button', { name: 'Open first' }).click();
     await page.waitForTimeout(350);
-    const before = await first(page).boundingBox();
+    // Only the top edge: the width changes if the page's scrollbar goes away late.
+    const top = async () => (await first(page).boundingBox())?.y;
+    const before = await top();
+    expect(before).toBeDefined();
     await drag(page, first(page).locator('[data-sheet-handle]'), 50);
-    await expect.poll(() => first(page).boundingBox()).toEqual(before);
+    await expect.poll(top).toBe(before);
   });
 
   test('reduced motion skips the slide', async ({ page }) => {
