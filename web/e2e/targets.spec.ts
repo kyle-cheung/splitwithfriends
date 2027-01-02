@@ -93,19 +93,18 @@ test.describe('360px wide', () => {
       };
       await asGuest(page, baseURL!, false);
       await open();
-      await page.getByRole('tab', { name: 'Create account' }).click();
+      await page.getByRole('button', { name: 'Sign up', exact: true }).click();
       await check('shared expense, signed out', page.locator('body'));
-      const guest = await asGuest(page, baseURL!, true);
+      await asGuest(page, baseURL!, true);
       await open();
       await check('shared expense, choosing a seat', page.locator('body'));
-      await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
-      await open();
+      // Joining makes a member, who stays on the receipt to claim.
+      await page.getByRole('button', { name: /^I’m new, join as/ }).click();
       await page.getByText('Pho bo tai').click();
       await check('shared expense, staged claim', page.locator('body'));
       const claimed = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`));
-      await page.locator('.claim-save-bar').getByRole('button', { name: 'Save', exact: true }).click();
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
       expect((await claimed).ok()).toBe(true);
-      await open();
       await page.getByRole('button', { name: /^Pay Alex/ }).click();
       await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
       await page.locator('.ei-qty').click();

@@ -66,7 +66,6 @@
     Settlement,
     SuggestedTransfer,
     UpdateExpensePayload,
-    User,
   } from './lib/types';
 
   // Client-side route state
@@ -688,17 +687,6 @@
       }
     }
     pathname = targetPath;
-  }
-
-  async function handleSharedAuthenticated(user: User): Promise<void> {
-    discardPendingExpense();
-    appState.user = user;
-    appState.authChecked = true;
-    try {
-      await appState.loadGroups();
-    } catch {
-      // User may only have expense_only access; ignore if groups list fails.
-    }
   }
 
   async function handleEnterGroupExpense(
@@ -1818,7 +1806,6 @@
   <SharedExpenseView
     token={sharedToken}
     currentUser={appState.user}
-    onAuthenticated={handleSharedAuthenticated}
     onEnterGroupExpense={(gid: string, eid: string) => void handleEnterGroupExpense(gid, eid)}
     onGoHome={handleNavigateHome}
   />

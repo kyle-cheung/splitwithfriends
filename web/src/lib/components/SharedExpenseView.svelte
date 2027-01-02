@@ -1,59 +1,39 @@
+<!--
+  The shared bill at /e/{token}: the bill on a receipt slip, and beside or below it what you can do about it.
+  Signed out: sign in (claiming joins the group). Signed in without a seat: pick your name. Then claim, save, and go
+  to the group or pay. Members who open the link go straight to the group; someone who joins here stays to claim.
+-->
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import BrandMark from './BrandMark.svelte';
+  import { MediaQuery } from 'svelte/reactivity';
+  import AuthView from './AuthView.svelte';
   import ExpenseItems from './ExpenseItems.svelte';
-  import GoogleContinueButton from './GoogleContinueButton.svelte';
   import GlassButton from './glass/GlassButton.svelte';
   import Icon from './Icon.svelte';
-  import LegalLinks from './LegalLinks.svelte';
+  import LinkPage from './link/LinkPage.svelte';
+  import ReceiptSlip from './link/ReceiptSlip.svelte';
   import PaymentWarningModal from './PaymentWarningModal.svelte';
-  import SignupCodeStep from './SignupCodeStep.svelte';
-  import TurnstileCheck from './TurnstileCheck.svelte';
-  import { APIError, api, isPendingSignup } from '../api/client';
-  import { formatMinor, minorToInputString } from '../currency';
-  import {
-    buildMemberBadgeMap,
-    getFallbackBadge,
-    type MemberBadge,
-  } from '../memberBadges';
+  import SharedBillShare from './SharedBillShare.svelte';
+  import { APIError, api } from '../api/client';
+  import { formatMinor } from '../currency';
+  import { buildMemberBadgeMap, getFallbackBadge, type MemberBadge } from '../memberBadges';
   import { useOverlay } from '../overlays/stack.svelte';
-  import { readPendingSignup } from '../pendingSignup';
-  import { signupErrorMessage } from '../signupErrors';
-  import {
-    appState,
-    extractErrorMessage,
-    getPaymentMethodLabel,
-  } from '../stores/app.svelte';
-  import { TurnstileError } from '../turnstile';
-  import type {
-    BatchClaimInput,
-    GroupMember,
-    PendingSignup,
-    Settlement,
-    SharedExpenseResponse,
-    User,
-  } from '../types';
+  import { extractErrorMessage } from '../stores/app.svelte';
+  import type { BatchClaimInput, GroupMember, Settlement, SharedExpenseResponse, User } from '../types';
 
   interface Props {
     token: string;
     currentUser: User | null;
-    onAuthenticated: (user: User) => Promise<void>;
     onEnterGroupExpense: (groupId: string, expenseId: string) => void;
     onGoHome: () => void;
   }
 
-  let {
-    token,
-    currentUser,
-    onAuthenticated,
-    onEnterGroupExpense,
-    onGoHome,
-  }: Props = $props();
+  let { token, currentUser, onEnterGroupExpense, onGoHome }: Props = $props();
 
-  const MONTHS_SHORT = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
+  type Step = 'signin' | 'checking' | 'seat' | 'claim';
+
+  const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const FOCUS_REFRESH_THROTTLE_MS = 3000;
 
   function formatExpenseDate(isoDate: string): string {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec((isoDate || '').trim());
@@ -62,40 +42,19 @@
     const month = Number(m[2]);
     const day = Number(m[3]);
     if (month < 1 || month > 12 || day < 1 || day > 31) return isoDate;
-    const nowYear = new Date().getFullYear();
     const base = `${MONTHS_SHORT[month - 1]} ${day}`;
-    return year !== nowYear ? `${base}, ${year}` : base;
+    return year !== new Date().getFullYear() ? `${base}, ${year}` : base;
   }
 
   function firstName(name: string): string {
-    const trimmed = name.trim();
-    if (!trimmed) return 'them';
-    return trimmed.split(/\s+/)[0];
+    return name.trim().split(/\s+/)[0] || 'Someone';
   }
 
-  function sanitizePaymentHandle(
-    raw: string,
-    kind: 'venmo' | 'cashapp',
-  ): string | null {
-    const trimmed = raw.trim();
-    const stripped =
-      kind === 'venmo' ? trimmed.replace(/^@+/, '') : trimmed.replace(/^\$+/, '');
-    if (!stripped) return null;
-    if (
-      stripped.includes('://') ||
-      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(stripped) ||
-      /[\s/\\:?#&%<>'"`\u0000-\u001f\u007f]/.test(stripped)
-    ) {
-      return null;
-    }
-    if (kind === 'cashapp' && !/^[A-Za-z0-9_-]+$/.test(stripped)) {
-      return null;
-    }
-    return stripped;
+  function scrollBehavior(): ScrollBehavior {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
   }
 
   // Page state
-  const FOCUS_REFRESH_THROTTLE_MS = 3000;
   let shared = $state<SharedExpenseResponse | null>(null);
   let loading = $state(true);
   let notFound = $state(false);
@@ -108,20 +67,34 @@
   let answeredSeq = 0;
   // Set from a claim change until a fresh preview says what the viewer still has to pay.
   let payStale = $state(false);
-  let paymentWarning = $state<{
-    payments: Settlement[];
-    resolve: (proceed: boolean) => void;
-  } | null>(null);
+  /**
+   * The link and person whose first load has happened. Only that first load sends a member into the group: someone
+   * who joins here, or is mid-claim when the tab regains focus, stays on the receipt.
+   */
+  let arrivedFor = '';
+  let paymentWarning = $state<{ payments: Settlement[]; resolve: (proceed: boolean) => void } | null>(null);
 
-  let headerHeight = $state(0);
   let expenseItemsRef = $state<ReturnType<typeof ExpenseItems> | null>(null);
-  const hasClaimChanges = $derived(Boolean(expenseItemsRef?.claimCount()));
+  let slipRef = $state<ReturnType<typeof ReceiptSlip> | null>(null);
+  let authRef = $state<ReturnType<typeof AuthView> | null>(null);
+  let shareRef = $state<ReturnType<typeof SharedBillShare> | null>(null);
+  let authBlockEl = $state<HTMLDivElement | null>(null);
+  let seatSectionEl = $state<HTMLElement | null>(null);
+  let seatHeadingEl = $state<HTMLHeadingElement | null>(null);
+  let shareHeight = $state(0);
+  let announcement = $state('');
+
+  const claimCount = $derived(expenseItemsRef?.claimCount() ?? 0);
+  const hasClaimChanges = $derived(claimCount > 0);
+  const saving = $derived(expenseItemsRef?.editState() === 'saving');
+  /** Below 900px the actions stack under the slip and the share area is pinned to the bottom. */
+  const stacked = new MediaQuery('max-width: 899px');
 
   useOverlay(() => ({
     open: hasClaimChanges,
     back: 'always',
     dirty: true,
-    busy: expenseItemsRef?.editState() === 'saving',
+    busy: saving,
     onClose: () => expenseItemsRef?.discardClaims(),
     onBack: () => {
       expenseItemsRef?.discardClaims();
@@ -129,67 +102,33 @@
     },
   }));
 
-  // Inline Auth card state
-  /** A signup waiting for its emailed code, including one from before a reload. */
-  let pendingSignup = $state<PendingSignup | null>(readPendingSignup());
-  let authMode = $state<'login' | 'register'>(untrack(() => (pendingSignup ? 'register' : 'login')));
-  let authName = $state('');
-  let authEmail = $state('');
-  let authPassword = $state('');
-  let authSubmitting = $state(false);
-  let authError = $state('');
-  let turnstile = $state<TurnstileCheck | null>(null);
-  let codeStepBusy = $state(false);
-  /** Cloudflare must not see this page until someone chooses email signup by using its form. */
-  let signupFormUsed = $state(false);
-  let codeStep = $state<SignupCodeStep | null>(null);
-  let turnstileSiteKey = $derived(appState.authProviders.turnstile_site_key);
-  let codeStepVisible = $derived(
-    appState.authProviders.password && authMode === 'register' && pendingSignup !== null,
-  );
-
-  // Seat picker state
+  // Seat picker and the way into the group
   let joiningSeat = $state(false);
   let joinError = $state('');
-
-  // Identity bar nudge/focus
-  let identityBarEl = $state<HTMLDivElement | null>(null);
-  let authNameInputEl = $state<HTMLInputElement | null>(null);
-  let authEmailInputEl = $state<HTMLInputElement | null>(null);
-  let firstSeatBtnEl = $state<HTMLButtonElement | null>(null);
-  let identityNudge = $state(false);
-  let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
-
-  // Pay helper drawer in fixed bottom bar
-  let payDrawerOpen = $state(false);
-  let copiedField = $state<string | null>(null);
-  let copyTimer: ReturnType<typeof setTimeout> | null = null;
-
-  $effect(() => {
-    return () => {
-      if (nudgeTimer) clearTimeout(nudgeTimer);
-      if (copyTimer) clearTimeout(copyTimer);
-    };
-  });
+  let goingToGroup = $state(false);
+  let groupError = $state('');
 
   async function loadShared(activeToken: string, silent = false): Promise<void> {
     const seq = ++reqSeq;
     const startMutationSeq = mutationSeq;
     const claimsAnswered = answeredSeq === mutationSeq;
-    const isNewToken = activeToken !== loadedToken;
-    if (!silent || isNewToken) {
+    if (!silent || activeToken !== loadedToken) {
       loading = true;
     }
     notFound = false;
     loadError = '';
 
     try {
+      const arrival = `${activeToken}\n${currentUser?.id ?? ''}`;
       const res = await api.shared.get(activeToken);
       if (seq !== reqSeq || startMutationSeq !== mutationSeq) return;
       loadedToken = activeToken;
       lastRefreshAt = Date.now();
+      const firstLoad = arrivedFor !== arrival;
+      arrivedFor = arrival;
 
-      if (res.is_group_member) {
+      // Members who open the link (or sign in on it) go straight to the group.
+      if (res.is_group_member && firstLoad) {
         onEnterGroupExpense(res.group_id, res.expense.id);
         return;
       }
@@ -236,7 +175,7 @@
 
     const handleReturnRefresh = () => {
       if (document.visibilityState === 'hidden') return;
-      if (loading || joiningSeat || authSubmitting) return;
+      if (loading || joiningSeat || goingToGroup) return;
       if (Date.now() - lastRefreshAt < FOCUS_REFRESH_THROTTLE_MS) return;
       lastRefreshAt = Date.now();
       void loadShared(activeToken, true);
@@ -257,13 +196,7 @@
     return badgeMap.get(member.id) ?? getFallbackBadge(member.display_name);
   }
 
-  let payer = $derived.by<GroupMember | null>(() => {
-    if (!shared) return null;
-    return (
-      shared.members.find((m) => m.id === shared?.expense.paid_by_member_id) ??
-      null
-    );
-  });
+  let payer = $derived(shared?.members.find((m) => m.id === shared?.expense.paid_by_member_id) ?? null);
 
   let unclaimedSeats = $derived.by<GroupMember[]>(() => {
     if (!shared) return [];
@@ -274,258 +207,159 @@
     return shared.members.filter((m) => !m.user_id);
   });
 
-  let canViewReceipt = $derived(
-    Boolean(shared?.has_receipt && shared?.receipt_id && shared.can_access_receipt),
-  );
-
+  let canViewReceipt = $derived(Boolean(shared?.has_receipt && shared?.receipt_id && shared.can_access_receipt));
   let viewerMemberId = $derived(shared?.viewer_member_id ?? null);
-  let viewerMember = $derived.by<GroupMember | null>(() => {
-    if (!shared || !viewerMemberId) return null;
-    return shared.members.find((m) => m.id === viewerMemberId) ?? null;
+  let paidCurrency = $derived(shared?.expense.paid_currency || shared?.expense.settle_currency || 'USD');
+  let settleCurrency = $derived(shared?.expense.settle_currency || paidCurrency);
+  let isForeignFx = $derived(paidCurrency.trim().toUpperCase() !== settleCurrency.trim().toUpperCase());
+
+  let billMeta = $derived(
+    shared
+      ? [
+          `${payer ? firstName(payer.display_name) : 'Someone'} paid`,
+          formatExpenseDate(shared.expense.expense_date),
+          shared.group_name,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '',
+  );
+
+  /** What the actions show. `checking` is the moment after signing in, before the bill is re-read for them. */
+  let step = $derived.by<Step>(() => {
+    if (!currentUser) return 'signin';
+    if (!shared?.authenticated) return 'checking';
+    return viewerMemberId ? 'claim' : 'seat';
   });
 
-  let viewerBadge = $derived.by<MemberBadge | null>(() => {
-    if (viewerMember) {
-      return badgeMap.get(viewerMember.id) ?? getFallbackBadge(viewerMember.display_name);
+  let draftTotalMinor = $derived.by<number | null>(() => {
+    if (!hasClaimChanges || !viewerMemberId || !expenseItemsRef) return null;
+    const preview = expenseItemsRef.previewSummary();
+    return preview.members.find((m) => m.member_id === viewerMemberId)?.total_minor ?? 0;
+  });
+
+  // On phones, while sign-in is off screen, a pinned button takes people there.
+  let authInView = $state(true);
+  let showPinnedSignIn = $derived(step === 'signin' && stacked.current && !authInView);
+
+  $effect(() => {
+    const el = authBlockEl;
+    if (!el) {
+      authInView = true;
+      return;
     }
-    if (currentUser) {
-      return getFallbackBadge(currentUser.name);
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        // Only while it's below the fold: someone who scrolled past it doesn't need a way back down.
+        authInView = entry.isIntersecting || entry.boundingClientRect.top <= 0;
+      },
+      { rootMargin: '0px 0px -40px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  // A step change moves focus to what changed. Arriving on a step (after a reload or Google) leaves focus alone.
+  let lastStep: Step | null = null;
+  $effect(() => {
+    const next = shared ? step : null;
+    const previous = lastStep;
+    lastStep = next;
+    if (!previous || !next || previous === next || next === 'checking') return;
+    void untrack(() => focusStep(next));
+  });
+
+  async function focusStep(next: Step): Promise<void> {
+    await tick();
+    if (next === 'seat') {
+      seatHeadingEl?.focus({ preventScroll: true });
+      seatSectionEl?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
+    } else if (next === 'claim') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      slipRef?.focusTitle();
+      announcement = 'Tap the items you had, then save.';
     }
-    return null;
-  });
-
-  let viewerDisplayName = $derived(
-    viewerMember?.display_name ?? currentUser?.name ?? '',
-  );
-
-  let isIdentified = $derived(Boolean(currentUser && viewerMemberId));
-  const showPayBar = $derived(isIdentified && !hasClaimChanges);
-
-  let paidCurrency = $derived(
-    shared?.expense.paid_currency || shared?.expense.settle_currency || 'USD',
-  );
-  let settleCurrency = $derived(
-    shared?.expense.settle_currency || paidCurrency,
-  );
-  let isForeignFx = $derived(
-    paidCurrency.trim().toUpperCase() !== settleCurrency.trim().toUpperCase(),
-  );
-  let isUsdCurrency = $derived(settleCurrency.trim().toUpperCase() === 'USD');
-
-  let myBreakdown = $derived.by(() => {
-    if (!shared || !viewerMemberId) return null;
-    return (
-      shared.summary.members.find((m) => m.member_id === viewerMemberId) ?? null
-    );
-  });
-
-  let mySplit = $derived.by(() => {
-    if (!shared || !viewerMemberId) return null;
-    return (
-      shared.expense.splits.find((s) => s.member_id === viewerMemberId) ??
-      shared.summary.splits.find((s) => s.member_id === viewerMemberId) ??
-      null
-    );
-  });
-
-  let myTotalMinor = $derived(myBreakdown?.total_minor ?? 0);
-  let myExtrasMinor = $derived(myBreakdown?.extras_minor ?? 0);
-  let mySettleMinor = $derived(
-    mySplit?.share_minor ?? myBreakdown?.settle_minor ?? myTotalMinor,
-  );
-  let myPaidMinor = $derived(mySplit?.paid_minor ?? 0);
-  let myRemainingMinor = $derived(Math.max(0, shared?.viewer_payable_minor ?? 0));
-  let formattedRemaining = $derived(formatMinor(myRemainingMinor, settleCurrency));
-  let isViewerPayer = $derived(
-    Boolean(viewerMemberId && shared?.expense.paid_by_member_id === viewerMemberId),
-  );
-  let hasPaidShare = $derived(
-    !isViewerPayer && mySettleMinor > 0 && myPaidMinor >= mySettleMinor,
-  );
-  // The viewer's net in the settle currency: positive when the group owes them.
-  let myNetMinor = $derived(shared?.viewer_net_minor ?? 0);
-  let formattedNet = $derived(formatMinor(Math.abs(myNetMinor), settleCurrency));
-  let canPay = $derived(!isViewerPayer && !payStale && myRemainingMinor > 0);
-
-  // Payment helper derivations for payer
-  let payerMethod = $derived(payer?.payment_method ?? '');
-  let payerHandle = $derived((payer?.payment_handle ?? '').trim());
-  let payerMethodLabel = $derived(getPaymentMethodLabel(payerMethod));
-  let hasPayerPaymentInfo = $derived(
-    Boolean(payerMethod && (payerHandle || payerMethod === 'cash')),
-  );
-
-  let safeVenmoHandle = $derived(
-    payerMethod === 'venmo' ? sanitizePaymentHandle(payerHandle, 'venmo') : null,
-  );
-  let safeCashTag = $derived(
-    payerMethod === 'cashapp'
-      ? sanitizePaymentHandle(payerHandle, 'cashapp')
-      : null,
-  );
-
-  let majorRemainingForDeepLink = $derived(
-    minorToInputString(myRemainingMinor, settleCurrency),
-  );
-
-  let paymentMemo = $derived.by(() => {
-    if (!shared) return '';
-    return shared.group_name
-      ? `${shared.group_name}: ${shared.expense.title}`
-      : shared.expense.title;
-  });
-
-  let venmoUrl = $derived.by<string | null>(() => {
-    if (!safeVenmoHandle || myRemainingMinor <= 0) return null;
-    const base = `venmo://paycharge?txn=pay&recipients=${encodeURIComponent(safeVenmoHandle)}`;
-    // Strictly pass numeric amount ONLY when currency === "USD"
-    const amountPart = isUsdCurrency
-      ? `&amount=${encodeURIComponent(majorRemainingForDeepLink)}`
-      : '';
-    return `${base}${amountPart}&note=${encodeURIComponent(paymentMemo)}`;
-  });
-
-  let cashAppUrl = $derived.by<string | null>(() => {
-    if (!safeCashTag || myRemainingMinor <= 0) return null;
-    const base = `https://cash.app/$${encodeURIComponent(safeCashTag)}`;
-    // Strictly pass numeric amount ONLY when currency === "USD"
-    return isUsdCurrency
-      ? `${base}/${encodeURIComponent(majorRemainingForDeepLink)}`
-      : base;
-  });
+  }
 
   // Handlers
+  /** Tapping an item before there's a seat: go to sign-in, or to picking a name. */
   async function handleNeedIdentity(): Promise<void> {
-    identityNudge = false;
     await tick();
-    identityNudge = true;
-    if (nudgeTimer) clearTimeout(nudgeTimer);
-    nudgeTimer = setTimeout(() => {
-      identityNudge = false;
-      nudgeTimer = null;
-    }, 520);
-
-    identityBarEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    if (!currentUser) {
-      if (codeStepVisible) {
-        codeStep?.focus();
-      } else if (authMode === 'register') {
-        authNameInputEl?.focus({ preventScroll: true });
-      } else {
-        authEmailInputEl?.focus({ preventScroll: true });
-      }
-    } else {
-      firstSeatBtnEl?.focus({ preventScroll: true });
+    if (step === 'signin') {
+      authRef?.focus({ preventScroll: true });
+      authBlockEl?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
+    } else if (step === 'seat') {
+      seatSectionEl?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus({ preventScroll: true });
+      seatSectionEl?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
     }
-  }
-
-  async function handleAuthSubmit(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    if (authSubmitting) return;
-    authError = '';
-
-    const trimmedEmail = authEmail.trim();
-    const trimmedName = authName.trim();
-
-    if (authMode === 'register' && !trimmedName) {
-      authError = 'Please enter your name.';
-      return;
-    }
-    if (!trimmedEmail) {
-      authError = 'Please enter your email.';
-      return;
-    }
-    if (!authPassword) {
-      authError = 'Please enter a password.';
-      return;
-    }
-    if (authMode === 'register' && authPassword.length < 6) {
-      authError = 'Password must be at least 6 characters.';
-      return;
-    }
-
-    const submittedMode = authMode;
-    authSubmitting = true;
-    try {
-      if (submittedMode === 'login') {
-        const { user } = await api.auth.login({ email: trimmedEmail, password: authPassword });
-        await finishAuth(user);
-        return;
-      }
-      signupFormUsed = true;
-      await tick();
-      const turnstileToken = await turnstile?.getToken();
-      const res = await api.auth.register({
-        name: trimmedName,
-        email: trimmedEmail,
-        password: authPassword,
-        ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
-      });
-      if (isPendingSignup(res)) {
-        pendingSignup = res;
-        return;
-      }
-      await finishAuth(res.user);
-    } catch (err) {
-      if (submittedMode === 'login') {
-        authError = extractErrorMessage(err, 'Sign in failed. Check your email and password.');
-        return;
-      }
-      turnstile?.reset();
-      // Cancelled means they left the form while the check was running.
-      if (err instanceof TurnstileError && err.reason === 'cancelled') return;
-      authError = signupErrorMessage(err, {
-        googleEnabled: appState.authProviders.google,
-        botCheck: Boolean(turnstileSiteKey),
-      });
-    } finally {
-      authSubmitting = false;
-    }
-  }
-
-  /** Listens for taps and typing, not focus: tapping an item moves focus here without anyone choosing to sign up. */
-  function handleFormUse(): void {
-    if (authMode === 'register') signupFormUsed = true;
-  }
-
-  async function finishAuth(user: User): Promise<void> {
-    authPassword = '';
-    pendingSignup = null;
-    await onAuthenticated(user);
-    await loadShared(token, true);
-  }
-
-  async function verifySignup(verificationId: string, code: string): Promise<void> {
-    const { user } = await api.auth.verifySignup(verificationId, code);
-    await finishAuth(user);
-  }
-
-  /** Back to the form with what was typed. After a reload, only the email is still known. */
-  function restartSignup(reason = ''): void {
-    authEmail = authEmail || (pendingSignup?.email ?? '');
-    pendingSignup = null;
-    authError = reason;
   }
 
   async function handleJoinSeat(seatId?: string): Promise<void> {
     if (!currentUser || joiningSeat) return;
+    const activeToken = token;
     joiningSeat = true;
     joinError = '';
     try {
-      const payload = seatId
-        ? { member_id: seatId }
-        : { display_name: currentUser.name };
-      const res = await api.shared.join(token, payload);
+      const res = await api.shared.join(activeToken, seatId ? { member_id: seatId } : { display_name: currentUser.name });
+      if (token !== activeToken) return;
+      lastRefreshAt = Date.now();
+      shared = res;
+    } catch (err) {
+      joinError = seatErrorMessage(err);
+    } finally {
+      joiningSeat = false;
+    }
+  }
+
+  function seatErrorMessage(err: unknown): string {
+    if (err instanceof APIError && err.code === 'SEAT_ALREADY_CLAIMED') {
+      return 'Someone else just took that name. Pick another, or join as someone new.';
+    }
+    if (err instanceof APIError && err.code === 'SEAT_MERGE_CONFLICT') {
+      return 'You and that name both have part of the same bill or payment, so they can’t be joined. Ask whoever sent the link to help.';
+    }
+    return extractErrorMessage(err, 'Could not claim your seat.');
+  }
+
+  /** Opens the group with this bill. A guest from before claiming joined groups joins it first. */
+  async function handleGoToGroup(): Promise<void> {
+    if (!shared || goingToGroup) return;
+    if (shared.is_group_member) {
+      onEnterGroupExpense(shared.group_id, shared.expense.id);
+      return;
+    }
+    const activeToken = token;
+    goingToGroup = true;
+    groupError = '';
+    try {
+      const res = await api.shared.join(activeToken, {});
+      if (token !== activeToken) return;
       if (res.is_group_member) {
         onEnterGroupExpense(res.group_id, res.expense.id);
         return;
       }
       shared = res;
+      groupError = `Couldn't open ${res.group_name}. Try again in a moment.`;
     } catch (err) {
-      joinError = extractErrorMessage(err, 'Could not claim your seat.');
+      groupError = extractErrorMessage(err, `Couldn't open ${shared?.group_name ?? 'the group'}.`);
     } finally {
-      joiningSeat = false;
+      goingToGroup = false;
     }
+  }
+
+  async function handleSave(): Promise<void> {
+    if (!expenseItemsRef) return;
+    await expenseItemsRef.saveClaims();
+    if (expenseItemsRef.claimCount() > 0) return;
+    announcement = 'Saved';
+    await tick();
+    shareRef?.focusPrimary();
+  }
+
+  async function handleDiscard(): Promise<void> {
+    expenseItemsRef?.discardClaims();
+    await tick();
+    shareRef?.focusPrimary();
   }
 
   // Changing a claim moves the shares of the viewer and of everyone else on that item. If any of
@@ -588,557 +422,137 @@
       }
     }
   }
-
-  async function copyText(text: string, field: string): Promise<void> {
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        copied = document.execCommand('copy');
-        document.body.removeChild(ta);
-      } catch {
-        copied = false;
-      }
-    }
-    if (copied) {
-      copiedField = field;
-      if (copyTimer) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copiedField = null;
-        copyTimer = null;
-      }, 1800);
-    }
-  }
 </script>
 
-<div class={['se-page', showPayBar && 'se-has-foot', showPayBar && payDrawerOpen && 'se-has-drawer']}>
-  {#if !shared}
-    <!-- Minimal Top Bar only for loading / 404 / error states -->
-    <header class="se-topbar">
-      <button type="button" class="se-brand" onclick={onGoHome}>
-        <BrandMark size="sm" />
-      </button>
-    </header>
-  {/if}
-
-  <main class="se-main">
-    {#if loading && !shared}
-      <div class="se-state-card">
-        <div class="se-spinner" aria-hidden="true"></div>
-        <p class="se-state-sub">Loading shared expense…</p>
-      </div>
-    {:else if notFound}
-      <div class="se-state-card">
-        <div class="se-state-icon">
-          <Icon name="link" size={20} />
-        </div>
-        <h1 class="se-state-title">This expense link is no longer active</h1>
-        <p class="se-state-sub">
-          The link may have been reset or the expense was removed. Ask the organizer for a fresh link.
-        </p>
-        <button type="button" class="btn btn-primary" onclick={onGoHome}>
-          Go home
-        </button>
-      </div>
-    {:else if loadError && !shared}
-      <div class="se-state-card">
-        <div class="se-state-icon se-state-icon-err">
-          <Icon name="alert-circle" size={20} />
-        </div>
-        <h1 class="se-state-title">Unable to load expense</h1>
-        <p class="se-state-sub">{loadError}</p>
-        <div class="se-state-actions">
-          <button
-            type="button"
-            class="btn btn-primary"
-            onclick={() => loadShared(token)}
-          >
-            Try again
-          </button>
-          <button type="button" class="btn" onclick={onGoHome}>
-            Go home
-          </button>
-        </div>
-      </div>
-    {:else if shared}
-      <div class="se-card" style:--header-offset={headerHeight + 'px'}>
-        <!-- Unified Compact Top Header -->
-        <header class="se-head" bind:offsetHeight={headerHeight}>
-          <div class="se-head-top">
-            <h1 class="se-title" title={shared.expense.title}>
-              {shared.expense.title}
-            </h1>
-
-            {#if currentUser && viewerBadge}
-              <span class="se-user-pill" title={currentUser.email}>
-                <span
-                  class="se-av-xs"
-                  style={viewerBadge.style}
-                  aria-hidden="true"
-                >
-                  {viewerBadge.initials}
-                </span>
-                <span class="se-user-name">{firstName(viewerDisplayName)}</span>
-              </span>
-            {:else}
-              <button
-                type="button"
-                class="btn btn-sm se-signin-btn"
-                onclick={handleNeedIdentity}
-              >
-                Sign in
-              </button>
-            {/if}
-          </div>
-
-          <div class="se-meta">
-            <span class="se-meta-paid">
-              {payer ? firstName(payer.display_name) : 'Organizer'} paid
-              <span class="mono-num se-meta-amt">
-                {formatMinor(shared.summary.total_minor, paidCurrency)}
-              </span>
-              {#if isForeignFx}
-                <span class="mono-num se-meta-fx">
-                  (≈ {formatMinor(shared.summary.settle_total_minor, settleCurrency)})
-                </span>
-              {/if}
-            </span>
-            <span class="se-meta-dot" aria-hidden="true">·</span>
-            <span>{formatExpenseDate(shared.expense.expense_date)}</span>
-            {#if shared.group_name}
-              <span class="se-meta-dot" aria-hidden="true">·</span>
-              <span class="se-meta-group">{shared.group_name}</span>
-            {/if}
-            {#if canViewReceipt}
-              <span class="se-meta-dot" aria-hidden="true">·</span>
-              <button
-                type="button"
-                class="se-receipt-btn"
-                onclick={() => expenseItemsRef?.openReceipt()}
-              >
-                <Icon name="receipt" size={12} />
-                <span>Receipt</span>
-              </button>
-            {/if}
-          </div>
-        </header>
-
-        <!-- Slim Inline Auth / Seat Bar (disappears once identified) -->
-        {#if !currentUser}
-          <div
-            bind:this={identityBarEl}
-            class={['se-identity', identityNudge && 'se-nudge']}
-          >
-            <div class="se-id-head">
-              <div>
-                <div class="se-id-title">Sign in to claim your items</div>
-                <div class="se-id-sub">
-                  You’ll only see this bill, not the group’s other expenses.
-                </div>
-              </div>
-              {#if appState.authProviders.password}
-                <div class="se-seg" role="tablist" aria-label="Authentication mode">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={authMode === 'login'}
-                    disabled={codeStepBusy}
-                    class={[authMode === 'login' && 'se-seg-on']}
-                    onclick={() => {
-                      authMode = 'login';
-                      authError = '';
-                    }}
-                  >
-                    Sign in
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={authMode === 'register'}
-                    class={[authMode === 'register' && 'se-seg-on']}
-                    onclick={() => {
-                      authMode = 'register';
-                      authError = '';
-                    }}
-                  >
-                    Create account
-                  </button>
-                </div>
-              {/if}
-            </div>
-
-            {#if codeStepVisible && pendingSignup}
-              <SignupCodeStep
-                bind:this={codeStep}
-                bind:pending={pendingSignup}
-                bind:busy={codeStepBusy}
-                verify={verifySignup}
-                onRestart={restartSignup}
-                compact
-              />
-            {:else if appState.authProviders.google}
-              <div class="se-oauth-block">
-                <GoogleContinueButton
-                  compact
-                  nextPath={`/e/${encodeURIComponent(token)}`}
-                  disabled={authSubmitting}
-                />
-              </div>
-              {#if appState.authProviders.password}
-                <div class="se-oauth-divider" aria-hidden="true">
-                  <span>or continue with email</span>
-                </div>
-              {/if}
-            {/if}
-
-            {#if appState.authProviders.password && !codeStepVisible}
-              <form
-                class="se-auth-form"
-                onsubmit={handleAuthSubmit}
-                onpointerdown={handleFormUse}
-                oninput={handleFormUse}
-              >
-                {#if authMode === 'register'}
-                  <input
-                    bind:this={authNameInputEl}
-                    type="text"
-                    class="input"
-                    placeholder="Your name"
-                    autocomplete="name"
-                    bind:value={authName}
-                    disabled={authSubmitting}
-                    aria-label="Your name"
-                  />
-                {/if}
-                <div class="se-auth-row">
-                  <input
-                    bind:this={authEmailInputEl}
-                    type="email"
-                    class="input"
-                    placeholder="Email"
-                    autocomplete="email"
-                    bind:value={authEmail}
-                    disabled={authSubmitting}
-                    aria-label="Email address"
-                  />
-                  <input
-                    type="password"
-                    class="input"
-                    placeholder={authMode === 'register' ? 'Password (6+ chars)' : 'Password'}
-                    autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                    bind:value={authPassword}
-                    disabled={authSubmitting}
-                    aria-label="Password"
-                  />
-                </div>
-                {#if authError}
-                  <div class="se-inline-err" role="alert">{authError}</div>
-                {/if}
-                <div>
-                  {#if authMode === 'register' && signupFormUsed && turnstileSiteKey}
-                    <TurnstileCheck bind:this={turnstile} siteKey={turnstileSiteKey} />
-                  {/if}
-                  <div class="se-auth-submit">
-                    <GlassButton type="submit" disabled={authSubmitting}>
-                      {#if authSubmitting}
-                        {authMode === 'login' ? 'Signing in…' : 'Creating account…'}
-                      {:else}
-                        {authMode === 'login' ? 'Sign in' : 'Create account'}
-                      {/if}
-                    </GlassButton>
-                  </div>
-                </div>
-              </form>
-            {/if}
-
-            {#if appState.authProviders.google || appState.authProviders.password}
-              <div class="se-consent-wrap">
-                <LegalLinks variant="consent" compact align="left" newTab />
-              </div>
-            {/if}
-          </div>
-        {:else if !viewerMemberId}
-          <div
-            bind:this={identityBarEl}
-            class={['se-identity', identityNudge && 'se-nudge']}
-          >
-            <div class="se-id-title">Who are you?</div>
-            <div class="se-id-sub">
-              Pick your name to link your seat, or join as someone new.
-            </div>
-            <div class="se-seats">
-              {#each unclaimedSeats as seat, i (seat.id)}
-                {#if i === 0}
-                  <button
-                    bind:this={firstSeatBtnEl}
-                    type="button"
-                    class="se-seat"
-                    disabled={joiningSeat}
-                    onclick={() => handleJoinSeat(seat.id)}
-                  >
-                    <span
-                      class="se-seat-av"
-                      style={getSeatBadge(seat).style}
-                      aria-hidden="true"
-                    >
-                      {getSeatBadge(seat).initials}
-                    </span>
-                    <span>{seat.display_name}</span>
-                  </button>
-                {:else}
-                  <button
-                    type="button"
-                    class="se-seat"
-                    disabled={joiningSeat}
-                    onclick={() => handleJoinSeat(seat.id)}
-                  >
-                    <span
-                      class="se-seat-av"
-                      style={getSeatBadge(seat).style}
-                      aria-hidden="true"
-                    >
-                      {getSeatBadge(seat).initials}
-                    </span>
-                    <span>{seat.display_name}</span>
-                  </button>
-                {/if}
-              {/each}
-
-              {#if unclaimedSeats.length === 0}
-                <button
-                  bind:this={firstSeatBtnEl}
-                  type="button"
-                  class="se-seat se-seat-new"
-                  disabled={joiningSeat}
-                  onclick={() => handleJoinSeat()}
-                >
-                  <Icon name="plus" size={12} />
-                  <span>I’m new — join as {currentUser.name}</span>
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  class="se-seat se-seat-new"
-                  disabled={joiningSeat}
-                  onclick={() => handleJoinSeat()}
-                >
-                  <Icon name="plus" size={12} />
-                  <span>I’m new — join as {currentUser.name}</span>
-                </button>
-              {/if}
-            </div>
-            {#if joinError}
-              <div class="se-inline-err" role="alert">{joinError}</div>
-            {/if}
-          </div>
-        {:else}
-          <div class="se-section-label">TAP WHAT YOU HAD</div>
-        {/if}
-
-        <!-- Unified Receipt Component -->
+{#if shared}
+  <LinkPage
+    layout="split"
+    {onGoHome}
+    bottomClearance={step === 'claim' && stacked.current && shareHeight ? `${shareHeight}px` : undefined}
+  >
+    {#snippet slip()}
+      <ReceiptSlip bind:this={slipRef} title={shared!.expense.title} headerExtra={billHeader}>
         <ExpenseItems
           bind:this={expenseItemsRef}
-          detail={shared}
+          detail={shared!}
           currentMemberId={viewerMemberId}
           canAssignOthers={false}
           canSelfClaim={Boolean(viewerMemberId)}
           variant="sheet"
           hideHeader={true}
+          paper
           onBatchSaveClaims={handleBatchSaveClaims}
           onNeedIdentity={handleNeedIdentity}
         />
-      </div>
-    {/if}
+      </ReceiptSlip>
+    {/snippet}
 
-    <div class="se-legal-foot">
-      <LegalLinks variant="footer" compact newTab />
-    </div>
-  </main>
-
-  <!-- Viewport-Fixed Bottom Share & Payment Bar (when identified) -->
-  {#if shared && showPayBar}
-    <div class="se-sticky-foot">
-      <div class="se-sticky-inner">
-        {#if payDrawerOpen && payer && hasPayerPaymentInfo && canPay}
-          <div class="se-pay-drawer">
-            <div class="se-pay-head">
-              <span class="se-pay-title">
-                Pay {payer.display_name} via {payerMethodLabel}
-              </span>
-              <button
-                type="button"
-                class="se-pay-close"
-                aria-label="Close payment details"
-                onclick={() => (payDrawerOpen = false)}
-              >
-                <Icon name="x" size={14} />
-              </button>
-            </div>
-
-            {#if payerHandle}
-              <div class="se-pay-handle-row">
-                <span class="se-pay-handle mono-num">{payerHandle}</span>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onclick={() => copyText(payerHandle, 'handle')}
-                >
-                  <Icon
-                    name={copiedField === 'handle' ? 'check' : 'copy'}
-                    size={12}
-                  />
-                  <span>{copiedField === 'handle' ? 'Copied' : 'Copy'}</span>
-                </button>
-              </div>
-            {/if}
-
-            <div class="se-pay-actions">
-              {#if payerMethod === 'venmo' && venmoUrl}
-                <a
-                  href={venmoUrl}
-                  class="btn btn-primary btn-sm"
-                  rel="noopener noreferrer"
-                >
-                  <span>Open Venmo</span>
-                  <Icon name="arrow-right" size={12} />
-                </a>
-              {:else if payerMethod === 'cashapp' && cashAppUrl}
-                <a
-                  href={cashAppUrl}
-                  target="_blank"
-                  class="btn btn-primary btn-sm"
-                  rel="noopener noreferrer"
-                >
-                  <span>Open Cash App</span>
-                  <Icon name="arrow-right" size={12} />
-                </a>
-              {:else if payerMethod === 'etransfer'}
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onclick={() => copyText(paymentMemo, 'memo')}
-                >
-                  <Icon
-                    name={copiedField === 'memo' ? 'check' : 'copy'}
-                    size={12}
-                  />
-                  <span>
-                    {copiedField === 'memo' ? 'Memo copied' : 'Copy memo'}
-                  </span>
-                </button>
-              {/if}
-
-              {#if !isUsdCurrency && (payerMethod === 'venmo' || payerMethod === 'cashapp')}
-                <span class="se-pay-note">
-                  Enter {formattedRemaining} manually in {payerMethodLabel}
-                </span>
-              {/if}
-            </div>
-          </div>
-        {/if}
-
-        <div class="se-sfoot">
-          <div class="se-sfoot-left">
-            <div class="se-f-lbl">
-              Your share
-              {#if !isViewerPayer && !hasPaidShare && myPaidMinor > 0}
-                <span class="se-f-note">· {formatMinor(myPaidMinor, settleCurrency)} paid</span>
-              {:else if hasPaidShare && !payStale && myNetMinor > 0}
-                <span class="se-f-note">· You're owed {formattedNet}</span>
-              {:else if canPay && payer && !hasPayerPaymentInfo}
-                <span class="se-f-note">· Pay {firstName(payer.display_name)}</span>
-              {/if}
-            </div>
-            <div class="se-f-amt mono-num">
-              {formatMinor(myTotalMinor, paidCurrency)}
-            </div>
-            <div class="se-f-sub">
-              {#if myTotalMinor > 0}
-                {#if myExtrasMinor > 0}
-                  incl. {formatMinor(myExtrasMinor, paidCurrency)} tax &amp; tip
-                {:else if myExtrasMinor < 0}
-                  incl. {formatMinor(myExtrasMinor, paidCurrency)} discount
-                {:else}
-                  incl. tax &amp; tip
-                {/if}
-              {:else}
-                nothing claimed yet
-              {/if}
-            </div>
-          </div>
-
-          <div class="se-sfoot-right">
-            {#if isViewerPayer}
-              <span class="se-foot-tag">You paid this bill</span>
-            {:else if payStale && loadError}
-              <button
-                type="button"
-                class="btn se-pay-btn"
-                onclick={() => loadShared(token, true)}
-              >
-                Couldn't update. Retry
-              </button>
-            {:else if payStale}
-              <button type="button" class="btn se-pay-btn" disabled>Updating…</button>
-            {:else if canPay && payer && hasPayerPaymentInfo}
-              <button
-                type="button"
-                class="btn btn-primary se-pay-btn"
-                onclick={() => (payDrawerOpen = !payDrawerOpen)}
-                aria-expanded={payDrawerOpen}
-              >
-                <span>Pay {firstName(payer.display_name)} {formattedRemaining}</span>
-                <Icon
-                  name={payDrawerOpen ? 'chevron-down' : 'arrow-right'}
-                  size={13}
-                />
-              </button>
-            {:else if canPay && payer}
-              <button
-                type="button"
-                class={['btn', 'btn-primary', 'se-pay-btn', copiedField === 'amount' && 'se-pay-btn-copied']}
-                onclick={() => copyText(formattedRemaining, 'amount')}
-              >
-                <Icon
-                  name={copiedField === 'amount' ? 'check' : 'copy'}
-                  size={13}
-                  strokeWidth={copiedField === 'amount' ? 2.5 : 1.9}
-                />
-                <span>
-                  {copiedField === 'amount' ? 'Copied' : `Copy ${formattedRemaining}`}
-                </span>
-              </button>
-            {:else if hasPaidShare}
-              {@render settledBadge('Paid')}
-            {:else if myNetMinor > 0}
-              {@render settledBadge(`You're owed ${formattedNet}`)}
-            {:else if myNetMinor < 0}
-              <span class="se-foot-tag">You owe {formattedNet} in the group overall</span>
-            {:else if mySettleMinor > 0}
-              {@render settledBadge("You're settled up")}
-            {:else}
-              <button
-                type="button"
-                class="btn btn-primary se-pay-btn"
-                disabled
-              >
-                Tap items above
-              </button>
-            {/if}
-          </div>
+    {#snippet actions()}
+      {#if step === 'signin'}
+        <div class="auth-block" bind:this={authBlockEl}>
+          <AuthView
+            bind:this={authRef}
+            embedded
+            heading="Sign in to claim your items"
+            registerHeading="Create an account to claim your items"
+            subtitle={`You’ll join ${shared!.group_name} and can see its other expenses.`}
+            nextPath={`/e/${encodeURIComponent(token)}`}
+          />
         </div>
+      {:else if step === 'checking'}
+        <p class="link-status" role="status">Signing you in…</p>
+      {:else if step === 'seat'}
+        <section class="seat-step" bind:this={seatSectionEl} aria-labelledby="seat-heading">
+          <h2 id="seat-heading" class="link-heading" tabindex="-1" bind:this={seatHeadingEl}>Who are you?</h2>
+          <p class="link-lead">Pick your name to join {shared!.group_name}, or join as someone new.</p>
+          <ul class="seat-list">
+            {#each unclaimedSeats as seat (seat.id)}
+              <li>
+                <button type="button" class="seat" disabled={joiningSeat} onclick={() => handleJoinSeat(seat.id)}>
+                  <span class="seat-av" style={getSeatBadge(seat).style} aria-hidden="true">
+                    {getSeatBadge(seat).initials}
+                  </span>
+                  <span class="seat-name">{seat.display_name}</span>
+                  <Icon name="chevron-right" size={16} />
+                </button>
+              </li>
+            {/each}
+            <li>
+              <button type="button" class="seat" disabled={joiningSeat} onclick={() => handleJoinSeat()}>
+                <span class="seat-plus" aria-hidden="true"><Icon name="plus" size={14} /></span>
+                <span class="seat-name">I’m new, join as {currentUser?.name}</span>
+                <Icon name="chevron-right" size={16} />
+              </button>
+            </li>
+          </ul>
+          {#if joinError}
+            <p class="link-error" role="alert">{joinError}</p>
+          {/if}
+        </section>
+      {:else if viewerMemberId}
+        <SharedBillShare
+          bind:this={shareRef}
+          bind:height={shareHeight}
+          shared={shared!}
+          {viewerMemberId}
+          {draftTotalMinor}
+          unsavedCount={claimCount}
+          {saving}
+          {payStale}
+          updateFailed={Boolean(loadError)}
+          {goingToGroup}
+          {groupError}
+          onSave={handleSave}
+          onDiscard={handleDiscard}
+          onRetry={() => loadShared(token, true)}
+          onGoToGroup={handleGoToGroup}
+        />
+      {/if}
+    {/snippet}
+  </LinkPage>
+{:else if loading}
+  <LinkPage layout="stack" {onGoHome}>
+    {#snippet slip()}
+      <ReceiptSlip>
+        <div class="slip-status" role="status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Loading the bill…</span>
+        </div>
+      </ReceiptSlip>
+    {/snippet}
+  </LinkPage>
+{:else if notFound}
+  <LinkPage layout="stack" {onGoHome}>
+    {#snippet slip()}
+      <ReceiptSlip torn="both" title="This bill link is no longer active" titleSize="sentence" headerExtra={deadSay} />
+    {/snippet}
+    {#snippet actions()}
+      <div class="link-buttons">
+        <GlassButton onclick={onGoHome}>Go to Receipt Club</GlassButton>
       </div>
-    </div>
-  {/if}
-</div>
+    {/snippet}
+  </LinkPage>
+{:else}
+  <LinkPage layout="stack" {onGoHome}>
+    {#snippet slip()}
+      <ReceiptSlip title="Couldn’t load this bill" titleSize="sentence" headerExtra={errorSay} />
+    {/snippet}
+    {#snippet actions()}
+      <div class="link-buttons">
+        <GlassButton onclick={() => loadShared(token)}>Try again</GlassButton>
+        <button type="button" class="text-link" onclick={onGoHome}>Go to Receipt Club</button>
+      </div>
+    {/snippet}
+  </LinkPage>
+{/if}
+
+{#if showPinnedSignIn}
+  <div class="pin">
+    <GlassButton onclick={handleNeedIdentity}>Sign in to claim your items</GlassButton>
+  </div>
+{/if}
+
+<p class="sr-only" aria-live="polite">{announcement}</p>
 
 {#if paymentWarning && shared}
   <PaymentWarningModal
@@ -1151,725 +565,282 @@
   />
 {/if}
 
-{#snippet settledBadge(label: string)}
-  <span class="se-paid-badge">
-    <Icon name="check" size={13} strokeWidth={2.4} />
-    <span>{label}</span>
-  </span>
+{#snippet billHeader()}
+  {#if shared}
+    <p class="bill-total mono-num">
+      {formatMinor(shared.summary.total_minor, paidCurrency)}
+      {#if isForeignFx}
+        <span class="bill-fx">≈ {formatMinor(shared.summary.settle_total_minor, settleCurrency)}</span>
+      {/if}
+    </p>
+    <p class="bill-meta">{billMeta}</p>
+    {#if canViewReceipt}
+      <button type="button" class="bill-receipt" onclick={() => expenseItemsRef?.openReceipt()}>
+        <Icon name="receipt" size={13} />
+        <span>Receipt</span>
+      </button>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet deadSay()}
+  <p class="slip-say">It may have been reset, or the expense was removed. Ask whoever sent it for a new one.</p>
+{/snippet}
+
+{#snippet errorSay()}
+  <p class="slip-say">{loadError || 'Something went wrong.'}</p>
 {/snippet}
 
 <style>
-  .se-page {
-    min-height: 100dvh;
-    background: var(--bg-sidebar);
-    color: var(--ink-primary);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .se-page.se-has-foot {
-    padding-bottom: calc(108px + env(safe-area-inset-bottom));
-  }
-
-  .se-page.se-has-drawer {
-    padding-bottom: calc(220px + env(safe-area-inset-bottom));
-  }
-
-  /* ---------- Minimal Error/Loading Top Bar ---------- */
-  .se-topbar {
-    height: 50px;
-    padding: 0 18px;
-    background: var(--bg-canvas);
-    border-bottom: 1px solid var(--border-hairline);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    position: sticky;
-    top: 0;
-    z-index: 25;
-  }
-
-  .se-brand {
-    display: inline-flex;
-    align-items: center;
-    color: var(--ink-primary);
-  }
-
-  /* ---------- Main Stage ---------- */
-  .se-main {
-    flex: 1;
-    width: 100%;
-    max-width: 480px;
-    margin: 0 auto;
-    padding: 20px 14px 28px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  /* ---------- Centered Sheet Card (Desktop) ---------- */
-  .se-card {
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    border-radius: 12px;
-    box-shadow: var(--shadow-sm);
-    display: flex;
-    flex-direction: column;
-    overflow: clip;
-  }
-
-  /* ---------- Compact Unified Header ---------- */
-  .se-head {
-    padding: 16px 18px 14px;
-    border-bottom: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-  }
-
-  .se-head-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-
-  .se-title {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.025em;
-    line-height: 1.25;
-    color: var(--ink-primary);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .se-user-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 10px 0 4px;
-    border-radius: var(--radius-full);
-    background: var(--bg-sidebar);
-    border: 1px solid var(--border-hairline);
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--ink-primary);
-    max-width: 148px;
-    flex-shrink: 0;
-  }
-
-  .se-user-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .se-av-xs {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 8.5px;
-    font-weight: 600;
-    flex-shrink: 0;
-    background: var(--av-bg);
-    color: var(--av-ink);
-    border: 1px var(--av-border, solid) var(--av-ring);
-  }
-
-  .se-signin-btn {
-    flex-shrink: 0;
-    height: 30px;
-  }
-
-  .se-meta {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px 6px;
-    margin-top: 6px;
-    font-size: 12.5px;
-    line-height: 1.4;
-    color: var(--ink-secondary);
-  }
-
-  .se-meta-paid {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-
-  .se-meta-amt {
+  /* ---------- Slip header ---------- */
+  .bill-total {
+    margin: 8px 0 0;
+    font-size: 16px;
     font-weight: 500;
     color: var(--ink-primary);
   }
 
-  .se-meta-fx {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-  }
-
-  .se-meta-dot {
-    color: var(--ink-muted);
-  }
-
-  .se-meta-group {
-    color: var(--ink-muted);
-    max-width: 160px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .se-receipt-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--ink-primary);
-    padding: 1px 6px;
-    margin: -1px 0;
-    border-radius: var(--radius-xs);
-    background: var(--bg-subtle);
-    transition: background var(--dur-fast) var(--ease-out);
-  }
-
-  .se-receipt-btn:hover {
-    background: var(--bg-hover);
-  }
-
-  /* ---------- Slim Inline Auth / Seat Bar ---------- */
-  .se-identity {
-    margin: 12px 16px 4px;
-    border: 1px solid var(--border-selected);
-    background: var(--bg-selected);
-    border-radius: 10px;
-    padding: 12px;
-  }
-
-  .se-nudge {
-    animation: se-nudge 450ms var(--ease-out);
-  }
-
-  @keyframes se-nudge {
-    0%,
-    100% {
-      transform: none;
-    }
-    25% {
-      transform: translateX(-4px);
-    }
-    50% {
-      transform: translateX(4px);
-    }
-    75% {
-      transform: translateX(-2px);
-    }
-  }
-
-  .se-id-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .se-id-title {
-    font-weight: 600;
+  .bill-fx {
+    margin-left: 4px;
     font-size: 13px;
-    color: var(--ink-primary);
-  }
-
-  .se-id-sub {
-    font-size: 12px;
-    color: var(--ink-secondary);
-    margin-top: 2px;
-  }
-
-  .se-seg {
-    display: inline-flex;
-    background: rgba(255, 255, 255, 0.72);
-    border: 1px solid var(--border-selected);
-    border-radius: 7px;
-    padding: 2px;
-    gap: 2px;
-    flex-shrink: 0;
-  }
-
-  .se-seg button {
-    height: 26px;
-    padding: 0 9px;
-    border-radius: 5px;
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-    transition:
-      background var(--dur-fast) var(--ease-out),
-      color var(--dur-fast);
-  }
-
-  .se-seg button:hover {
-    color: var(--ink-primary);
-  }
-
-  .se-seg button.se-seg-on {
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
-    box-shadow: var(--shadow-xs);
-  }
-
-  .se-oauth-block {
-    margin-top: 10px;
-  }
-
-  .se-oauth-divider {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 10px 0 2px;
-    color: var(--ink-muted);
-    font-size: 11px;
-  }
-
-  .se-oauth-divider::before,
-  .se-oauth-divider::after {
-    content: '';
-    flex: 1;
-    height: 1px;
-    background: var(--border-selected);
-  }
-
-  .se-auth-form {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-top: 10px;
-  }
-
-  .se-auth-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-
-  .se-auth-submit {
-    --glass-button-radius: 12px;
-    width: 100%;
-    height: 40px;
-  }
-
-  .se-auth-submit :global(button) {
-    width: 100%;
-    height: 100%;
-    font-size: 14px;
-  }
-
-  .se-inline-err {
-    font-size: 12px;
-    color: var(--neg-ink);
-    background: var(--neg-bg);
-    border: 1px solid var(--neg-border);
-    border-radius: 6px;
-    padding: 6px 8px;
-    margin-top: 4px;
-  }
-
-  /* ---------- Seat Chips ---------- */
-  .se-seats {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
-  }
-
-  .se-seat {
-    min-height: 36px;
-    padding: 0 12px 0 5px;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--ink-primary);
-    transition:
-      border-color var(--dur-fast) var(--ease-out),
-      box-shadow var(--dur-fast) var(--ease-out),
-      transform var(--dur-fast);
-  }
-
-  .se-seat:hover:not(:disabled) {
-    border-color: var(--border-strong);
-    box-shadow: var(--shadow-xs);
-  }
-
-  .se-seat:active:not(:disabled) {
-    transform: scale(0.97);
-  }
-
-  .se-seat-av {
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 9px;
-    font-weight: 600;
-    background: var(--av-bg);
-    color: var(--av-ink);
-    border: 1px var(--av-border, solid) var(--av-ring);
-    flex-shrink: 0;
-  }
-
-  .se-seat-new {
-    padding: 0 12px;
-    color: var(--ink-secondary);
-    border-style: dashed;
-    border-color: var(--border-strong);
-  }
-
-  .se-seat-new:hover:not(:disabled) {
-    color: var(--ink-primary);
-    border-style: solid;
-  }
-
-  /* ---------- Crisp Uppercase Section Label ---------- */
-  .se-section-label {
-    padding: 14px 18px 6px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--ink-muted);
-    background: var(--bg-canvas);
-  }
-
-  /* ---------- Viewport-Fixed Bottom Share Bar ---------- */
-  .se-sticky-foot {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 30;
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border-top: 1px solid var(--border-hairline);
-    padding-bottom: calc(12px + env(safe-area-inset-bottom));
-    box-shadow: 0 -4px 20px rgba(15, 23, 42, 0.05);
-  }
-
-  .se-sticky-inner {
-    width: 100%;
-    max-width: 480px;
-    margin: 0 auto;
-  }
-
-  .se-pay-drawer {
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border-subtle);
-    background: var(--bg-sidebar);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .se-pay-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .se-pay-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--ink-primary);
-  }
-
-  .se-pay-close {
-    width: 28px;
-    height: 28px;
-    border-radius: 6px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    font-weight: 400;
     color: var(--ink-secondary);
   }
 
-  .se-pay-close:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-
-  .se-pay-handle-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 10px;
-    border-radius: 8px;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-  }
-
-  .se-pay-handle {
-    font-size: 13px;
-    color: var(--ink-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .se-pay-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .se-pay-note {
-    font-size: 11.5px;
-    color: var(--ink-secondary);
-  }
-
-  .se-sfoot {
-    padding: 12px 16px 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .se-sfoot-left {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .se-f-lbl {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    font-weight: 500;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .se-f-note {
-    color: var(--ink-secondary);
-  }
-
-  .se-f-amt {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
-  }
-
-  .se-f-sub {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .se-sfoot-right {
-    flex-shrink: 0;
-  }
-
-  .se-pay-btn {
-    min-height: 44px;
-    padding: 0 16px;
+  .bill-meta {
+    margin: 5px 0 0;
     font-size: 13.5px;
-    font-weight: 500;
-    border-radius: 10px;
-    white-space: nowrap;
-    gap: 6px;
+    color: var(--ink-secondary);
+    overflow-wrap: anywhere;
+    text-wrap: balance;
   }
 
-  .se-pay-btn-copied {
-    background: var(--pos-ink);
-    border-color: var(--pos-ink);
-    color: var(--ink-inverse);
-  }
-
-  .se-pay-btn-copied:hover:not(:disabled) {
-    background: var(--pos-ink);
-    border-color: var(--pos-ink);
-  }
-
-  .se-paid-badge {
-    height: 38px;
-    padding: 0 12px;
-    border-radius: 9px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--pos-ink);
-    background: var(--pos-bg);
-    border: 1px solid var(--pos-border);
+  .bill-receipt {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-  }
-
-  .se-foot-tag {
-    font-size: 12.5px;
-    color: var(--ink-secondary);
-    font-weight: 500;
-  }
-
-  /* ---------- Empty / Loading / 404 State Card ---------- */
-  .se-state-card {
-    margin-top: 32px;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    border-radius: 12px;
-    box-shadow: var(--shadow-sm);
-    padding: 32px 24px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .se-state-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
+    min-height: 32px;
+    margin-top: 8px;
+    padding: 0 12px;
+    border-radius: var(--radius-full);
     background: var(--bg-subtle);
+    color: var(--ink-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    transition: background var(--dur-fast) var(--ease-out);
+  }
+
+  @media (hover: hover) {
+    .bill-receipt:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .slip-say {
+    max-width: 32ch;
+    margin: 8px auto 0;
+    font-size: 14px;
     color: var(--ink-secondary);
-    display: inline-flex;
+    text-wrap: balance;
+  }
+
+  .slip-status {
+    display: flex;
     align-items: center;
     justify-content: center;
-    margin-bottom: 2px;
-  }
-
-  .se-state-icon-err {
-    background: var(--neg-bg);
-    color: var(--neg-ink);
-  }
-
-  .se-state-title {
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--ink-primary);
-  }
-
-  .se-state-sub {
-    font-size: 12.5px;
+    gap: 10px;
+    padding: 34px 24px 30px;
+    font-size: 14px;
     color: var(--ink-secondary);
-    max-width: 340px;
-    line-height: 1.5;
   }
 
-  .se-state-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 4px;
-  }
-
-  .se-spinner {
-    width: 22px;
-    height: 22px;
+  .spinner {
+    width: 18px;
+    height: 18px;
     border-radius: 50%;
     border: 2px solid var(--border-hairline);
     border-top-color: var(--ink-primary);
-    animation: se-spin 0.7s linear infinite;
+    animation: spin 0.7s linear infinite;
   }
 
-  @keyframes se-spin {
+  @keyframes spin {
     to {
       transform: rotate(360deg);
     }
   }
 
-  .se-legal-foot {
-    padding: 16px 0 8px;
+  /* ---------- Actions ---------- */
+  .link-heading {
+    margin: 0;
+    font-family: var(--font-serif);
+    font-size: var(--link-heading-size, 27px);
+    font-weight: 400;
+    line-height: 1.12;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
   }
 
-  .se-consent-wrap {
-    margin-top: 10px;
+  .link-heading:focus {
+    outline: none;
+  }
+
+  .link-heading:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 4px;
+    border-radius: 2px;
+  }
+
+  .link-lead {
+    margin: 4px 0 0;
+    font-size: var(--link-lead-size, 13.5px);
+    color: var(--ink-secondary);
+    text-wrap: balance;
+  }
+
+  .link-status {
+    margin: 0;
+    font-size: 14px;
+    color: var(--ink-secondary);
+  }
+
+  .link-error {
+    margin: 10px 0 0;
+    font-size: 13px;
+    color: var(--neg-ink);
+  }
+
+  .link-buttons {
+    display: grid;
+    gap: 6px;
+  }
+
+  .link-buttons :global(.glass-button) {
+    width: 100%;
+    height: 48px;
+    font-size: 15px;
+  }
+
+  .text-link {
+    min-height: 44px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--ink-secondary) 40%, transparent);
+    text-underline-offset: 3px;
+  }
+
+  /* Picking a name: one white list on the paper */
+  .seat-list {
+    margin: var(--link-block-gap, 16px) 0 0;
+    padding: 0 14px;
+    list-style: none;
+    border-radius: 14px;
+    background: var(--bg-canvas);
+    box-shadow: var(--shadow-sm);
+    text-align: left;
+  }
+
+  .seat-list li + li {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .seat {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 54px;
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    text-align: left;
+  }
+
+  .seat :global(svg:last-child) {
+    margin-left: auto;
+    flex-shrink: 0;
+    color: var(--ink-muted);
+  }
+
+  .seat:disabled {
+    opacity: 0.6;
+  }
+
+  @media (hover: hover) {
+    .seat:hover:not(:disabled) {
+      color: var(--action-primary);
+    }
+  }
+
+  .seat-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .seat-av,
+  .seat-plus {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  .seat-av {
+    background: var(--av-bg);
+    color: var(--av-ink);
+    border: 1px var(--av-border, solid) var(--av-ring);
+  }
+
+  .seat-plus {
+    border: 1px dashed var(--border-strong);
+    color: var(--ink-secondary);
+  }
+
+  /* ---------- Pinned sign-in on phones ---------- */
+  .pin {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    display: flex;
+    justify-content: center;
+    padding: 12px 18px calc(14px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg-paper-bar);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border-paper);
+  }
+
+  .pin :global(.glass-button) {
+    width: 100%;
+    max-width: 360px;
+    height: 48px;
+    font-size: 15px;
   }
 
   @media (max-width: 767px) {
-    .se-seg {
-      width: 100%;
-    }
-
-    .se-seg button {
-      flex: 1;
-      height: 44px;
-    }
-
-    .se-auth-submit,
-    .se-seat {
+    .bill-receipt {
       min-height: 44px;
-    }
-
-    .se-meta {
-      row-gap: 8px;
-    }
-
-    .se-pay-handle-row {
-      min-height: 46px;
+      margin-bottom: -6px;
     }
   }
 
-  /* ---------- Full-Bleed Native Mobile Sheet (< 640px) ---------- */
-  @media (max-width: 639px) {
-    .se-page {
-      background: var(--bg-canvas);
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation-duration: 2s;
     }
+  }
 
-    .se-main {
-      max-width: 100%;
-      padding: 0;
-    }
-
-    .se-card {
-      --claim-bar-top: var(--header-offset);
-      border: none;
-      border-radius: 0;
-      box-shadow: none;
-      overflow: visible;
-    }
-
-    .se-head {
-      padding: calc(14px + env(safe-area-inset-top)) 16px 12px;
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      background: rgba(255, 255, 255, 0.96);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-    }
-
-    .se-section-label {
-      padding: 14px 16px 4px;
-    }
-
-    .se-identity {
-      margin: 12px 16px 4px;
-    }
-
-    .se-auth-row {
-      grid-template-columns: 1fr;
-    }
-
-    .se-state-card {
-      margin: 24px 16px;
+  @media (forced-colors: active) {
+    .seat-list,
+    .pin {
+      border: 1px solid CanvasText;
     }
   }
 </style>

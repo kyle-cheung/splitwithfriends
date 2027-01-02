@@ -1,3 +1,7 @@
+import { existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Locator, Page } from '@playwright/test';
 import type { ItemizedExpenseDetail } from '../src/lib/types';
 import { Api, bar, expect, expectBackLeaves, fakeViewport, historyDepth, openApp, settled, sheet, test } from './fixtures';
@@ -13,6 +17,44 @@ const saveClaims = (root: Locator) => saveBar(root).getByRole('button', { name: 
 const itemRow = (root: Locator, name: string) => root.locator('.ei-item').filter({ hasText: name });
 const shareAmount = (root: Locator, name: string) =>
   root.locator('.ei-person').filter({ hasText: name }).locator('.ei-amt');
+
+/** Someone with their own account, under a name of their choosing. Returns their email. */
+async function registerAs(guest: Api, name: string): Promise<string> {
+  const email = `${name.toLowerCase()}-${crypto.randomUUID()}@example.com`;
+  await guest.call('POST', '/auth/register', { name, email, password: 'password123!' });
+  return email;
+}
+
+/**
+ * Turns someone back into a guest who can only see one bill, as joining from a bill link did before it joined the
+ * group. Nothing in the API makes one any more, so this writes to the test server's database, found by the email.
+ */
+function makeBillOnlyGuest(email: string, expenseId: string): void {
+  const dirs = readdirSync(tmpdir()).filter((name) => name.startsWith('receipt-club-e2e-'));
+  for (const dir of dirs) {
+    const path = join(tmpdir(), dir, 'e2e.db');
+    if (!existsSync(path)) continue;
+    const db = new DatabaseSync(path);
+    try {
+      db.exec('PRAGMA busy_timeout = 5000');
+      const user = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: string } | undefined;
+      if (!user) continue;
+      const member = db.prepare('SELECT id FROM group_members WHERE user_id = ?').get(user.id) as { id: string };
+      db.prepare(`UPDATE group_members SET access_scope = 'expense_only' WHERE id = ?`).run(member.id);
+      db.prepare('INSERT OR IGNORE INTO expense_share_grants (expense_id, member_id) VALUES (?, ?)').run(expenseId, member.id);
+      return;
+    } finally {
+      db.close();
+    }
+  }
+  throw new Error(`no test database has ${email}`);
+}
+
+/** Joins the group from a bill link, the way someone who was sent it does. */
+async function joinFromLink(page: Page, name: string): Promise<void> {
+  await page.getByRole('button', { name: `I’m new, join as ${name}` }).click();
+  await expect(page.getByRole('region', { name: 'Your share' })).toBeVisible();
+}
 
 async function openBalances(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Balances', exact: true }).click();
@@ -890,16 +932,14 @@ test('a free item is flagged and can be restored after closing the sheet', async
 test('the receipt photo on the public page closes on Back', async ({ api, group, browser, baseURL }) => {
   const { id } = await api.addItemizedExpense(group, 'Night market');
   const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
-  // Someone who only has the link, not the group: members are sent into the app instead.
+  // Someone who only has the link joins from the page and stays on it: members who open it are sent into the app.
   const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.9' } });
-  const guest = new Api(context.request, baseURL!);
-  await guest.register();
-  await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
 
   const page = await context.newPage();
   await page.goto('/privacy');
   await page.goto(`/e/${share_token}`);
-  await expect(page.getByText('Pho bo tai')).toBeVisible();
+  await joinFromLink(page, 'Nora');
   await page.getByRole('button', { name: 'Receipt', exact: true }).click();
   await expect(sheet(page, 'Receipt photo')).toBeVisible();
   // Neither is offered here: a guest can only claim for themselves.
@@ -912,6 +952,75 @@ test('the receipt photo on the public page closes on Back', async ({ api, group,
   await context.close();
 });
 
+test('joining from a bill link stays on it through a refresh, then Go to the group opens the bill there', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.11' } });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
+  const page = await context.newPage();
+  // The focus refresh waits 3s after the last read; the clock skips that wait.
+  await page.clock.install();
+  await page.goto(`/e/${share_token}`);
+  await joinFromLink(page, 'Nora');
+  const share = page.getByRole('region', { name: 'Your share' });
+
+  // Mid-claim, coming back to the tab re-reads the bill, which now says Nora is a member. She stays put.
+  await page.getByText('Pho bo tai').click();
+  await expect(share).toContainText('1 unsaved change');
+  await page.clock.fastForward(5000);
+  const reread = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(`/shared/${share_token}`));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect((await reread).ok()).toBe(true);
+  await expect(page).toHaveURL(new RegExp(`/e/${share_token}$`));
+  await expect(share).toContainText('1 unsaved change');
+
+  await share.getByRole('button', { name: 'Save', exact: true }).click();
+  await share.getByRole('button', { name: `Go to ${group.name}` }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(expense(page).locator('.ei-title')).toHaveText('Night market');
+  await context.close();
+});
+
+test('a guest from before claiming joined groups joins when they go to the group', async ({
+  api,
+  group,
+  browser,
+  baseURL,
+}) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.12' } });
+  const guest = new Api(context.request, baseURL!);
+  const email = await registerAs(guest, 'Nora');
+  await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
+  makeBillOnlyGuest(email, id);
+
+  const page = await context.newPage();
+  await page.goto(`/e/${share_token}`);
+  const share = page.getByRole('region', { name: 'Your share' });
+  await expect(share).toBeVisible();
+  const joins: (string | null)[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith(`/shared/${share_token}/join`)) joins.push(r.postData());
+  });
+  await share.getByRole('button', { name: `Go to ${group.name}` }).dblclick();
+  await expect(expense(page).locator('.ei-title')).toHaveText('Night market');
+  // Once, and with an empty body: a display name would rename their seat.
+  expect(joins).toHaveLength(1);
+  expect(JSON.parse(joins[0] || '{}')).toEqual({});
+  const members = await guest.call<{ members?: { display_name: string; access_scope: string }[] }>(
+    'GET',
+    `/groups/${group.id}/members`,
+  );
+  expect(members.members?.find((m) => m.display_name === 'Nora')?.access_scope).toBe('group');
+  await context.close();
+});
+
 test('a guest stages their own claim and sees the payable amount after Save', async ({
   api,
   group,
@@ -921,15 +1030,14 @@ test('a guest stages their own claim and sees the payable amount after Save', as
   const { id } = await api.addItemizedExpense(group, 'Night market');
   const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
   const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.10' } });
-  const guest = new Api(context.request, baseURL!);
-  await guest.register();
-  await guest.call('POST', `/shared/${share_token}/join`, { display_name: 'Nora' });
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
 
   const page = await context.newPage();
   await page.goto('/privacy');
   await page.goto(`/e/${share_token}`);
-  const action = page.locator('.se-sfoot-right');
-  await expect(action).toHaveText('Tap items above');
+  await joinFromLink(page, 'Nora');
+  const share = page.getByRole('region', { name: 'Your share' });
+  await expect(share).toContainText('nothing claimed yet');
   await page.getByRole('button', { name: 'Breakdown', exact: true }).click();
   const noraShare = page.locator('.ei-person').filter({ hasText: 'Nora' }).locator('.ei-amt');
   await expect(noraShare).toHaveText('CA$0.00');
@@ -938,15 +1046,15 @@ test('a guest stages their own claim and sees the payable amount after Save', as
   page.on('request', (request) => {
     if (request.method() === 'PUT' && request.url().endsWith('/claims')) claims.push(request.url());
   });
-  const staged = page.locator('.claim-save-bar');
+  const save = share.getByRole('button', { name: 'Save', exact: true });
   await page.getByText('Pho bo tai').click();
-  await expect(staged).toContainText('1 unsaved change');
+  await expect(share).toContainText('1 unsaved change');
   await expect(noraShare).toHaveText('CA$29.00');
   expect(claims).toEqual([]);
 
   await page.goBack();
   await prompt(page).getByRole('button', { name: 'Keep editing' }).click();
-  await expect(staged).toBeVisible();
+  await expect(save).toBeVisible();
 
   // Hold the re-read back so the updating state stays observable until the refreshed shared receipt lands.
   let release = () => {};
@@ -956,15 +1064,15 @@ test('a guest stages their own claim and sees the payable amount after Save', as
     await route.continue();
   });
   const claimed = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/expenses/${id}/claims`));
-  await staged.getByRole('button', { name: 'Save', exact: true }).click();
+  await save.click();
   expect((await claimed).ok()).toBe(true);
-  await expect(staged).toBeHidden();
+  await expect(save).toHaveCount(0);
   expect(claims).toHaveLength(1);
-  await expect(page.locator('.se-f-amt')).toHaveText('CA$29.00');
-  await expect(action).toHaveText('Updating…');
+  await expect(share.locator('.share-amt')).toHaveText('CA$29.00');
+  await expect(share.getByRole('status')).toHaveText('Updating…');
   release();
 
-  await expect(action).toHaveText('Copy CA$29.00');
+  await expect(share.getByRole('button', { name: 'Copy CA$29.00' })).toBeVisible();
   await context.close();
 });
 
