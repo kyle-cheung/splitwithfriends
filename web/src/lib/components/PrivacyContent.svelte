@@ -209,11 +209,18 @@
           </td>
         </tr>
         <tr>
-          <td><strong>Bill guests</strong>, who sign in and join through a bill link</td>
+          <td><strong>Earlier bill guests</strong>, who joined through a bill link before it made them members and haven't joined the group since</td>
           <td>
-            All of the above for that bill, plus the receipt photo and the payer's payout details only.
+            All of the above for their bills, plus the receipt photo and the payer's payout details only.
             They can mark their own items. They can't see other members' payout details or the group's
             other expenses and balances.
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Anyone who signs in and joins through a bill link</strong></td>
+          <td>
+            They become members of that group and can see everything a member can, including its other
+            expenses and members.
           </td>
         </tr>
         <tr>
@@ -225,9 +232,9 @@
   </div>
   <p>
     Links work for anyone who has them, and people can forward them. You can reset either kind of link in
-    the app. Resetting a bill link also removes guests' access to that bill. Resetting an invite link stops
-    new people from joining with the old one, but doesn't remove existing members. Resetting a link can't
-    erase copies or screenshots someone already saved.
+    the app. Resetting either kind stops new people from using the old one, but doesn't remove people who
+    already joined the group. Resetting a bill link does remove earlier bill guests' access to that bill.
+    Resetting a link can't erase copies or screenshots someone already saved.
   </p>
 
   <h2 id="companies">5. Companies involved in running {LEGAL_CONFIG.productName}</h2>

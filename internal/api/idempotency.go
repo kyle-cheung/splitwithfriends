@@ -305,6 +305,7 @@ func verifyIdempotentReplayAccess(
 		ID           string `json:"id"`
 		GroupID      string `json:"group_id"`
 		CreatedGroup bool   `json:"created_group"`
+		ShareToken   string `json:"share_token"`
 		Group        *struct {
 			ID string `json:"id"`
 		} `json:"group"`
@@ -326,6 +327,17 @@ func verifyIdempotentReplayAccess(
 			"INSUFFICIENT_SCOPE",
 			"API token lacks required scope",
 			map[string]any{"required_scope": auth.ScopeManageGroups},
+		)
+		return false
+	}
+	// A share token lets people join the group, so replaying one needs manage:invites too.
+	if envelope.ShareToken != "" && p.AuthMethod == AuthMethodBearer && !p.HasScope(auth.ScopeManageInvites) {
+		WriteError(
+			w,
+			http.StatusForbidden,
+			"INSUFFICIENT_SCOPE",
+			"API token lacks required scope",
+			map[string]any{"required_scope": auth.ScopeManageInvites},
 		)
 		return false
 	}

@@ -13,11 +13,8 @@ import (
 	"github.com/kyle-cheung/splitwithfriends/internal/domain"
 )
 
-// Sentinel errors returned by expense share link operations.
-var (
-	ErrShareLinkNotFound       = errors.New("expense share link not found")
-	ErrSeatRequiresGroupInvite = fmt.Errorf("%w: seat has activity on other group expenses and requires a group invite link to claim", ErrConflict)
-)
+// ErrShareLinkNotFound is returned when a share token is unknown, reset, or its expense is deleted.
+var ErrShareLinkNotFound = errors.New("expense share link not found")
 
 // SharedExpensePreview bundles non-sensitive group metadata with a live itemized expense detail
 // for rendering a shared expense link (/e/{token}). Never includes invite_token or share_token.
@@ -59,8 +56,8 @@ func (s *Store) GetOrCreateExpenseShareToken(ctx context.Context, expenseID stri
 }
 
 // ResetExpenseShareToken rotates an expense's durable share_token and revokes
-// expense_share_grants for expense_only guests on that expense while preserving
-// full group members' access.
+// expense_share_grants for legacy expense_only guests on that expense. People who already
+// joined the group through the link keep their membership.
 func (s *Store) ResetExpenseShareToken(ctx context.Context, expenseID string) (string, error) {
 	return s.GetOrCreateExpenseShareToken(ctx, expenseID, true)
 }
@@ -180,40 +177,14 @@ func (s *Store) GetSharedExpensePreviewForUser(ctx context.Context, token, viewe
 		return nil, err
 	}
 
-	participatingOnExpense := make(map[string]struct{})
-	if detail.Expense != nil {
-		participatingOnExpense[detail.Expense.PaidByMemberID] = struct{}{}
-		for _, sp := range detail.Expense.Splits {
-			participatingOnExpense[sp.MemberID] = struct{}{}
-		}
-	}
-	for _, it := range detail.Items {
-		for _, c := range it.Claims {
-			participatingOnExpense[c.MemberID] = struct{}{}
-		}
-	}
-
+	// Every unclaimed seat can be picked, as on an invite link. The preview carries only the
+	// seat's name, never anything about its activity on other expenses.
 	claimableIDs := make([]string, 0)
-	filteredMembers := make([]domain.GroupMember, 0, len(detail.Members))
 	for _, m := range detail.Members {
-		if m.UserID != nil {
-			filteredMembers = append(filteredMembers, m)
-			continue
-		}
-		hasOtherActivity, err := placeholderHasOtherGroupActivityTx(ctx, tx, groupID, m.ID, expenseID)
-		if err != nil {
-			return nil, err
-		}
-		if !hasOtherActivity {
+		if m.UserID == nil {
 			claimableIDs = append(claimableIDs, m.ID)
-			filteredMembers = append(filteredMembers, m)
-		} else if _, onThisExpense := participatingOnExpense[m.ID]; onThisExpense {
-			// Keep display metadata for placeholders already participating on this expense,
-			// but omit them from ClaimableMemberIDs and reject claiming them via share link.
-			filteredMembers = append(filteredMembers, m)
 		}
 	}
-	detail.Members = filteredMembers
 
 	preview := &SharedExpensePreview{
 		GroupID:            groupID,
@@ -240,16 +211,16 @@ func (s *Store) GetSharedExpensePreviewForUser(ctx context.Context, token, viewe
 	return preview, nil
 }
 
-// GrantExpenseShareAccess binds an authenticated user to a member seat on the expense
-// identified by token while enforcing expense_only isolation:
-//   - If the user is already a full group member (access_scope='group'), returns that member
-//     directly without downgrading access_scope.
-//   - If the user already has an expense_only seat in the group, ensures expense_share_grants
-//     exists for this expense and returns that member.
-//   - If claimMemberID != "", atomically claims that unclaimed placeholder seat (user_id IS NULL)
-//     with access_scope='expense_only' and records expense_share_grants.
-//   - Otherwise creates a new group_members row with access_scope='expense_only' and records
-//     expense_share_grants.
+// GrantExpenseShareAccess joins an authenticated user to the group of the expense identified by
+// token, with the same access an invite link gives (access_scope='group'):
+//   - A full group member is returned unchanged.
+//   - claimMemberID != "" atomically claims that unclaimed seat (ErrSeatAlreadyClaimed if taken).
+//   - Otherwise a new seat is created, named displayName or the user's name.
+//
+// A legacy bill-only (expense_only) guest is upgraded in place, keeping claims, splits and
+// settlements; if they pick a different unclaimed seat, their seat is merged into it as on an
+// invite join (ErrSeatMergeConflict when both seats are on the same expense or settlement).
+// No expense_only seats are created.
 func (s *Store) GrantExpenseShareAccess(
 	ctx context.Context,
 	token, userID, claimMemberID, displayName string,
@@ -280,107 +251,32 @@ func (s *Store) GrantExpenseShareAccess(
 		return nil, "", "", fmt.Errorf("lookup user for share grant: %w", err)
 	}
 
-	existingMemberID, existingScope, err := lookupAnyMemberIDByUserWithExec(ctx, tx, groupID, userID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, "", "", fmt.Errorf("check existing group member: %w", err)
+	existingID, existingScope, err := lookupExistingMembershipTx(ctx, tx, groupID, userID)
+	if err != nil {
+		return nil, "", "", err
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
-	nowStr := formatStoreTime(now)
-
-	var memberID string
-	needsGrant := true
-
+	nowStr := formatStoreTime(time.Now().UTC().Truncate(time.Second))
+	memberID := existingID
 	switch {
-	case existingMemberID != "" && existingScope == domain.MemberAccessScopeGroup:
-		// Full group members keep full group access without downgrading.
-		memberID = existingMemberID
-		needsGrant = false
-
-	case existingMemberID != "":
-		// Existing expense_only member in this group: grant access to this expense as well.
-		memberID = existingMemberID
-
+	case existingID != "" && existingScope == domain.MemberAccessScopeGroup:
+		// Full group members are unchanged.
 	case claimMemberID != "":
-		var placeholderCount int
-		if err := tx.QueryRowContext(
-			ctx,
-			`SELECT COUNT(1) FROM group_members WHERE id = ? AND group_id = ? AND user_id IS NULL`,
-			claimMemberID,
-			groupID,
-		).Scan(&placeholderCount); err != nil {
-			return nil, "", "", fmt.Errorf("check placeholder seat via share token: %w", err)
-		}
-		if placeholderCount == 0 {
-			return nil, "", "", ErrSeatAlreadyClaimed
-		}
-
-		hasOtherActivity, err := placeholderHasOtherGroupActivityTx(ctx, tx, groupID, claimMemberID, expenseID)
-		if err != nil {
+		if err := claimSeatTx(ctx, tx, groupID, userID, claimMemberID, existingID, existingScope, nowStr); err != nil {
 			return nil, "", "", err
 		}
-		if hasOtherActivity {
-			return nil, "", "", ErrSeatRequiresGroupInvite
-		}
-
-		res, err := tx.ExecContext(
-			ctx,
-			`UPDATE group_members
-			 SET user_id = ?, claimed_at = ?, access_scope = 'expense_only'
-			 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
-			userID,
-			nowStr,
-			claimMemberID,
-			groupID,
-		)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("claim placeholder seat via share token: %w", err)
-		}
-		affected, err := res.RowsAffected()
-		if err != nil {
-			return nil, "", "", fmt.Errorf("check claimed seat rows: %w", err)
-		}
-		if affected == 0 {
-			return nil, "", "", ErrSeatAlreadyClaimed
-		}
 		memberID = claimMemberID
-
 	default:
 		name := displayName
-		if name == "" {
+		if name == "" && existingID == "" {
 			name = strings.TrimSpace(userName)
+			if name == "" {
+				return nil, "", "", ErrInvalidName
+			}
 		}
-		if name == "" {
-			return nil, "", "", ErrInvalidName
-		}
-		memberID = NewID("mem")
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, joined_at, claimed_at)
-			 VALUES (?, ?, ?, ?, ?, 'expense_only', ?, ?)`,
-			memberID,
-			groupID,
-			userID,
-			name,
-			string(domain.MemberRoleMember),
-			nowStr,
-			nowStr,
-		); err != nil {
-			return nil, "", "", fmt.Errorf("insert expense_only group member: %w", err)
-		}
-	}
-
-	if needsGrant {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO expense_share_grants (expense_id, member_id, granted_at)
-			 VALUES (?, ?, ?)
-			 ON CONFLICT(expense_id, member_id) DO UPDATE SET granted_at = excluded.granted_at`,
-			expenseID,
-			memberID,
-			nowStr,
-		); err != nil {
-			return nil, "", "", fmt.Errorf("upsert expense share grant: %w", err)
+		memberID, err = joinAsNewMemberTx(ctx, tx, groupID, userID, name, existingID, existingScope, nowStr)
+		if err != nil {
+			return nil, "", "", err
 		}
 	}
 
@@ -467,45 +363,4 @@ func canUserAccessExpenseWithExec(ctx context.Context, exec queryExecutor, expen
 		return nil, false, fmt.Errorf("load granted expense_only member: %w", err)
 	}
 	return member, false, nil
-}
-
-// placeholderHasOtherGroupActivityTx reports whether memberID has any activity (payer, split
-// participant, item claimant, or settlement party) on any other non-deleted expense or
-// non-voided settlement in groupID outside excludeExpenseID.
-func placeholderHasOtherGroupActivityTx(ctx context.Context, exec queryExecutor, groupID, memberID, excludeExpenseID string) (bool, error) {
-	var hasActivity int
-	err := exec.QueryRowContext(
-		ctx,
-		`SELECT CASE WHEN
-			EXISTS (
-				SELECT 1 FROM expenses
-				WHERE group_id = ? AND deleted_at IS NULL AND id != ? AND paid_by_member_id = ?
-			)
-			OR EXISTS (
-				SELECT 1 FROM expense_splits es
-				JOIN expenses e ON e.id = es.expense_id
-				WHERE e.group_id = ? AND e.deleted_at IS NULL AND e.id != ? AND es.member_id = ?
-			)
-			OR EXISTS (
-				SELECT 1 FROM expense_item_claims eic
-				JOIN expense_items ei ON ei.id = eic.item_id
-				JOIN expenses e ON e.id = ei.expense_id
-				WHERE e.group_id = ? AND e.deleted_at IS NULL AND e.id != ? AND eic.member_id = ?
-			)
-			OR EXISTS (
-				SELECT 1 FROM settlements s
-				WHERE s.group_id = ? AND s.voided_at IS NULL
-				  AND (s.from_member_id = ? OR s.to_member_id = ?)
-				  AND (s.expense_id IS NULL OR s.expense_id != ?)
-			)
-		THEN 1 ELSE 0 END`,
-		groupID, excludeExpenseID, memberID,
-		groupID, excludeExpenseID, memberID,
-		groupID, excludeExpenseID, memberID,
-		groupID, memberID, memberID, excludeExpenseID,
-	).Scan(&hasActivity)
-	if err != nil {
-		return false, fmt.Errorf("check placeholder other group activity: %w", err)
-	}
-	return hasActivity != 0, nil
 }
