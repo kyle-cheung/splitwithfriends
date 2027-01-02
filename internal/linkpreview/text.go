@@ -11,6 +11,7 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/text/unicode/norm"
 )
 
 // maxInputRunes bounds the layout work for hostile input. Two lines at the smallest title size
@@ -42,29 +43,36 @@ func hasGlyph(f *opentype.Font, buf *sfnt.Buffer, r rune) bool {
 	return err == nil && idx != 0
 }
 
-// sanitize keeps only characters the typeface can draw, so there are never empty boxes. Runs of
-// whitespace (including what dropped characters leave behind) collapse to one space.
+// sanitize keeps only characters the typeface can draw, so there are never empty boxes. Text is
+// composed to NFC first, so an accent typed as a separate mark becomes the accented letter the
+// font draws. A combining mark with no drawn base letter before it (at the start, after a space,
+// or after a dropped character) is dropped too, so it never stands alone. Runs of whitespace
+// (including what dropped characters leave behind) collapse to one space.
 func (tf typeface) sanitize(s string) string {
 	var buf sfnt.Buffer
 	var b strings.Builder
 	n := 0
 	space := false
-	for _, r := range s {
+	hasBase := false // the last character seen was drawn and can carry a mark
+	for _, r := range norm.NFC.String(s) {
 		if n >= maxInputRunes {
 			break
 		}
 		n++
 		if unicode.IsSpace(r) {
-			space = true
+			space, hasBase = true, false
 			continue
 		}
-		if !tf.drawable(&buf, r) {
+		isMark := unicode.Is(unicode.M, r)
+		if !tf.drawable(&buf, r) || (isMark && !hasBase) {
+			hasBase = false
 			continue
 		}
 		if space && b.Len() > 0 {
 			b.WriteByte(' ')
 		}
 		space = false
+		hasBase = true
 		b.WriteRune(r)
 	}
 	return b.String()

@@ -128,15 +128,23 @@ func resolve(c Card) resolved {
 	if c.Kind == Generic || title == "" {
 		return genericCard
 	}
+	return resolved{eyebrow: c.Eyebrow(), title: title}
+}
+
+// Eyebrow is the line the image draws above the title. A bill names its payer only with the
+// characters the font can draw, and uses the nameless wording when none are left, so text that
+// describes the image (such as its alt text) can say exactly what it shows.
+func (c Card) Eyebrow() string {
 	switch c.Kind {
 	case Invite:
-		return resolved{eyebrow: inviteEyebrow, title: title}
-	default:
-		eyebrow := noPayerEyebrow
+		return inviteEyebrow
+	case SharedBill:
 		if payer := eyebrowType.sanitize(c.Payer); payer != "" {
-			eyebrow = fmt.Sprintf(payerEyebrowFmt, payer)
+			return fmt.Sprintf(payerEyebrowFmt, payer)
 		}
-		return resolved{eyebrow: eyebrow, title: title}
+		return noPayerEyebrow
+	default:
+		return genericEyebrow
 	}
 }
 

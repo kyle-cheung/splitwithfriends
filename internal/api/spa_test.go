@@ -180,6 +180,8 @@ type linkPreviewEnv struct {
 	reshare     func() string
 	shareToken  string
 	inviteToken string
+	// A second bill paid by a member whose name the preview font cannot draw.
+	undrawablePayerShareToken string
 }
 
 const hostileBillTitle = `Umi </title><script>alert(1)</script> "Sushi" & <b>`
@@ -192,21 +194,21 @@ func newLinkPreviewEnv(t *testing.T) linkPreviewEnv {
 	env.handler = NewRouter(env.st, config.Config{AppEnv: "test", BaseURL: "https://split.example.com"}, distFS)
 
 	alice := env.registerUser(t, "Alice Smith", "alice@example.com", "venmo", "@alice")
-	group := env.createGroup(t, alice, "Test group", "USD", []string{"Bob Jones"})
-	create := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+group.ID+"/expenses/itemized", map[string]any{
-		"title":             hostileBillTitle,
-		"paid_by_member_id": memberIDByName(t, group.Members, "Alice Smith"),
-		"items":             []map[string]any{{"description": "Omakase", "quantity": 1, "amount_minor": 8123}},
-	}, alice.headers(), alice.cookie)
-	if create.Code != http.StatusCreated {
-		t.Fatalf("create expense (%d): %s", create.Code, create.Body)
+	group := env.createGroup(t, alice, "Test group", "USD", []string{"Bob Jones", "王小明"})
+	createBill := func(title, payer string) string {
+		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+group.ID+"/expenses/itemized", map[string]any{
+			"title":             title,
+			"paid_by_member_id": memberIDByName(t, group.Members, payer),
+			"items":             []map[string]any{{"description": "Omakase", "quantity": 1, "amount_minor": 8123}},
+		}, alice.headers(), alice.cookie)
+		var detail itemizedDetailResponse
+		if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &detail) != nil {
+			t.Fatalf("create expense (%d): %s", rec.Code, rec.Body)
+		}
+		return detail.Expense.ID
 	}
-	var detail itemizedDetailResponse
-	if err := json.Unmarshal(create.Body.Bytes(), &detail); err != nil {
-		t.Fatal(err)
-	}
-	share := func(reset bool) string {
-		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+detail.Expense.ID+"/share-link",
+	shareBill := func(expenseID string, reset bool) string {
+		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+expenseID+"/share-link",
 			map[string]any{"reset": reset}, alice.headers(), alice.cookie)
 		var link shareLinkResponse
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &link) != nil {
@@ -214,12 +216,20 @@ func newLinkPreviewEnv(t *testing.T) linkPreviewEnv {
 		}
 		return link.ShareToken
 	}
+	billID := createBill(hostileBillTitle, "Alice Smith")
+	share := func(reset bool) string { return shareBill(billID, reset) }
 	invRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+group.ID+"/invites", nil, nil, alice.cookie)
 	var inv inviteResponse
 	if invRec.Code != http.StatusOK || json.Unmarshal(invRec.Body.Bytes(), &inv) != nil {
 		t.Fatalf("get invite (%d): %s", invRec.Code, invRec.Body)
 	}
-	return linkPreviewEnv{handler: env.handler, reshare: func() string { return share(true) }, shareToken: share(false), inviteToken: inv.InviteToken}
+	return linkPreviewEnv{
+		handler:                   env.handler,
+		reshare:                   func() string { return share(true) },
+		shareToken:                share(false),
+		inviteToken:               inv.InviteToken,
+		undrawablePayerShareToken: shareBill(createBill("Dinner", "王小明"), false),
+	}
 }
 
 func (e linkPreviewEnv) get(t *testing.T, target string) *httptest.ResponseRecorder {
@@ -263,9 +273,14 @@ func TestLinkPreviews_PerLinkHeadTags(t *testing.T) {
 		if got := metaContent(body, "og:image:alt"); !strings.HasPrefix(got, "Alice paid for ") {
 			t.Errorf("GET %s: og:image:alt = %q, want the payer's first name", path, got)
 		}
+		// One canonical share URL for both the /e/ and /claim/ forms, with no query.
+		shareURL := "https://split.example.com/e/" + env.shareToken
+		if got := metaContent(body, "og:url"); got != shareURL {
+			t.Errorf("GET %s: og:url = %q, want %q", path, got, shareURL)
+		}
 		// Only the payer's first name, never a surname, anyone else, an amount or the token as text.
-		visible := strings.ReplaceAll(body, env.shareToken+".png", "")
-		for _, secret := range []string{"Smith", "Bob", "Jones", "81.23", "8123", env.shareToken} {
+		visible := strings.ReplaceAll(strings.ReplaceAll(body, env.shareToken+".png", ""), shareURL, "")
+		for _, secret := range []string{"Smith", "Bob", "Jones", "王", "81.23", "8123", env.shareToken} {
 			if strings.Contains(visible, secret) {
 				t.Errorf("GET %s: page leaks %q: %s", path, secret, body)
 			}
@@ -285,6 +300,16 @@ func TestLinkPreviews_PerLinkHeadTags(t *testing.T) {
 	if got := metaContent(join, "og:image"); got != "https://split.example.com/og/join/"+env.inviteToken+".png" {
 		t.Errorf("join og:image = %q", got)
 	}
+	if got := metaContent(join, "og:url"); got != "https://split.example.com/join/"+env.inviteToken {
+		t.Errorf("join og:url = %q", got)
+	}
+
+	// The image cannot draw 王小明, so the alt text must not name them either: both use the
+	// nameless wording.
+	undrawn := env.get(t, "/e/"+env.undrawablePayerShareToken).Body.String()
+	if got := metaContent(undrawn, "og:image:alt"); got != "Split the bill for Dinner" || strings.Contains(undrawn, "王") {
+		t.Errorf("undrawable payer: og:image:alt = %q, page names the payer: %v", got, strings.Contains(undrawn, "王"))
+	}
 	if strings.Contains(join, "Alice") || strings.Contains(join, "Bob") {
 		t.Errorf("join preview names a member: %s", join)
 	}
@@ -293,6 +318,9 @@ func TestLinkPreviews_PerLinkHeadTags(t *testing.T) {
 	generic := env.get(t, "/join/unknownToken123").Body.String()
 	if got := metaContent(generic, "og:image"); got != "https://split.example.com/og/link.png" {
 		t.Errorf("unknown token og:image = %q", got)
+	}
+	if strings.Contains(generic, "og:url") {
+		t.Errorf("generic card names a URL: %s", generic)
 	}
 	if got := env.get(t, "/scan/anything").Body.String(); got != generic {
 		t.Errorf("scan page differs from the generic card:\n%s\n%s", got, generic)

@@ -21,6 +21,11 @@ func TestResolveDropsWhatTheFontsCannotDraw(t *testing.T) {
 			Card{Kind: SharedBill, Payer: "王小明", Title: "寿司 Night 🍣\u200d🔥 в Москве"},
 			resolved{noPayerEyebrow, "Night в Москве"}},
 		{"nothing drawable left", Card{Kind: SharedBill, Payer: "Kyle", Title: "寿司の夜 🍣\ufe0f\u200d"}, genericCard},
+		{"decomposed accents compose to what the font draws",
+			Card{Kind: SharedBill, Payer: "Zoe\u0308", Title: "Cafe\u0301"}, resolved{"Zoë paid for", "Café"}},
+		{"combining marks without a drawn base are dropped",
+			Card{Kind: SharedBill, Payer: "Kyle", Title: "\u0301\u0301 Dinner \u0308 寿\u0301司"}, resolved{"Kyle paid for", "Dinner"}},
+		{"only orphan marks left", Card{Kind: SharedBill, Payer: "Kyle", Title: "\u0301 \u0327"}, genericCard},
 		{"invite", Card{Kind: Invite, Title: "Test group"}, resolved{inviteEyebrow, "Test group"}},
 		{"generic ignores text", Card{Title: "Secret"}, genericCard},
 	}

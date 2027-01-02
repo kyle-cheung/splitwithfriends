@@ -14,6 +14,7 @@ import (
 
 	"github.com/kyle-cheung/splitwithfriends/internal/linkpreview"
 	"github.com/kyle-cheung/splitwithfriends/internal/store"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Link previews: chat apps read the head tags of a shared /e/, /claim/ or /join/ link and fetch
@@ -147,7 +148,7 @@ func (p *LinkPreviews) lookup(ctx context.Context, kind linkpreview.Kind, token 
 		}
 		return linkpreview.Card{}, false
 	}
-	card.Title = clipRunes(strings.TrimSpace(card.Title), linkPreviewMaxTitleRunes)
+	card.Title = clipRunes(strings.TrimSpace(norm.NFC.String(card.Title)), linkPreviewMaxTitleRunes)
 	if card.Title == "" {
 		return linkpreview.Card{}, false
 	}
@@ -157,7 +158,7 @@ func (p *LinkPreviews) lookup(ctx context.Context, kind linkpreview.Kind, token 
 // firstName is the only part of anyone's name a preview may show. Something that looks like an
 // email address is not a name, so it is left out.
 func firstName(displayName string) string {
-	fields := strings.Fields(displayName)
+	fields := strings.Fields(norm.NFC.String(displayName))
 	if len(fields) == 0 || strings.Contains(fields[0], "@") {
 		return ""
 	}
@@ -185,18 +186,22 @@ func (p *LinkPreviews) headTags(r *http.Request, cleanPath string) []byte {
 		}
 	}
 
-	title, desc, alt, image := linkPreviewGenericTitle, linkPreviewGenericDesc, linkPreviewGenericAlt, origin+linkPreviewGenericImagePath
+	// pageURL (og:url) is set only for live links: the generic card must stay identical for dead
+	// and unknown tokens, so it never names the requested URL.
+	title, desc, alt, image, pageURL := linkPreviewGenericTitle, linkPreviewGenericDesc, linkPreviewGenericAlt, origin+linkPreviewGenericImagePath, ""
 	if ok {
+		// The alt text says what the image draws, so a payer name the font cannot draw is left
+		// out of both.
+		alt = card.Eyebrow() + " " + card.Title
 		switch card.Kind {
 		case linkpreview.SharedBill:
-			title, desc, alt = card.Title, linkPreviewBillDesc, card.Title
-			if card.Payer != "" {
-				alt = card.Payer + " paid for " + card.Title
-			}
+			title, desc = card.Title, linkPreviewBillDesc
 			image = origin + linkPreviewBillImagePrefix + token + ".png"
+			pageURL = origin + "/e/" + token // the canonical share URL, also for /claim/ links
 		case linkpreview.Invite:
-			title, desc, alt = linkPreviewInviteTitlePref+card.Title, linkPreviewInviteDesc, "You’re invited to join "+card.Title
+			title, desc = linkPreviewInviteTitlePref+card.Title, linkPreviewInviteDesc
 			image = origin + linkPreviewJoinImagePrefix + token + ".png"
+			pageURL = origin + "/join/" + token
 		}
 	}
 
@@ -208,6 +213,9 @@ func (p *LinkPreviews) headTags(r *http.Request, cleanPath string) []byte {
 	meta("name", "description", desc)
 	meta("property", "og:type", "website")
 	meta("property", "og:site_name", linkPreviewSiteName)
+	if pageURL != "" {
+		meta("property", "og:url", pageURL)
+	}
 	meta("property", "og:title", title)
 	meta("property", "og:description", desc)
 	meta("property", "og:image", image)
