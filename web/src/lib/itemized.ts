@@ -173,6 +173,77 @@ export function areAllMembersOnAllUnits(
 }
 
 /**
+ * Smart increment target for tapping a member's circle on a multi-unit item (`qty >= 2`).
+ * - First looks for the lowest 1-indexed unit (`1..quantity`) with ZERO claimants first (so tapping Alex claims #1,
+ *   tapping Sam claims #2, never dumping 1 person onto all units).
+ * - If every unit has at least one claimant, looks for the lowest 1-indexed unit (`1..quantity`)
+ *   that `memberId` has NOT claimed yet.
+ * - If `memberId` is already on all `1..quantity` units, returns `null` (signaling wrap back to 0 / clear).
+ */
+export function getNextWalkUnit(
+  item: Pick<ExpenseItem, 'quantity' | 'claims'>,
+  memberId: string,
+): number | null {
+  const target = memberId.trim();
+  if (!target) return null;
+
+  const qty = normalizeQuantity(item.quantity);
+  const byUnit = getUnitClaimants(item);
+
+  // Prefer the lowest completely unclaimed unit, regardless of who is asking.
+  for (let unit = 1; unit <= qty; unit++) {
+    if ((byUnit.get(unit)?.length ?? 0) === 0) return unit;
+  }
+
+  // Every unit has a claimant: take the lowest unit this member has not claimed yet.
+  for (let unit = 1; unit <= qty; unit++) {
+    if (!byUnit.get(unit)?.includes(target)) return unit;
+  }
+
+  return null;
+}
+
+/**
+ * Returns the highest 1-indexed unit currently claimed by `memberId` on `item`,
+ * or `null` if `memberId` has 0 units claimed. Used by the desktop hover-over `−` decrement chip
+ * and large-quantity stepper.
+ */
+export function getLastClaimedUnit(
+  item: Pick<ExpenseItem, 'quantity' | 'claims'>,
+  memberId: string,
+): number | null {
+  const target = memberId.trim();
+  if (!target) return null;
+
+  let last: number | null = null;
+  for (const [unit, claimants] of getUnitClaimants(item).entries()) {
+    if (claimants.includes(target) && (last === null || unit > last)) {
+      last = unit;
+    }
+  }
+  return last;
+}
+
+/**
+ * Returns true if every non-empty ID in `memberIds` is assigned to 1-indexed `unitIndex`.
+ */
+export function areAllMembersOnUnit(
+  item: Pick<ExpenseItem, 'quantity' | 'claims'>,
+  unitIndex: number,
+  memberIds: readonly string[],
+): boolean {
+  const uniqueIds = dedupeAndSortClaimants(memberIds);
+  if (uniqueIds.length === 0) return false;
+
+  const qty = normalizeQuantity(item.quantity);
+  const unit = Math.trunc(unitIndex);
+  if (!Number.isFinite(unitIndex) || unit < 1 || unit > qty) return false;
+
+  const claimants = new Set(getUnitClaimants(item).get(unit) ?? []);
+  return uniqueIds.every((id) => claimants.has(id));
+}
+
+/**
  * When `members.length >= 4` and exactly `N - 1` members are assigned (with the single remaining
  * member completely excluded), returns that excluded `GroupMember` for compact `"All except Bob"`
  * rendering. Returns `null` otherwise.

@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import ClaimSaveBar from './ClaimSaveBar.svelte';
   import Icon from './Icon.svelte';
+  import ItemRoundsGrid, { type RoundsMember } from './ItemRoundsGrid.svelte';
   import { APIError, api } from '../api/client';
   import {
     formatMinor,
@@ -12,9 +13,12 @@
   } from '../currency';
   import {
     areAllMembersOnAllUnits,
+    areAllMembersOnUnit,
     compileItemized,
     formatReceiptQuantity,
+    getLastClaimedUnit,
     getMemberUnitCount,
+    getNextWalkUnit,
     getSingleExcludedMember,
     getUnitAmounts,
     getUnitClaimants,
@@ -46,8 +50,6 @@
   import { shareWidth } from '../shareWidth';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
-  const ARC_RADIUS = 14;
-  const ARC_CIRCUMFERENCE = 2 * Math.PI * ARC_RADIUS;
 
   function firstName(name: string): string {
     const trimmed = name.trim();
@@ -86,7 +88,14 @@
     count: number;
     scopeQty: number;
     title: string;
-    arcDasharray: string;
+  }
+
+  interface SharedStripEntry {
+    member: GroupMember;
+    initials: string;
+    style: string;
+    count: number;
+    isViewer: boolean;
   }
 
   interface ScopeViewModel {
@@ -106,15 +115,6 @@
     claimedCount: number;
   }
 
-  interface UnitRowViewModel {
-    unitIndex: number;
-    amountMinor: number;
-    formattedAmount: string;
-    scope: ScopeViewModel;
-    selfState: 'on' | 'part' | 'off';
-    selfSubtext: string;
-  }
-
   interface ItemRowViewModel {
     item: ExpenseItem;
     qty: number;
@@ -125,10 +125,8 @@
     isEditing: boolean;
     formattedAmount: string;
     subtext: string;
-    selfSubtext: string;
     scope: ScopeViewModel;
     selfState: 'on' | 'part' | 'off';
-    units: UnitRowViewModel[];
   }
 
   interface PersonRowViewModel {
@@ -333,6 +331,39 @@
   let pickerStyle = $state('');
   let pickerPlacedAbove = $state(false);
 
+  // Inline add-person on an item strip (small groups) and inside the person picker.
+  let inlineAddItemId = $state<string | null>(null);
+  let inlineAddName = $state('');
+  let inlineAddEl = $state<HTMLInputElement | null>(null);
+  let pickerAddOpen = $state(false);
+  let pickerAddName = $state('');
+  let pickerAddEl = $state<HTMLInputElement | null>(null);
+
+  // Breakdown hover cross-highlighting (desktop fine pointer only).
+  let hoveredMemberId = $state<string | null>(null);
+
+  // Add-person drafts living inside expanded rounds grids, per item.
+  let gridAddStates = $state<Record<string, 'clean' | 'dirty' | 'saving'>>({});
+  // Stable per-item callbacks: the grid's draft effect re-runs when callback identity
+  // changes, so an inline arrow would loop (assign -> render -> new arrow -> effect).
+  const gridAddHandlers = new Map<
+    string,
+    (state: 'clean' | 'dirty' | 'saving') => void
+  >();
+  function gridAddHandler(
+    itemId: string,
+  ): (state: 'clean' | 'dirty' | 'saving') => void {
+    const existing = gridAddHandlers.get(itemId);
+    if (existing) return existing;
+    const handler = (state: 'clean' | 'dirty' | 'saving') => {
+      if (gridAddStates[itemId] !== state) {
+        gridAddStates = { ...gridAddStates, [itemId]: state };
+      }
+    };
+    gridAddHandlers.set(itemId, handler);
+    return handler;
+  }
+
   let addingItem = $state(false);
   let addDesc = $state('');
   let addQty = $state('1');
@@ -387,10 +418,25 @@
 
   /** Whether an item or the charges are half-edited here, or on their way to the server. */
   export function editState(): EditState {
-    if (submittingAddItem || submittingEditItem || savingCharges || savingClaims) return 'saving';
+    const gridStates = Object.values(gridAddStates);
+    if (
+      submittingAddItem ||
+      submittingEditItem ||
+      submittingPerson ||
+      savingCharges ||
+      savingClaims ||
+      gridStates.includes('saving')
+    ) {
+      return 'saving';
+    }
     const adding = addingItem && (addDesc.trim() !== '' || addAmount.trim() !== '' || addQty.trim() !== '1');
     const chargesChanged = extrasOpen && canAssignOthers && Boolean(onUpdateCharges) && chargesDirty;
-    return adding || chargesChanged || itemEditDirty || claimCount() > 0 ? 'dirty' : 'clean';
+    const inlineAddDirty =
+      (inlineAddItemId !== null && inlineAddName.trim() !== '') ||
+      (pickerAddOpen && pickerAddName.trim() !== '');
+    return adding || chargesChanged || inlineAddDirty || gridStates.includes('dirty') || itemEditDirty || claimCount() > 0
+      ? 'dirty'
+      : 'clean';
   }
 
   export function claimCount(): number {
@@ -462,6 +508,13 @@
       lastExpenseId = id;
       stagedClaims = new Map();
       picker = null;
+      pickerAddOpen = false;
+      pickerAddName = '';
+      inlineAddItemId = null;
+      inlineAddName = '';
+      gridAddStates = {};
+      gridAddHandlers.clear();
+      hoveredMemberId = null;
       menuOpen = false;
       addingPerson = false;
       confirmDeleteExpense = false;
@@ -481,6 +534,50 @@
     if (picker && !detail.items.some((i) => i.id === picker?.itemId)) {
       picker = null;
     }
+  });
+
+  // The picker's inline add-person lives inside the picker; it dies with it.
+  $effect(() => {
+    if (!picker && pickerAddOpen) {
+      pickerAddOpen = false;
+      pickerAddName = '';
+    }
+  });
+
+  // Growing past five swaps the strip to the picker, which has no inline tail.
+  $effect(() => {
+    if (inlineAddItemId !== null && members.length > 5) {
+      inlineAddItemId = null;
+      inlineAddName = '';
+    }
+  });
+
+  // A refreshed detail can delete an item or shrink its quantity under staged edits.
+  // Drop ops for gone items and out-of-range units, and prune items whose remaining
+  // edits now net to zero, so stale claims never block unrelated items on Save.
+  $effect(() => {
+    if (savingClaims || stagedClaims.size === 0) return;
+    const next = new Map<string, ClaimEdit[]>();
+    let changed = false;
+    for (const [itemId, edits] of stagedClaims) {
+      const item = detail.items.find((candidate) => candidate.id === itemId);
+      if (!item) {
+        changed = true;
+        continue;
+      }
+      const qty = normalizeQty(item);
+      const kept = edits.filter(
+        (edit) => edit.unitIndex === null || edit.unitIndex <= qty,
+      );
+      if (kept.length !== edits.length) changed = true;
+      if (kept.length === 0) continue;
+      if (!applyClaimEdits(item, kept).changed) {
+        changed = true;
+        continue;
+      }
+      next.set(itemId, kept);
+    }
+    if (changed) stagedClaims = next;
   });
 
   // Cleanup timers on destroy
@@ -624,6 +721,8 @@
   let hasEscapeLayer = $derived(
     confirmingRemoval !== null ||
     receiptLightboxOpen ||
+      inlineAddItemId !== null ||
+      pickerAddOpen ||
       picker !== null ||
       menuOpen ||
       addingItem ||
@@ -643,6 +742,10 @@
         confirmingRemoval = null;
       } else if (receiptLightboxOpen) {
         receiptLightboxOpen = false;
+      } else if (inlineAddItemId !== null) {
+        cancelInlineAdd();
+      } else if (pickerAddOpen) {
+        cancelPickerAdd();
       } else if (picker) {
         picker = null;
       } else if (menuOpen) {
@@ -821,13 +924,51 @@
     return { item: changed ? { ...item, claims } : item, changed };
   }
 
+  function compactStagedEdits(
+    item: ExpenseItem,
+    prevEdits: ClaimEdit[],
+    edit: ClaimEdit,
+  ): ClaimEdit[] {
+    if (!('memberId' in edit) || edit.unitIndex == null) {
+      return [...prevEdits, edit];
+    }
+    const targetUnit = edit.unitIndex;
+    const targetMember = edit.memberId;
+
+    // Find the last barrier edit that affects this unit as a whole or this member across all units.
+    let barrier = -1;
+    for (let i = prevEdits.length - 1; i >= 0; i--) {
+      const e = prevEdits[i];
+      if (
+        ('memberIds' in e && (e.unitIndex == null || e.unitIndex === targetUnit)) ||
+        ('memberId' in e && e.memberId === targetMember && e.unitIndex == null)
+      ) {
+        barrier = i;
+        break;
+      }
+    }
+
+    const head = prevEdits.slice(0, barrier + 1);
+    const tail = prevEdits
+      .slice(barrier + 1)
+      .filter((e) => !('memberId' in e && e.memberId === targetMember && e.unitIndex === targetUnit));
+
+    const baselineItem = head.length > 0 ? applyClaimEdits(item, head).item : item;
+    const baselineOn = (getUnitClaimants(baselineItem).get(targetUnit) ?? []).includes(targetMember);
+
+    if (baselineOn === edit.on) {
+      return [...head, ...tail];
+    }
+    return [...head, ...tail, edit];
+  }
+
   function stageClaim(itemId: string, edit: ClaimEdit): void {
     if (savingClaims) return;
     const item = detail.items.find((item) => item.id === itemId);
     if (!item) return;
-    const edits = [...(stagedClaims.get(itemId) ?? []), edit];
+    const edits = compactStagedEdits(item, stagedClaims.get(itemId) ?? [], edit);
     const next = new Map(stagedClaims);
-    if (applyClaimEdits(item, edits).changed) next.set(itemId, edits);
+    if (edits.length > 0 && applyClaimEdits(item, edits).changed) next.set(itemId, edits);
     else next.delete(itemId);
     stagedClaims = next;
     errorNotice = null;
@@ -869,7 +1010,6 @@
   function buildScopeViewModel(
     item: ExpenseItem,
     unitIndex: number | null,
-    compact: boolean,
   ): ScopeViewModel {
     const { scopeQty, countByMember, allOn } = getScopeCounts(item, unitIndex);
     const label =
@@ -887,10 +1027,7 @@
       const count = countByMember.get(member.id) ?? 0;
       const state: 'on' | 'part' | 'off' =
         count === 0 ? 'off' : count === scopeQty ? 'on' : 'part';
-      const title =
-        scopeQty > 1
-          ? `${member.display_name} · ${count} of ${scopeQty}${count === scopeQty ? ' (tap to clear all)' : ' (tap to add to all)'}`
-          : `${member.display_name}${count > 0 ? ' · tap to remove' : ' · tap to add'}`;
+      const title = memberCircleLabel(member.display_name, count, scopeQty);
       const badge = getMemberBadge(member.id);
       return {
         member,
@@ -900,12 +1037,11 @@
         count,
         scopeQty,
         title,
-        arcDasharray: `${((count / scopeQty) * ARC_CIRCUMFERENCE).toFixed(2)} ${ARC_CIRCUMFERENCE.toFixed(2)}`,
       };
     });
 
     const claimedEntries = allMemberEntries.filter((e) => e.count > 0);
-    const maxShown = compact ? 3 : 4;
+    const maxShown = 4;
     const shownClaimedEntries = claimedEntries.slice(0, maxShown);
     const extraClaimedCount = Math.max(0, claimedEntries.length - shownClaimedEntries.length);
 
@@ -952,43 +1088,35 @@
       const unitAmts = getUnitAmounts(item);
       const exact = item.amount_minor % qty === 0;
       return exact
-        ? `${qty} × ${formatMinor(unitAmts[0], paidCurrency)}`
+        ? `${formatMinor(unitAmts[0], paidCurrency)} ea`
         : `≈ ${formatMinor(unitAmts[0], paidCurrency)} ea`;
     }
     return '';
   }
 
-  function formatNameList(list: GroupMember[]): string {
-    if (list.length === 0) return '';
-    if (list.length === 1) return firstName(list[0].display_name);
-    if (list.length === 2) {
-      return `${firstName(list[0].display_name)}, ${firstName(list[1].display_name)}`;
+  /** Walk label for a quick-select circle: one tap adds the next unit, the tap after the last clears. */
+  function memberCircleLabel(displayName: string, count: number, scopeQty: number): string {
+    if (scopeQty > 1) {
+      if (count === 0) return `${displayName} · tap to add`;
+      if (count >= scopeQty) return `${displayName} · all ${scopeQty} · tap to clear`;
+      return `${displayName} · ${count} of ${scopeQty} · tap to add more`;
     }
-    return `${firstName(list[0].display_name)}, ${firstName(list[1].display_name)} +${list.length - 2}`;
+    return `${displayName} · ${count > 0 ? 'tap to remove' : 'tap to add'}`;
   }
 
-  function selfItemSubtext(item: ExpenseItem, unitIndex: number | null): string {
-    const qty = normalizeQty(item);
-    const { countByMember } = getScopeCounts(item, unitIndex);
-    const myCount = currentMemberId ? (countByMember.get(currentMemberId) ?? 0) : 0;
+  function readonlyCircleLabel(displayName: string, count: number, qty: number): string {
+    return qty > 1 && count > 0 ? `${displayName} · ${count} of ${qty}` : displayName;
+  }
 
-    if (unitIndex === null && qty > 1) {
-      const base = itemSubtext(item);
-      if (myCount > 0) {
-        return `${base} · you’re on ${myCount} of ${qty}`;
-      }
-      return base;
-    }
+  function isDimmedByHover(memberId: string): boolean {
+    return hoveredMemberId !== null && hoveredMemberId !== memberId;
+  }
 
-    const claimedMembers = members.filter((m) => (countByMember.get(m.id) ?? 0) > 0);
-    if (myCount > 0) {
-      const others = claimedMembers.filter((m) => m.id !== currentMemberId);
-      if (others.length === 0) return 'Just you';
-      return `with ${formatNameList(others)}`;
-    }
-
-    if (claimedMembers.length === 0) return '';
-    return formatNameList(claimedMembers);
+  function finePointer(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    );
   }
 
   // Precomputed view models (runes-idiomatic, zero {@const} in markup)
@@ -996,35 +1124,18 @@
     claimPreview.map(({ item }) => {
       const qty = normalizeQty(item);
       const isMulti = qty > 1;
-      const isExpanded = isMulti && Boolean(expandedItemIds[item.id]);
-      const units: UnitRowViewModel[] = isExpanded
-        ? getUnitAmounts(item).map((unitAmt, idx) => {
-            const unitIndex = idx + 1;
-            return {
-              unitIndex,
-              amountMinor: unitAmt,
-              formattedAmount: formatMinor(unitAmt, paidCurrency),
-              scope: buildScopeViewModel(item, unitIndex, true),
-              selfState: computeSelfState(item, unitIndex),
-              selfSubtext: selfItemSubtext(item, unitIndex),
-            };
-          })
-        : [];
-
       return {
         item,
         qty,
         qtyLabel: formatReceiptQuantity(qty),
         isMulti,
-        isExpanded,
+        isExpanded: isMulti && Boolean(expandedItemIds[item.id]),
         unclaimedUnits: qty - getUnitClaimants(item).size,
         isEditing: editingItemId === item.id,
         formattedAmount: formatMinor(item.amount_minor, paidCurrency),
         subtext: itemSubtext(item),
-        selfSubtext: selfItemSubtext(item, null),
-        scope: buildScopeViewModel(item, null, false),
+        scope: buildScopeViewModel(item, null),
         selfState: computeSelfState(item, null),
-        units,
       };
     }),
   );
@@ -1123,6 +1234,7 @@
     item: ExpenseItem,
     unitIndex: number | null,
   ): Promise<void> {
+    if (!canAssignOthers) return;
     const scope = getScopeCounts(item, unitIndex);
     await setScopeClaims(item, [], unitIndex, scope.allOn ? undefined : { all: true });
   }
@@ -1144,6 +1256,259 @@
     );
   }
 
+  /** On the shared link only the viewer may change claims; without an identity, ask for one. */
+  function guardSharedMutation(memberId: string): boolean {
+    if (canAssignOthers) return true;
+    if (!canSelfClaim || !currentMemberId) {
+      onNeedIdentity?.();
+      return false;
+    }
+    return memberId === currentMemberId;
+  }
+
+  async function setMemberUnit(
+    item: ExpenseItem,
+    memberId: string,
+    on: boolean,
+    unitIndex: number | null,
+  ): Promise<void> {
+    if (!guardSharedMutation(memberId)) return;
+    if (onBatchSaveClaims) {
+      stageClaim(item.id, { unitIndex, memberId, on });
+      return;
+    }
+    if (!onToggleClaim) return;
+    await runMutation(
+      () => onToggleClaim(item.id, memberId, on, unitIndex),
+      'Could not update item claim.',
+    );
+  }
+
+  /** Quick-select tap: add the next unit (walk), clearing every unit once full. */
+  function handleWalkMember(item: ExpenseItem, memberId: string): void {
+    const qty = normalizeQty(item);
+    if (qty === 1) {
+      void setMemberUnit(item, memberId, getMemberUnitCount(item, memberId) === 0, null);
+      return;
+    }
+    const unit = getNextWalkUnit(item, memberId);
+    if (unit !== null) void setMemberUnit(item, memberId, true, unit);
+    else void setMemberUnit(item, memberId, false, null);
+  }
+
+  function handleDecrementMember(item: ExpenseItem, memberId: string): void {
+    const unit = getLastClaimedUnit(item, memberId);
+    if (unit !== null) void setMemberUnit(item, memberId, false, unit);
+  }
+
+  function handleGridToggleUnit(
+    item: ExpenseItem,
+    unitIndex: number,
+    memberId: string,
+    on: boolean,
+  ): void {
+    void setMemberUnit(item, memberId, on, unitIndex);
+  }
+
+  function handleToggleColumnAll(item: ExpenseItem, unitIndex: number): void {
+    if (!canAssignOthers) return;
+    if (areAllMembersOnUnit(item, unitIndex, allMemberIds)) {
+      void setScopeClaims(item, [], unitIndex);
+    } else {
+      void setScopeClaims(item, [], unitIndex, { all: true });
+    }
+  }
+
+  function handleCycleMember(item: ExpenseItem, memberId: string): void {
+    const on = getMemberUnitCount(item, memberId) !== normalizeQty(item);
+    void setMemberUnit(item, memberId, on, null);
+  }
+
+  function handleClearMember(item: ExpenseItem, memberId: string): void {
+    void setMemberUnit(item, memberId, false, null);
+  }
+
+  async function handleGridAddPerson(displayName: string): Promise<boolean> {
+    if (!onAddPerson || submittingPerson) return false;
+    submittingPerson = true;
+    try {
+      const ok = await runMutation(async () => {
+        await onAddPerson(displayName);
+        return true;
+      }, 'Could not add person.');
+      return ok === true;
+    } finally {
+      submittingPerson = false;
+    }
+  }
+
+  /** Shared link strip: the viewer first, then anyone else with units on the item. */
+  function sharedStripEntries(item: ExpenseItem): SharedStripEntry[] {
+    const entries: SharedStripEntry[] = [];
+    const viewer = currentMemberId ? memberById.get(currentMemberId) : undefined;
+    if (viewer) {
+      const badge = getMemberBadge(viewer.id);
+      entries.push({
+        member: viewer,
+        initials: badge.initials,
+        style: badge.style,
+        count: getMemberUnitCount(item, viewer.id),
+        isViewer: true,
+      });
+    }
+    for (const member of members) {
+      if (member.id === currentMemberId) continue;
+      const count = getMemberUnitCount(item, member.id);
+      if (count === 0) continue;
+      const badge = getMemberBadge(member.id);
+      entries.push({
+        member,
+        initials: badge.initials,
+        style: badge.style,
+        count,
+        isViewer: false,
+      });
+    }
+    return entries;
+  }
+
+  function roundsMembersFor(item: ExpenseItem): RoundsMember[] {
+    if (canAssignOthers) {
+      return members.map((member) => {
+        const badge = getMemberBadge(member.id);
+        return {
+          member,
+          initials: badge.initials,
+          style: badge.style,
+          count: getMemberUnitCount(item, member.id),
+          interactive: true,
+          dimmed: isDimmedByHover(member.id),
+        };
+      });
+    }
+    return sharedStripEntries(item).map((entry) => ({
+      member: entry.member,
+      initials: entry.initials,
+      style: entry.style,
+      count: entry.count,
+      interactive: entry.isViewer && canSelfClaim && Boolean(currentMemberId),
+      dimmed: entry.isViewer ? isDimmedByHover(entry.member.id) : true,
+    }));
+  }
+
+  // Inline add-person (item strip tail, person-picker footer, and the grid adapter).
+  async function openInlineAdd(itemId: string): Promise<void> {
+    inlineAddItemId = itemId;
+    inlineAddName = '';
+    await tick();
+    focusInView(inlineAddEl);
+  }
+
+  function cancelInlineAdd(restoreFocus = true): void {
+    const itemId = inlineAddItemId;
+    inlineAddItemId = null;
+    inlineAddName = '';
+    if (restoreFocus && itemId) {
+      void tick().then(() => {
+        document
+          .querySelector<HTMLElement>(`[data-inline-add-trigger="${itemId}"]`)
+          ?.focus();
+      });
+    }
+  }
+
+  function handleInlineAddBlur(e: FocusEvent): void {
+    if (submittingPerson || inlineAddName.trim() !== '') return;
+    const next = e.relatedTarget;
+    if (next instanceof Element && next.classList.contains('ei-inline-add-cancel')) return;
+    cancelInlineAdd(false);
+  }
+
+  async function submitInlineAdd(itemId: string, e?: Event): Promise<void> {
+    e?.preventDefault();
+    if (!onAddPerson || submittingPerson) return;
+    const name = inlineAddName.trim();
+    if (!name) {
+      focusInView(inlineAddEl);
+      return;
+    }
+    submittingPerson = true;
+    try {
+      const ok = await runMutation(async () => {
+        await onAddPerson(name);
+        return true;
+      }, 'Could not add person.');
+      if (ok && inlineAddItemId === itemId) cancelInlineAdd();
+    } finally {
+      submittingPerson = false;
+    }
+  }
+
+  async function openPickerAdd(): Promise<void> {
+    pickerAddOpen = true;
+    pickerAddName = '';
+    await tick();
+    focusInView(pickerAddEl);
+  }
+
+  function cancelPickerAdd(restoreFocus = true): void {
+    pickerAddOpen = false;
+    pickerAddName = '';
+    if (restoreFocus) {
+      void tick().then(() => {
+        document.querySelector<HTMLElement>('[data-picker-add-trigger]')?.focus();
+      });
+    }
+  }
+
+  function handlePickerAddBlur(e: FocusEvent): void {
+    if (submittingPerson || pickerAddName.trim() !== '') return;
+    const next = e.relatedTarget;
+    if (next instanceof Element && next.classList.contains('ei-inline-add-cancel')) return;
+    cancelPickerAdd(false);
+  }
+
+  async function submitPickerAdd(e?: Event): Promise<void> {
+    e?.preventDefault();
+    if (!onAddPerson || submittingPerson) return;
+    const name = pickerAddName.trim();
+    if (!name) {
+      focusInView(pickerAddEl);
+      return;
+    }
+    submittingPerson = true;
+    try {
+      const ok = await runMutation(async () => {
+        await onAddPerson(name);
+        return true;
+      }, 'Could not add person.');
+      if (ok) cancelPickerAdd();
+    } finally {
+      submittingPerson = false;
+    }
+  }
+
+  /** Strict whole-number quantity: digits only, 1..MAX_ITEM_QUANTITY (rejects 2.9, 2abc, 0, >999). */
+  function parseQtyStrict(raw: string): number | null {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const value = BigInt(trimmed);
+    if (value < 1n || value > BigInt(MAX_ITEM_QUANTITY)) return null;
+    return Number(value);
+  }
+
+  function stepQty(which: 'add' | 'edit', delta: number): void {
+    const raw = which === 'add' ? addQty : editQty;
+    const parsed = parseQtyStrict(raw);
+    const base =
+      parsed !== null
+        ? Math.min(MAX_ITEM_QUANTITY, Math.max(1, parsed))
+        : 1;
+    const next = String(Math.min(MAX_ITEM_QUANTITY, Math.max(1, base + delta)));
+    if (which === 'add') addQty = next;
+    else editQty = next;
+  }
+
   async function handleItemRowClick(item: ExpenseItem): Promise<void> {
     if (editingItemId === item.id) return;
     await handleUnitRowClick(item, null);
@@ -1158,10 +1523,17 @@
   }
 
   function toggleExpandUnits(itemId: string): void {
+    const opening = !expandedItemIds[itemId];
+    if (!opening && gridAddStates[itemId] === 'saving') return;
     expandedItemIds = {
       ...expandedItemIds,
-      [itemId]: !expandedItemIds[itemId],
+      [itemId]: opening,
     };
+    if (!opening && itemId in gridAddStates) {
+      const next = { ...gridAddStates };
+      delete next[itemId];
+      gridAddStates = next;
+    }
   }
 
   function openPicker(itemId: string, unitIndex: number | null, anchorEl: HTMLElement): void {
@@ -1191,11 +1563,14 @@
   }
 
   let addItemHint = $derived.by(() => {
-    const q = Number.parseInt(addQty, 10);
+    const q = parseQtyStrict(addQty);
     const parsed = parseToMinor(addAmount, paidCurrency);
-    if (q > 1 && q <= MAX_ITEM_QUANTITY && parsed !== null && parsed > 0) {
-      const each = Math.floor(parsed / q);
-      return `${q} units · ${formatMinor(each, paidCurrency)} each · Enter to add`;
+    if (q !== null && q > 1 && parsed !== null && parsed > 0) {
+      const total = BigInt(parsed);
+      const divisor = BigInt(q);
+      const each = Number(total / divisor);
+      const approx = total % divisor !== 0n ? '≈ ' : '';
+      return `${q} units · ${approx}${formatMinor(each, paidCurrency)} each · Enter to add`;
     }
     return 'Enter to add · Esc to cancel';
   });
@@ -1205,7 +1580,7 @@
     if (!onAddItem || submittingAddItem) return;
 
     const description = addDesc.trim();
-    const qty = Number.parseInt(addQty.trim() || '1', 10);
+    const qty = parseQtyStrict(addQty.trim() === '' ? '1' : addQty);
     const amountMinor = parseToMinor(addAmount, paidCurrency);
 
     if (!description) {
@@ -1213,7 +1588,7 @@
       focusInView(addDescEl);
       return;
     }
-    if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
+    if (qty === null) {
       errorNotice = {
         message: `Quantity must be a whole number between 1 and ${MAX_ITEM_QUANTITY}.`,
       };
@@ -1263,6 +1638,19 @@
     focusInView(editDescEl);
   }
 
+  let editUnitHint = $derived.by(() => {
+    const q = parseQtyStrict(editQty);
+    const parsed = parseToMinor(editAmount, paidCurrency);
+    if (q !== null && q > 1 && parsed !== null && parsed > 0) {
+      const total = BigInt(parsed);
+      const divisor = BigInt(q);
+      const each = Number(total / divisor);
+      const approx = total % divisor !== 0n ? '≈ ' : '';
+      return `${approx}${formatMinor(each, paidCurrency)} each`;
+    }
+    return 'Enter to save · Esc to cancel';
+  });
+
   let itemEditDirty = $derived.by(() => {
     const item = detail.items.find((i) => i.id === editingItemId);
     if (!item) return false;
@@ -1282,7 +1670,7 @@
     if (!onUpdateItem || submittingEditItem) return;
 
     const description = editDesc.trim();
-    const qty = Number.parseInt(editQty.trim() || '1', 10);
+    const qty = parseQtyStrict(editQty.trim() === '' ? '1' : editQty);
     const amountMinor = parseToMinor(editAmount, paidCurrency);
 
     if (!description) {
@@ -1290,7 +1678,7 @@
       focusInView(editDescEl);
       return;
     }
-    if (!Number.isFinite(qty) || qty < 1 || qty > MAX_ITEM_QUANTITY) {
+    if (qty === null) {
       errorNotice = {
         message: `Quantity must be a whole number between 1 and ${MAX_ITEM_QUANTITY}.`,
       };
@@ -1593,43 +1981,66 @@
               bind:value={editDesc}
               aria-label="Item name"
             />
-            <input
-              type="text"
-              class="ei-inp mono-num"
-              inputmode="numeric"
-              placeholder="Qty"
-              bind:value={editQty}
-              aria-label="Quantity"
-            />
-            <div class="ei-money">
-              <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-              <input
-                type="text"
-                class="ei-inp mono-num"
-                inputmode={moneyInputMode}
-                placeholder={moneyPlaceholder}
-                bind:value={editAmount}
-                aria-label="Line total"
-              />
+            <div class="ei-add-row2">
+              <div class="ei-stepper">
+                <button
+                  type="button"
+                  class="ei-step-btn"
+                  aria-label="Decrease qty"
+                  disabled={submittingEditItem}
+                  onclick={() => stepQty('edit', -1)}
+                >
+                  <Icon name="minus" size={13} />
+                </button>
+                <input
+                  type="text"
+                  class="ei-inp ei-step-inp mono-num"
+                  inputmode="numeric"
+                  placeholder="Qty"
+                  bind:value={editQty}
+                  aria-label="Quantity"
+                />
+                <button
+                  type="button"
+                  class="ei-step-btn"
+                  aria-label="Increase qty"
+                  disabled={submittingEditItem}
+                  onclick={() => stepQty('edit', 1)}
+                >
+                  <Icon name="plus" size={13} />
+                </button>
+              </div>
+              <div class="ei-money">
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                <input
+                  type="text"
+                  class="ei-inp mono-num"
+                  inputmode={moneyInputMode}
+                  placeholder={moneyPlaceholder}
+                  bind:value={editAmount}
+                  aria-label="Amount"
+                />
+              </div>
+              <span class="ei-add-hint">{editUnitHint}</span>
+              <div class="ei-add-actions">
+                <button type="button" class="ei-btn ei-btn-sm" onclick={cancelEditItem}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="ei-btn ei-btn-sm ei-btn-primary"
+                  disabled={submittingEditItem}
+                >
+                  Save
+                </button>
+              </div>
             </div>
-          </div>
-          <div class="ei-add-actions">
-            <span class="ei-add-hint">Enter to save · Esc to cancel</span>
-            <button type="button" class="ei-btn ei-btn-sm" onclick={cancelEditItem}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              class="ei-btn ei-btn-sm ei-btn-primary"
-              disabled={submittingEditItem}
-            >
-              Save
-            </button>
           </div>
         </form>
       {:else if !canAssignOthers}
-        <!-- Clean Self-Claim Row (Thumb-Zone Right Check Circle) -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <!-- Self-claim row: the title toggle (qty 1) and strip are sibling buttons, never nested. -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
         <div
           class={[
             'ei-item',
@@ -1637,99 +2048,63 @@
             row.selfState === 'on' && 'ei-item-self-on',
             row.selfState === 'part' && 'ei-item-self-part',
           ]}
-          role="button"
-          tabindex="0"
-          aria-pressed={row.selfState === 'on'}
-          onclick={() => handleItemRowClick(row.item)}
-          onkeydown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              handleItemRowClick(row.item);
-            }
-          }}
+          onclick={row.isMulti && !canSelfClaim
+            ? () => onNeedIdentity?.()
+            : undefined}
         >
-          <div class="ei-sc-row">
-            <div class="ei-sc-main">
-              <div class="ei-sc-title-line">
-                {@render unclaimedIndicator(row)}
-                <span class="ei-sc-name">{row.item.description}</span>
-                {#if row.isMulti}
-                  <button
-                    type="button"
-                    class={['ei-qty', 'ei-qty-sc', row.isExpanded && 'ei-qty-open']}
-                    aria-expanded={row.isExpanded}
-                    aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      toggleExpandUnits(row.item.id);
-                    }}
-                  >
-                    <span>{row.qtyLabel}</span>
-                    <Icon name="chevron-down" size={12} class="ei-qty-chev" />
-                  </button>
+          <div class="ei-item-top">
+            {#if row.isMulti}
+              {@render unclaimedIndicator(row)}
+              <button
+                type="button"
+                class={['ei-qty', row.isExpanded && 'ei-qty-open']}
+                aria-expanded={row.isExpanded}
+                aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (!canSelfClaim) {
+                    onNeedIdentity?.();
+                    return;
+                  }
+                  toggleExpandUnits(row.item.id);
+                }}
+              >
+                <span class="ei-qty-num mono-num">{row.qtyLabel}</span>
+                <span class="ei-item-name">{row.item.description}</span>
+                <span class="ei-chev" aria-hidden="true"><Icon name="chevron-right" size={13} /></span>
+              </button>
+              <span class="ei-item-price">
+                <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
+                {#if row.subtext}
+                  <span class="ei-item-unit mono-num">{row.subtext}</span>
                 {/if}
-              </div>
-              {#if row.selfSubtext}
-                <div
-                  class={[
-                    'ei-sc-sub',
-                    row.selfState !== 'off' && 'ei-sc-sub-active',
-                  ]}
-                >
-                  {row.selfSubtext}
-                </div>
-              {/if}
-            </div>
-
-            <div class="ei-sc-right">
-              <span class="ei-sc-amt mono-num">{row.formattedAmount}</span>
+              </span>
               {@render selfCheckCircle(row.selfState)}
-            </div>
+            {:else}
+              <button
+                type="button"
+                class="ei-qty1-toggle"
+                aria-pressed={row.selfState === 'on'}
+                onclick={() => handleItemRowClick(row.item)}
+              >
+                {@render unclaimedIndicator(row)}
+                <span class="ei-item-name">{row.item.description}</span>
+                <span class="ei-item-price">
+                  <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
+                </span>
+                {@render selfCheckCircle(row.selfState)}
+              </button>
+            {/if}
           </div>
 
-          {#if row.isExpanded}
-            <div class="ei-units ei-units-self">
-              {#each row.units as unit (unit.unitIndex)}
-                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                <div
-                  class={[
-                    'ei-unit',
-                    'ei-unit-selfclaim',
-                    unit.selfState === 'on' && 'ei-unit-self-on',
-                  ]}
-                  role="button"
-                  tabindex="0"
-                  aria-pressed={unit.selfState === 'on'}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    handleUnitRowClick(row.item, unit.unitIndex);
-                  }}
-                  onkeydown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleUnitRowClick(row.item, unit.unitIndex);
-                    }
-                  }}
-                >
-                  <span class="ei-unit-n mono-num">#{unit.unitIndex}</span>
-                  <span
-                    class={[
-                      'ei-unit-sc-sub',
-                      unit.selfState === 'on' && 'ei-sc-sub-active',
-                    ]}
-                  >
-                    {unit.selfSubtext}
-                  </span>
-                  <div class="ei-sc-right">
-                    <span class="ei-unit-amt mono-num">{unit.formattedAmount}</span>
-                    {@render selfCheckCircle(unit.selfState)}
-                  </div>
-                </div>
-              {/each}
+          {#if sharedStripEntries(row.item).length}
+            <div class="ei-item-sub">
+              {@render sharedStrip(row.item)}
             </div>
+          {/if}
+
+          {#if row.isExpanded}
+            {@render roundsGrid(row)}
           {/if}
         </div>
       {:else}
@@ -1748,41 +2123,33 @@
                   toggleExpandUnits(row.item.id);
                 }}
               >
-                <span>{row.qtyLabel}</span>
-                <Icon name="chevron-down" size={12} class="ei-qty-chev" />
+                <span class="ei-qty-num mono-num">{row.qtyLabel}</span>
+                <span class="ei-item-name">{row.item.description}</span>
+                <span class="ei-chev" aria-hidden="true"><Icon name="chevron-right" size={13} /></span>
               </button>
+            {:else}
+              <span class="ei-item-name" title={row.item.description}>
+                {row.item.description}
+              </span>
             {/if}
-
-            <span class="ei-item-name" title={row.item.description}>
-              {row.item.description}
-            </span>
 
             {#if onUpdateItem || (onDeleteItem && detail.items.length > 1)}
               {@render itemActions(row.item, confirmingRemoval === row.item.id, hasStagedClaims(row.item.id))}
             {/if}
-            <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
+            <span class="ei-item-price">
+              <span class="ei-item-amt mono-num">{row.formattedAmount}</span>
+              {#if row.isMulti && row.subtext}
+                <span class="ei-item-unit mono-num">{row.subtext}</span>
+              {/if}
+            </span>
           </div>
 
-          <div class="ei-item-avs">
-            {@render organizerStrip(row.item, null, row.scope, false)}
-            {#if row.subtext}
-              <span class="ei-item-sub mono-num">{row.subtext}</span>
-            {/if}
+          <div class="ei-item-sub">
+            {@render organizerStrip(row.item, row.scope)}
           </div>
 
-          <!-- Expanded discrete units -->
           {#if row.isExpanded}
-            <div class="ei-units">
-              {#each row.units as unit (unit.unitIndex)}
-                <div class="ei-unit">
-                  <span class="ei-unit-n mono-num">#{unit.unitIndex}</span>
-                  <div class="ei-unit-avs">
-                    {@render organizerStrip(row.item, unit.unitIndex, unit.scope, true)}
-                  </div>
-                  <span class="ei-unit-amt mono-num">{unit.formattedAmount}</span>
-                </div>
-              {/each}
-            </div>
+            {@render roundsGrid(row)}
           {/if}
         </div>
       {/if}
@@ -1802,38 +2169,60 @@
               bind:value={addDesc}
               aria-label="Item name"
             />
-            <input
-              type="text"
-              class="ei-inp mono-num"
-              inputmode="numeric"
-              placeholder="Qty"
-              bind:value={addQty}
-              aria-label="Quantity"
-            />
-            <div class="ei-money">
-              <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
-              <input
-                type="text"
-                class="ei-inp mono-num"
-                inputmode={moneyInputMode}
-                placeholder={moneyPlaceholder}
-                bind:value={addAmount}
-                aria-label="Line total"
-              />
+            <div class="ei-add-row2">
+              <div class="ei-stepper">
+                <button
+                  type="button"
+                  class="ei-step-btn"
+                  aria-label="Decrease qty"
+                  disabled={submittingAddItem}
+                  onclick={() => stepQty('add', -1)}
+                >
+                  <Icon name="minus" size={13} />
+                </button>
+                <input
+                  type="text"
+                  class="ei-inp ei-step-inp mono-num"
+                  inputmode="numeric"
+                  placeholder="Qty"
+                  bind:value={addQty}
+                  aria-label="Quantity"
+                />
+                <button
+                  type="button"
+                  class="ei-step-btn"
+                  aria-label="Increase qty"
+                  disabled={submittingAddItem}
+                  onclick={() => stepQty('add', 1)}
+                >
+                  <Icon name="plus" size={13} />
+                </button>
+              </div>
+              <div class="ei-money">
+                <span class="ei-money-pre" {@attach shareWidth('--ei-symbol-width')}>{currencySymbol}</span>
+                <input
+                  type="text"
+                  class="ei-inp mono-num"
+                  inputmode={moneyInputMode}
+                  placeholder={moneyPlaceholder}
+                  bind:value={addAmount}
+                  aria-label="Amount"
+                />
+              </div>
+              <span class="ei-add-hint">{addItemHint}</span>
+              <div class="ei-add-actions">
+                <button type="button" class="ei-btn ei-btn-sm" onclick={cancelAddItem}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="ei-btn ei-btn-sm ei-btn-primary"
+                  disabled={submittingAddItem}
+                >
+                  Add
+                </button>
+              </div>
             </div>
-          </div>
-          <div class="ei-add-actions">
-            <span class="ei-add-hint">{addItemHint}</span>
-            <button type="button" class="ei-btn ei-btn-sm" onclick={cancelAddItem}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              class="ei-btn ei-btn-sm ei-btn-primary"
-              disabled={submittingAddItem}
-            >
-              Add
-            </button>
           </div>
         </form>
       {:else}
@@ -2036,7 +2425,16 @@
       </div>
 
       {#each personRows as row (row.member.id)}
-        <div class="ei-person">
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="ei-person"
+          onpointerenter={() => {
+            if (finePointer()) hoveredMemberId = row.member.id;
+          }}
+          onpointerleave={() => {
+            if (hoveredMemberId === row.member.id) hoveredMemberId = null;
+          }}
+        >
           <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
             {row.initials}
           </span>
@@ -2096,7 +2494,16 @@
       {#if peopleOpen}
         <div class="ei-people-list-self">
           {#each personRows as row (row.member.id)}
-            <div class="ei-person ei-person-self">
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class="ei-person ei-person-self"
+              onpointerenter={() => {
+                if (finePointer()) hoveredMemberId = row.member.id;
+              }}
+              onpointerleave={() => {
+                if (hoveredMemberId === row.member.id) hoveredMemberId = null;
+              }}
+            >
               <span class="ei-av ei-av-on ei-av-md" style={row.style} aria-hidden="true">
                 {row.initials}
               </span>
@@ -2292,47 +2699,196 @@
   </span>
 {/snippet}
 
+{#snippet roundsGrid(row: ItemRowViewModel)}
+  <div class="ei-rounds-wrap">
+    <ItemRoundsGrid
+      item={row.item}
+      members={roundsMembersFor(row.item)}
+      allMembers={members}
+      canAssignOthers={canAssignOthers}
+      canAddPerson={canAssignOthers && Boolean(onAddPerson)}
+      disabled={savingClaims || pendingCount > 0}
+      onToggleUnit={(unitIndex, memberId, on) =>
+        handleGridToggleUnit(row.item, unitIndex, memberId, on)}
+      onToggleColumnAll={(unitIndex) => handleToggleColumnAll(row.item, unitIndex)}
+      onToggleItemAll={() => toggleAllClaim(row.item, null)}
+      onCycleMember={(memberId) => handleCycleMember(row.item, memberId)}
+      onClearMember={(memberId) => handleClearMember(row.item, memberId)}
+      onIncrementMember={(memberId) => handleWalkMember(row.item, memberId)}
+      onDecrementMember={(memberId) => handleDecrementMember(row.item, memberId)}
+      onAddPerson={onAddPerson ? (name) => handleGridAddPerson(name) : undefined}
+      onAddDraftChange={gridAddHandler(row.item.id)}
+      onNeedIdentity={canSelfClaim ? undefined : onNeedIdentity}
+    />
+  </div>
+{/snippet}
+
+{#snippet sharedStrip(item: ExpenseItem)}
+  <div class="ei-strip">
+    {#each sharedStripEntries(item) as entry (entry.member.id)}
+      {#if entry.isViewer}
+        <span class="ei-av-wrap" style={entry.style}>
+          <button
+            type="button"
+            data-demo="ei-claim-{entry.member.id}"
+            class={[
+              'ei-av',
+              entry.count > 0 && 'ei-av-on',
+              entry.count === 0 && 'ei-av-off',
+              isDimmedByHover(entry.member.id) && 'dim',
+            ]}
+            style={entry.style}
+            title={memberCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
+            aria-label={memberCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
+            aria-pressed={entry.count > 0}
+            onclick={(e) => {
+              e.stopPropagation();
+              handleWalkMember(item, entry.member.id);
+            }}
+          >
+            <span>{entry.initials}</span>
+            {#if normalizeQty(item) > 1 && entry.count > 0}
+              {#key entry.count}
+                <span
+                  class={[
+                    'ei-av-cnt',
+                    entry.count === normalizeQty(item) && 'ei-av-cnt-full',
+                  ]}
+                >
+                  {entry.count}
+                </span>
+              {/key}
+            {/if}
+          </button>
+          {#if normalizeQty(item) > 1 && entry.count > 0}
+            <button
+              type="button"
+              class="ei-av-dec"
+              aria-label="Remove 1 unit for {entry.member.display_name}"
+              title="Remove 1 unit for {entry.member.display_name}"
+              onclick={(e) => {
+                e.stopPropagation();
+                handleDecrementMember(item, entry.member.id);
+                if (entry.count === 1) {
+                  e.currentTarget
+                    .closest('.ei-av-wrap')
+                    ?.querySelector<HTMLElement>('.ei-av')
+                    ?.focus();
+                }
+              }}
+            >
+              −
+            </button>
+          {/if}
+        </span>
+      {:else}
+        <span
+          class={[
+            'ei-av',
+            'ei-av-on',
+            'ei-av-static',
+            isDimmedByHover(entry.member.id) && 'dim',
+          ]}
+          style={entry.style}
+          title={readonlyCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
+          aria-label={readonlyCircleLabel(entry.member.display_name, entry.count, normalizeQty(item))}
+        >
+          <span>{entry.initials}</span>
+          {#if normalizeQty(item) > 1 && entry.count > 0}
+            <span
+              class={[
+                'ei-av-cnt',
+                entry.count === normalizeQty(item) && 'ei-av-cnt-full',
+              ]}
+            >
+              {entry.count}
+            </span>
+          {/if}
+        </span>
+      {/if}
+    {/each}
+  </div>
+{/snippet}
+
 <!-- Snippets for Smart Density Claimant Strips -->
-{#snippet organizerStrip(
-  item: ExpenseItem,
-  unitIndex: number | null,
-  scope: ScopeViewModel,
-  compact: boolean,
-)}
+{#snippet organizerStrip(item: ExpenseItem, scope: ScopeViewModel)}
   <div class="ei-strip">
     {#if members.length <= 5}
       {#each scope.allMemberEntries as entry (entry.member.id)}
-        {@render avatarButton(item, unitIndex, entry, compact)}
+        {@render avatarButton(item, entry)}
       {/each}
-      <button
-        type="button"
-        data-demo="ei-claim-all"
-        class={['ei-pill', compact && 'ei-pill-sm', scope.allOn && 'ei-pill-on']}
-        aria-pressed={scope.allOn}
-        title={scope.allOn
-          ? `Clear everyone from ${scope.label}`
-          : `Everyone shared ${scope.label}`}
-        onclick={(e) => {
-          e.stopPropagation();
-          toggleAllClaim(item, unitIndex);
-        }}
-      >
-        {#if scope.allOn}
-          <Icon name="check" size={11} strokeWidth={2.4} />
-          <span>All {members.length}</span>
-        {:else}
+      {#if inlineAddItemId === item.id && onAddPerson}
+        <form class="ei-inline-add-form" onsubmit={(e) => submitInlineAdd(item.id, e)}>
+          <input
+            bind:this={inlineAddEl}
+            type="text"
+            class="ei-inp ei-inline-add-inp"
+            placeholder="Name…"
+            maxlength="60"
+            autocomplete="off"
+            bind:value={inlineAddName}
+            readonly={submittingPerson}
+            aria-label="New person name"
+            onblur={handleInlineAddBlur}
+            onkeydown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelInlineAdd();
+              }
+            }}
+          />
+          <button
+            type="button"
+            class="ei-inline-add-cancel"
+            aria-label="Cancel adding person"
+            title="Cancel"
+            onclick={() => cancelInlineAdd()}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </form>
+      {:else}
+        <button
+          type="button"
+          data-demo="ei-claim-all"
+          class={['ei-pill', scope.allOn && 'ei-pill-on']}
+          aria-pressed={scope.allOn}
+          title={scope.allOn
+            ? `Clear everyone from ${scope.label}`
+            : `Everyone shared ${scope.label}`}
+          onclick={(e) => {
+            e.stopPropagation();
+            toggleAllClaim(item, null);
+          }}
+        >
           <span>All</span>
+        </button>
+        {#if onAddPerson}
+          <button
+            type="button"
+            class="ei-inline-add-btn"
+            data-inline-add-trigger={item.id}
+            aria-label="Add person"
+            title="Add person"
+            onclick={(e) => {
+              e.stopPropagation();
+              openInlineAdd(item.id);
+            }}
+          >
+            <Icon name="plus" size={13} />
+          </button>
         {/if}
-      </button>
+      {/if}
     {:else if scope.allOn}
       <button
         type="button"
-        class={['ei-pill', 'ei-pill-on', compact && 'ei-pill-sm']}
+        class={['ei-pill', 'ei-pill-on']}
         aria-pressed={true}
         title="Clear everyone from {scope.label}"
         onclick={(e) => {
           e.stopPropagation();
-          toggleAllClaim(item, unitIndex);
+          toggleAllClaim(item, null);
         }}
       >
         <Icon name="check" size={11} strokeWidth={2.4} />
@@ -2343,7 +2899,6 @@
         class={[
           'ei-av',
           'ei-av-plus',
-          compact && 'ei-av-sm',
           scope.pickerOpen && 'ei-av-plus-open',
         ]}
         aria-label="Choose who had {scope.label}"
@@ -2351,19 +2906,19 @@
         title="Choose people"
         onclick={(e) => {
           e.stopPropagation();
-          openPicker(item.id, unitIndex, e.currentTarget);
+          openPicker(item.id, null, e.currentTarget);
         }}
       >
-        <Icon name="plus" size={compact ? 11 : 12} />
+        <Icon name="plus" size={12} />
       </button>
     {:else if scope.singleExcluded}
       <button
         type="button"
-        class={['ei-pill', 'ei-pill-except', compact && 'ei-pill-sm']}
+        class={['ei-pill', 'ei-pill-except']}
         title="Everyone except {scope.singleExcluded.member.display_name}. Tap to adjust"
         onclick={(e) => {
           e.stopPropagation();
-          openPicker(item.id, unitIndex, e.currentTarget);
+          openPicker(item.id, null, e.currentTarget);
         }}
       >
         <span>All except</span>
@@ -2374,12 +2929,12 @@
       </button>
       <button
         type="button"
-        class={['ei-pill', compact && 'ei-pill-sm']}
+        class={['ei-pill']}
         aria-pressed={false}
         title="Everyone shared {scope.label}"
         onclick={(e) => {
           e.stopPropagation();
-          toggleAllClaim(item, unitIndex);
+          toggleAllClaim(item, null);
         }}
       >
         <span>All</span>
@@ -2389,7 +2944,6 @@
         class={[
           'ei-av',
           'ei-av-plus',
-          compact && 'ei-av-sm',
           scope.pickerOpen && 'ei-av-plus-open',
         ]}
         aria-label="Choose who had {scope.label}"
@@ -2397,23 +2951,23 @@
         title="Choose people"
         onclick={(e) => {
           e.stopPropagation();
-          openPicker(item.id, unitIndex, e.currentTarget);
+          openPicker(item.id, null, e.currentTarget);
         }}
       >
-        <Icon name="plus" size={compact ? 11 : 12} />
+        <Icon name="plus" size={12} />
       </button>
     {:else}
       {#each scope.shownClaimedEntries as entry (entry.member.id)}
-        {@render avatarButton(item, unitIndex, entry, compact)}
+        {@render avatarButton(item, entry)}
       {/each}
       {#if scope.extraClaimedCount > 0}
         <button
           type="button"
-          class={['ei-av', 'ei-av-more', 'mono-num', compact && 'ei-av-sm']}
+          class={['ei-av', 'ei-av-more', 'mono-num']}
           title="{scope.extraClaimedCount} more · tap to see everyone"
           onclick={(e) => {
             e.stopPropagation();
-            openPicker(item.id, unitIndex, e.currentTarget);
+            openPicker(item.id, null, e.currentTarget);
           }}
         >
           +{scope.extraClaimedCount}
@@ -2421,12 +2975,12 @@
       {/if}
       <button
         type="button"
-        class={['ei-pill', compact && 'ei-pill-sm']}
+        class={['ei-pill']}
         aria-pressed={false}
         title="Everyone shared {scope.label}"
         onclick={(e) => {
           e.stopPropagation();
-          toggleAllClaim(item, unitIndex);
+          toggleAllClaim(item, null);
         }}
       >
         <span>All</span>
@@ -2436,7 +2990,6 @@
         class={[
           'ei-av',
           'ei-av-plus',
-          compact && 'ei-av-sm',
           scope.pickerOpen && 'ei-av-plus-open',
         ]}
         aria-label="Choose who had {scope.label}"
@@ -2444,55 +2997,75 @@
         title="Choose people"
         onclick={(e) => {
           e.stopPropagation();
-          openPicker(item.id, unitIndex, e.currentTarget);
+          openPicker(item.id, null, e.currentTarget);
         }}
       >
-        <Icon name="plus" size={compact ? 11 : 12} />
+        <Icon name="plus" size={12} />
       </button>
     {/if}
   </div>
 {/snippet}
 
-{#snippet avatarButton(
-  item: ExpenseItem,
-  unitIndex: number | null,
-  entry: ScopeAvatarEntry,
-  compact: boolean,
-)}
-  <button
-    type="button"
-    data-demo="ei-claim-{entry.member.id}"
-    class={[
-      'ei-av',
-      entry.state === 'on' && 'ei-av-on',
-      entry.state === 'off' && 'ei-av-off',
-      entry.state === 'part' && 'ei-av-part',
-      compact && 'ei-av-sm',
-    ]}
-    style={entry.style}
-    title={entry.title}
-    aria-label={entry.title}
-    aria-pressed={entry.state === 'on'}
-    onclick={(e) => {
-      e.stopPropagation();
-      toggleMemberClaim(item, entry.member.id, unitIndex);
-    }}
-  >
-    <span>{entry.initials}</span>
-    {#if entry.state === 'part'}
-      <svg class="ei-av-arc" viewBox="0 0 30 30" aria-hidden="true">
-        <circle class="ei-arc-track" cx="15" cy="15" r={ARC_RADIUS} />
-        <circle
-          class="ei-arc-fill"
-          cx="15"
-          cy="15"
-          r={ARC_RADIUS}
-          stroke-dasharray={entry.arcDasharray}
-        />
-      </svg>
-      <span class="ei-av-frac mono-num">{entry.count}/{entry.scopeQty}</span>
+{#snippet avatarButton(item: ExpenseItem, entry: ScopeAvatarEntry)}
+  <span class="ei-av-wrap" style={entry.style}>
+    <button
+      type="button"
+      data-demo="ei-claim-{entry.member.id}"
+      class={[
+        'ei-av',
+        entry.state === 'on' && 'ei-av-on',
+        entry.state === 'off' && 'ei-av-off',
+        entry.state === 'part' && 'ei-av-part',
+        isDimmedByHover(entry.member.id) && 'dim',
+      ]}
+      style={entry.style}
+      title={entry.title}
+      aria-label={entry.title}
+      aria-pressed={entry.count > 0}
+      onclick={(e) => {
+        e.stopPropagation();
+        handleWalkMember(item, entry.member.id);
+      }}
+    >
+      <span>{entry.initials}</span>
+      {#if entry.scopeQty > 1 && entry.count > 0}
+        {#key entry.count}
+          <span class={['ei-av-cnt', entry.count === entry.scopeQty && 'ei-av-cnt-full']}>
+            {entry.count}
+          </span>
+        {/key}
+      {/if}
+    </button>
+    {#if entry.scopeQty > 1 && entry.count > 0}
+      <button
+        type="button"
+        class="ei-av-dec"
+        aria-label="Remove 1 unit for {entry.member.display_name}"
+        title="Remove 1 unit for {entry.member.display_name}"
+        onclick={(e) => {
+          e.stopPropagation();
+          const wrap = e.currentTarget.closest('.ei-av-wrap');
+          const strip = e.currentTarget.closest('.ei-strip');
+          const wasLastUnit = entry.count === 1;
+          handleDecrementMember(item, entry.member.id);
+          if (wasLastUnit) {
+            void tick().then(() => {
+              const avatar = wrap?.querySelector<HTMLElement>('.ei-av');
+              if (avatar?.isConnected) {
+                avatar.focus({ preventScroll: true });
+              } else {
+                strip
+                  ?.querySelector<HTMLElement>('.ei-av-plus')
+                  ?.focus({ preventScroll: true });
+              }
+            });
+          }
+        }}
+      >
+        −
+      </button>
     {/if}
-  </button>
+  </span>
 {/snippet}
 
 <!-- Portaled Mobile Overflow Menu Bottom Sheet (< 640px) -->
@@ -2563,9 +3136,21 @@
           class={['ei-pk-row', row.state === 'off' && 'ei-pk-row-off']}
           role="menuitemcheckbox"
           aria-checked={row.state === 'on'}
-          onclick={() =>
-            pickerTarget &&
-            toggleMemberClaim(pickerTarget.item, row.member.id, pickerTarget.unitIndex)}
+          onclick={() => {
+            if (!pickerTarget) return;
+            if (
+              pickerTarget.unitIndex === null &&
+              normalizeQty(pickerTarget.item) >= 2
+            ) {
+              handleWalkMember(pickerTarget.item, row.member.id);
+            } else {
+              toggleMemberClaim(
+                pickerTarget.item,
+                row.member.id,
+                pickerTarget.unitIndex,
+              );
+            }
+          }}
         >
           <span
             class={[
@@ -2590,6 +3175,50 @@
         </button>
       {/each}
     </div>
+    {#if onAddPerson}
+      {#if pickerAddOpen}
+        <form class="ei-pk-add-form" onsubmit={submitPickerAdd}>
+          <input
+            bind:this={pickerAddEl}
+            type="text"
+            class="ei-inp ei-pk-add-inp"
+            placeholder="Name…"
+            maxlength="60"
+            autocomplete="off"
+            bind:value={pickerAddName}
+            readonly={submittingPerson}
+            aria-label="New person name"
+            onblur={handlePickerAddBlur}
+            onkeydown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelPickerAdd();
+              }
+            }}
+          />
+          <button
+            type="button"
+            class="ei-inline-add-cancel"
+            aria-label="Cancel adding person"
+            title="Cancel"
+            onclick={() => cancelPickerAdd()}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </form>
+      {:else}
+        <button
+          type="button"
+          class="ei-pk-row ei-pk-add"
+          data-picker-add-trigger="true"
+          onclick={() => openPickerAdd()}
+        >
+          <Icon name="plus" size={12} />
+          <span>Add person…</span>
+        </button>
+      {/if}
+    {/if}
   </div>
 {/if}
 
@@ -2935,7 +3564,7 @@
 
   /* ---------- Avatars ---------- */
   .ei-av {
-    --size: 28px;
+    --size: 30px;
     position: relative;
     width: var(--size);
     height: var(--size);
@@ -2954,6 +3583,7 @@
       background var(--dur-normal) var(--ease-out),
       border-color var(--dur-normal) var(--ease-out),
       color var(--dur-normal) var(--ease-out),
+      opacity var(--dur-normal) var(--ease-out),
       transform var(--dur-fast) var(--ease-out),
       box-shadow var(--dur-normal) var(--ease-out);
   }
@@ -2980,7 +3610,16 @@
   }
 
   button.ei-av:active {
-    transform: scale(0.9);
+    transform: scale(0.91);
+  }
+
+  .ei-av.dim {
+    opacity: 0.28;
+  }
+
+  .ei-av-static {
+    opacity: 0.55;
+    cursor: default;
   }
 
   .ei-av-part {
@@ -2989,45 +3628,137 @@
     border: 1px solid transparent;
   }
 
-  .ei-av-arc {
+  .ei-av-wrap {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  /* Bottom-right walk count on multi-unit circles; solid once every unit is theirs. */
+  .ei-av-cnt {
     position: absolute;
-    left: -1px;
-    top: -1px;
-    width: calc(100% + 2px);
-    height: calc(100% + 2px);
-    transform: rotate(-90deg);
-    pointer-events: none;
-    overflow: visible;
-  }
-
-  .ei-av-arc circle {
-    fill: none;
-    stroke-width: 2;
-  }
-
-  .ei-arc-track {
-    stroke: var(--av-ring);
-    stroke-dasharray: 2 2.4;
-  }
-
-  .ei-arc-fill {
-    stroke: var(--av-dot);
-    stroke-linecap: round;
-    transition: stroke-dasharray var(--dur-normal) var(--ease-out);
-  }
-
-  .ei-av-frac {
-    position: absolute;
-    right: -7px;
+    right: -6px;
     bottom: -5px;
-    font-size: 8.5px;
-    font-weight: 600;
-    line-height: 12px;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-full);
-    padding: 0 3px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 9999px;
+    display: inline-grid;
+    place-items: center;
+    background: #fff;
+    border: 1px solid var(--av-ring);
     color: var(--av-ink);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: 0 0 0 2px var(--bg-canvas);
+    pointer-events: none;
+    z-index: 2;
+    animation: eiCntPop 180ms var(--ease-out);
+  }
+
+  .ei-av-cnt-full {
+    background: var(--av-ink);
+    border-color: var(--av-ink);
+    color: #fff;
+  }
+
+  @keyframes eiCntPop {
+    0% {
+      transform: scale(0.4);
+    }
+    60% {
+      transform: scale(1.15);
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
+
+  /* Bottom-left −1 chip: desktop fine-pointer hover only, never a touch target. */
+  .ei-av-dec {
+    display: none;
+    position: absolute;
+    left: -6px;
+    bottom: -5px;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border-radius: 9999px;
+    place-items: center;
+    background: #fff;
+    border: 1px solid var(--border-strong);
+    color: var(--ink-secondary);
+    font-size: 11px;
+    line-height: 1;
+    box-shadow: 0 0 0 2px var(--bg-canvas);
+    cursor: pointer;
+    z-index: 3;
+  }
+
+  .ei-av-dec:hover {
+    color: var(--neg-ink);
+    border-color: var(--neg-border);
+    background: var(--neg-bg);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .ei-av-wrap,
+    .ei-av-static {
+      /* 80ms delay on closing prevents gap flicker while sweeping across chips. */
+      transition: transform 180ms var(--ease-out) 80ms;
+    }
+
+    /* Invisible hover bridge across the 8px strip gap; wider on the left while parted.
+       The button and dec paint above it (dom order, dec z-index 3), so it never
+       blocks clicks meant for a neighbouring circle. */
+    .ei-av-wrap::before {
+      content: '';
+      position: absolute;
+      inset: -4px;
+    }
+    .ei-av-wrap:has(> .ei-av-dec):hover::before {
+      left: -12px;
+    }
+
+    .ei-av-dec {
+      display: inline-grid;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateX(4px) scale(0.6);
+      transition:
+        opacity var(--dur-fast) var(--ease-out),
+        transform 180ms var(--ease-out),
+        color var(--dur-fast) var(--ease-out),
+        border-color var(--dur-fast) var(--ease-out),
+        background var(--dur-fast) var(--ease-out);
+    }
+
+    /* Hover wins; keyboard focus reveals only when nothing in the strip is hovered. */
+    .ei-av-wrap:hover .ei-av-dec,
+    .ei-strip:not(:has(.ei-av-wrap:hover)) .ei-av-wrap:has(:focus-visible) .ei-av-dec {
+      opacity: 1;
+      pointer-events: auto;
+      transform: none;
+    }
+
+    /* Part ONLY chips to the left of a hovered/keyboard-focused chip that has a − badge.
+       Never nest :has() inside :has(); sibling combinators with direct children instead. */
+    :is(.ei-av-wrap, .ei-av-static):has(~ .ei-av-wrap:hover > .ei-av-dec),
+    .ei-strip:not(:has(.ei-av-wrap:hover)) :is(.ei-av-wrap, .ei-av-static):has(~ .ei-av-wrap > .ei-av:focus-visible + .ei-av-dec),
+    .ei-strip:not(:has(.ei-av-wrap:hover)) :is(.ei-av-wrap, .ei-av-static):has(~ .ei-av-wrap > .ei-av-dec:focus-visible) {
+      transform: translateX(-8px);
+      transition-delay: 0ms;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ei-av-wrap,
+    .ei-av-static,
+    .ei-av-dec {
+      transition: none;
+    }
   }
 
   .ei-av-sm {
@@ -3082,13 +3813,114 @@
   .ei-strip {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex-wrap: wrap;
     min-width: 0;
   }
 
+  .ei-inline-add-btn {
+    position: relative;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-inline-add-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .ei-inline-add-btn:active {
+    transform: scale(0.91);
+  }
+
+  /* Base field styles live above their variants below (.ei-inp.ei-step-inp etc.). */
+  .ei-inp {
+    height: 30px;
+    width: 100%;
+    border: 1px solid var(--border-hairline);
+    border-radius: 6px;
+    padding: 0 8px;
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    outline: none;
+    font-size: 12.5px;
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-inp:focus {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  }
+
+  .ei-inp::placeholder {
+    color: var(--ink-muted);
+  }
+
+  .ei-inline-add-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 150px;
+    min-width: 0;
+    max-width: 210px;
+    animation: ei-unfold 160ms var(--ease-out);
+  }
+
+  .ei-inp.ei-inline-add-inp {
+    border-radius: 9999px;
+    padding: 0 12px;
+    min-width: 0;
+  }
+
+  .ei-inline-add-cancel {
+    position: relative;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-inline-add-cancel:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .ei-inline-add-cancel:active {
+    transform: scale(0.91);
+  }
+
+  .ei-rounds-wrap {
+    margin-top: 10px;
+    animation: ei-unfold 180ms var(--ease-out);
+  }
+
   .ei-pill {
     height: 26px;
+    min-width: 44px;
     padding: 0 10px;
     border-radius: var(--radius-full);
     border: 1px solid var(--border-hairline);
@@ -3098,6 +3930,7 @@
     color: var(--ink-secondary);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
     white-space: nowrap;
     flex-shrink: 0;
@@ -3130,13 +3963,6 @@
     color: #1e40af;
   }
 
-  .ei-pill-sm {
-    height: 22px;
-    padding: 0 8px;
-    font-size: 11px;
-    gap: 4px;
-  }
-
   .ei-pill-except {
     color: var(--ink-primary);
     padding-left: 10px;
@@ -3149,12 +3975,11 @@
     font-size: 7.5px;
   }
 
-  .ei-pill-sm.ei-pill-except .ei-ex-av {
-    --size: 16px;
-    font-size: 7px;
-  }
-
   .ei-ex-name {
+    max-width: 88px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--ink-muted);
     text-decoration: line-through;
     text-decoration-color: var(--border-strong);
@@ -3183,6 +4008,7 @@
   .ei-item {
     position: relative;
     padding: 10px 10px 11px;
+    border-bottom: 1px solid var(--border-subtle);
     border-radius: 8px;
     transition: background var(--dur-fast) var(--ease-out);
   }
@@ -3218,25 +4044,15 @@
 
   /* Self-claim mode rows: native mobile sheet feel */
   .ei-item-selfclaim {
-    padding: 0;
+    padding: 13px 18px 14px;
     border-radius: 0;
-    cursor: pointer;
     user-select: none;
     -webkit-user-select: none;
-    border-bottom: 1px solid var(--border-subtle);
     -webkit-tap-highlight-color: transparent;
-  }
-
-  .ei-item-selfclaim:last-child {
-    border-bottom: none;
   }
 
   .ei-item-selfclaim:hover {
     background: var(--bg-sidebar);
-  }
-
-  .ei-item-selfclaim:active {
-    background: var(--bg-hover);
   }
 
   .ei-item-self-on,
@@ -3249,68 +4065,12 @@
     background: color-mix(in srgb, var(--bg-selected) 78%, transparent);
   }
 
-  .ei-sc-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 58px;
-    padding: 11px 18px;
-  }
-
-  .ei-sc-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .ei-sc-title-line {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-  }
-
-  .ei-sc-name {
+  .ei-item-selfclaim .ei-item-name {
     font-size: 15px;
-    font-weight: 500;
-    line-height: 1.3;
-    color: var(--ink-primary);
-    min-width: 0;
-    overflow: hidden;
-    display: -webkit-box;
-    line-clamp: 2;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
   }
 
-  .ei-sc-sub {
-    font-size: 12.5px;
-    line-height: 1.3;
-    color: var(--ink-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ei-sc-sub-active {
-    color: #2563eb;
-  }
-
-  .ei-sc-right {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-shrink: 0;
-    margin-left: auto;
-  }
-
-  .ei-sc-amt {
+  .ei-item-selfclaim .ei-item-amt {
     font-size: 14.5px;
-    font-weight: 500;
-    color: var(--ink-primary);
-    text-align: right;
   }
 
   .ei-sc-check {
@@ -3363,75 +4123,125 @@
     white-space: nowrap;
   }
 
-  .ei-item-amt {
+  .ei-item-price {
     margin-left: auto;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  .ei-item-amt {
     font-size: 13px;
     font-weight: 500;
+    line-height: 16px;
     flex-shrink: 0;
     text-align: right;
   }
 
-  .ei-qty {
-    height: 22px;
-    padding: 0 4px 0 6px;
-    border-radius: 6px;
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    color: var(--ink-secondary);
-    flex-shrink: 0;
-    transition:
-      border-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out),
-      background var(--dur-fast) var(--ease-out);
+  .ei-item-unit {
+    font-size: 10.5px;
+    line-height: 12px;
+    color: var(--ink-muted);
+    white-space: nowrap;
   }
 
-  .ei-qty-sc {
-    height: 26px;
-    padding: 0 6px 0 8px;
-    border-radius: var(--radius-full);
-    background: var(--bg-subtle);
-    border-color: var(--border-hairline);
+  /* Qty + title + chevron as one quiet toggle; the name span inside keeps its exact text. */
+  .ei-qty {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-left: -2px;
+    padding: 3px 6px 3px 2px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    font: inherit;
     color: var(--ink-primary);
-    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
   .ei-qty:hover {
-    border-color: var(--border-strong);
-    color: var(--ink-primary);
+    background: var(--bg-hover);
   }
 
-  .ei-qty :global(.ei-qty-chev) {
-    transition: transform var(--dur-normal) var(--ease-out);
+  /* Qty-1 shared row toggle: spans indicator, name, price and check circle without nested buttons. */
+  .ei-qty1-toggle {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    margin: -3px -4px;
+    padding: 3px 4px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    font: inherit;
+    color: var(--ink-primary);
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-qty1-toggle:hover {
+    background: var(--bg-hover);
+  }
+
+  .ei-qty1-toggle:active {
+    background: var(--bg-selected);
+  }
+
+  .ei-qty:active {
+    background: var(--bg-selected);
   }
 
   .ei-qty-open {
     background: var(--bg-subtle);
+  }
+
+  .ei-qty-num {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .ei-chev {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+    transition: transform var(--dur-normal) var(--ease-out);
+  }
+
+  .ei-qty:hover .ei-chev {
     color: var(--ink-primary);
   }
 
-  .ei-qty-open :global(.ei-qty-chev) {
-    transform: rotate(180deg);
+  .ei-qty-open .ei-chev {
+    transform: rotate(90deg);
   }
 
-  .ei-item-avs {
+  /* Quick-select strip under the title line. */
+  .ei-item-sub {
     display: flex;
     gap: 6px;
-    margin-top: 8px;
+    margin-top: 9px;
     align-items: center;
     flex-wrap: wrap;
-  }
-
-  .ei-item-sub {
-    margin-left: auto;
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    white-space: nowrap;
+    min-width: 0;
   }
 
   .ei-item-actions {
@@ -3496,26 +4306,6 @@
     }
   }
 
-  /* ---------- Discrete Units ---------- */
-  .ei-units {
-    margin: 8px 0 0 9px;
-    padding-left: 11px;
-    border-left: 1px solid var(--border-hairline);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    animation: ei-unfold 200ms var(--ease-out);
-  }
-
-  .ei-units-self {
-    margin: 0;
-    padding: 2px 0 6px;
-    border-left: none;
-    background: color-mix(in srgb, var(--bg-sidebar) 65%, var(--bg-canvas));
-    border-top: 1px solid var(--border-subtle);
-    gap: 0;
-  }
-
   @keyframes ei-unfold {
     from {
       opacity: 0;
@@ -3525,76 +4315,6 @@
       opacity: 1;
       transform: none;
     }
-  }
-
-  .ei-unit {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 0 5px 6px;
-    border-radius: 6px;
-    transition: background var(--dur-fast) var(--ease-out);
-  }
-
-  .ei-unit:hover {
-    background: var(--bg-hover);
-  }
-
-  .ei-unit-selfclaim {
-    min-height: 44px;
-    padding: 8px 18px 8px 30px;
-    border-radius: 0;
-    gap: 10px;
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .ei-unit-selfclaim:hover {
-    background: var(--bg-hover);
-  }
-
-  .ei-unit-self-on {
-    background: color-mix(in srgb, var(--bg-selected) 55%, transparent);
-  }
-
-  .ei-unit-sc-sub {
-    flex: 1;
-    min-width: 0;
-    font-size: 13px;
-    color: var(--ink-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ei-unit-n {
-    font-size: 12px;
-    color: var(--ink-muted);
-    width: 24px;
-    flex-shrink: 0;
-  }
-
-  .ei-unit-avs {
-    display: flex;
-    gap: 5px;
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-
-  .ei-unit-amt {
-    margin-left: auto;
-    font-size: 13px;
-    color: var(--ink-secondary);
-    flex-shrink: 0;
-    text-align: right;
-  }
-
-  .ei-unit-selfclaim .ei-unit-amt {
-    margin-left: 0;
-    font-size: 13.5px;
-    color: var(--ink-primary);
   }
 
   /* ---------- Inline Add / Edit Form ---------- */
@@ -3617,25 +4337,100 @@
   }
 
   .ei-add-form {
-    padding: 8px 10px 10px;
-    border-radius: 8px;
-    background: var(--bg-sidebar);
+    padding: 10px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
     border: 1px solid var(--border-subtle);
-    margin: 4px 0;
+    margin: 6px 0;
     animation: ei-unfold 180ms var(--ease-out);
   }
 
   .ei-add-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ei-add-row2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ei-stepper {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    border: 1px solid var(--border-hairline);
+    border-radius: 6px;
+    background: var(--bg-canvas);
+    overflow: hidden;
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-stepper:focus-within {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 3px var(--focus-ring-soft);
+  }
+
+  .ei-step-btn {
+    position: relative;
+    width: 28px;
+    height: 30px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 54px minmax(96px, min-content);
-    gap: 6px;
+    place-items: center;
+    background: transparent;
+    color: var(--ink-secondary);
+    flex-shrink: 0;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  .ei-step-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .ei-step-btn:active:not(:disabled) {
+    transform: scale(0.91);
+  }
+
+  .ei-step-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .ei-inp.ei-step-inp {
+    width: 44px;
+    height: 30px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    text-align: center;
+    padding: 0 2px;
+  }
+
+  .ei-inp.ei-step-inp:focus {
+    box-shadow: none;
+  }
+
+  .ei-add-row2 .ei-money {
+    flex: 0 1 150px;
+    min-width: 110px;
   }
 
   .ei-add-actions {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-    margin-top: 8px;
+    margin-left: auto;
+    flex-shrink: 0;
   }
 
   .ei-add-hint {
@@ -3646,30 +4441,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .ei-inp {
-    height: 30px;
-    width: 100%;
-    border: 1px solid var(--border-hairline);
-    border-radius: 6px;
-    padding: 0 8px;
-    background: var(--bg-canvas);
-    color: var(--ink-primary);
-    outline: none;
-    font-size: 12.5px;
-    transition:
-      border-color var(--dur-fast) var(--ease-out),
-      box-shadow var(--dur-fast) var(--ease-out);
-  }
-
-  .ei-inp:focus {
-    border-color: var(--focus-ring);
-    box-shadow: 0 0 0 3px var(--focus-ring-soft);
-  }
-
-  .ei-inp::placeholder {
-    color: var(--ink-muted);
   }
 
   .ei-money {
@@ -4236,6 +5007,34 @@
     flex-shrink: 0;
   }
 
+  .ei-pk-add {
+    color: var(--ink-secondary);
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0 0 6px 6px;
+    margin-top: 3px;
+  }
+
+  .ei-pk-add:hover {
+    color: var(--ink-primary);
+  }
+
+  .ei-pk-add-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 4px 2px;
+    border-top: 1px solid var(--border-subtle);
+    margin-top: 3px;
+    animation: ei-unfold 150ms var(--ease-out);
+  }
+
+  .ei-inp.ei-pk-add-inp {
+    border-radius: 9999px;
+    padding: 0 12px;
+    min-width: 0;
+    flex: 1;
+  }
+
   /* ---------- Receipt Lightbox ---------- */
   :global(.ei-lightbox-backdrop) {
     position: fixed;
@@ -4310,12 +5109,8 @@
       padding: 12px 16px 2px;
     }
 
-    .ei-sc-row {
-      padding: 12px 16px;
-    }
-
-    .ei-unit-selfclaim {
-      padding: 8px 16px 8px 28px;
+    .ei-item-selfclaim {
+      padding: 13px 16px 14px;
     }
 
     .ei-extras-row,
@@ -4337,10 +5132,25 @@
       opacity: 0.78;
     }
 
-    /* 32px circles and buttons, 12px apart, so each has 44px to itself */
+    /* 30px circles, 14px apart: 44px center-to-center, so each ::before tap area stays its own. */
     .ei-strip,
-    .ei-unit-avs,
-    .ei-item-avs,
+    .ei-item-sub {
+      gap: 14px;
+    }
+
+    /* Five circles + All + plus need 312px but the strip box is 292px at 360px.
+       Reclaim the difference without touching circle-to-circle centers (44px):
+       widen the sub-row 6px into the item padding on each side, shrink the pill
+       to its 44px floor, and pull it 4px toward each neighbour — neighbouring
+       centers stay 47px apart, clear of the 44px tap-area halves. */
+    .ei-item-sub {
+      margin-inline: -6px;
+    }
+
+    .ei-strip .ei-pill {
+      margin-inline: -4px;
+    }
+
     .ei-item-actions {
       gap: 12px;
     }
@@ -4352,24 +5162,34 @@
     }
 
     .ei-item-top .ei-qty {
-      height: 28px;
-      padding: 0 6px 0 8px;
+      padding: 6px 8px 6px 4px;
     }
 
-    .ei-units {
-      gap: 0;
-      margin-left: 2px;
-      padding-left: 6px;
+    /* Stepper buttons grow to a real 44px: a ::before would spill over the quantity field. */
+    .ei-step-btn {
+      width: 44px;
+      height: 44px;
     }
 
-    .ei-units-self {
-      margin-left: 0;
-      padding-left: 0;
-    }
-
-    .ei-unit {
+    .ei-inline-add-cancel {
+      min-width: 44px;
       min-height: 44px;
-      padding-block: 6px;
+    }
+
+    .ei-qty1-toggle {
+      &::before {
+        content: '';
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: max(100%, 44px);
+        height: max(100%, 44px);
+        transform: translate(-50%, -50%);
+      }
+    }
+
+    .ei-rounds-wrap {
+      padding-left: 0;
     }
 
     .ei-people-head {
@@ -4404,17 +5224,12 @@
     }
 
     .ei-av {
-      --size: 32px;
       font-size: 10.5px;
     }
 
     .ei-av-sm {
       --size: 28px;
       font-size: 9.5px;
-    }
-
-    .ei-unit .ei-av-sm {
-      --size: 32px;
     }
 
     .ei-av-xs {
@@ -4424,22 +5239,38 @@
 
     .ei-pill {
       height: 32px;
-      padding: 0 12px;
+      min-width: 44px;
+      padding: 0 10px;
       font-size: 12px;
     }
 
-    .ei-pill-sm {
-      height: 28px;
-      padding: 0 10px;
-      font-size: 11.5px;
+    .ei-add-row2 .ei-money {
+      flex: 1 1 120px;
     }
 
-    .ei-add-grid {
-      grid-template-columns: minmax(0, 1fr) 50px minmax(88px, min-content);
+    .ei-add-hint {
+      order: 3;
+      flex: 1 1 100%;
     }
 
     .ei-inp {
       font-size: 14px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ei-av-cnt {
+      animation: none;
+    }
+
+    .ei-rounds-wrap,
+    .ei-inline-add-form,
+    .ei-pk-add-form {
+      animation: none;
+    }
+
+    .ei-chev {
+      transition: none;
     }
   }
 </style>
