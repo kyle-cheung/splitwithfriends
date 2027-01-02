@@ -1494,6 +1494,79 @@ func TestHardeningB1_F26_ReceiptCreateExpenseScopeCheck(t *testing.T) {
 	}
 }
 
+// A bill link lets people into the group, so a Bearer token needs manage:invites (as for an
+// invite link) on top of write:expenses to get one. The check runs before any write or replay.
+func TestShareLinkTokensRequireManageInvites(t *testing.T) {
+	env := newItemizedTestEnv(t, nil, 0)
+	alice := env.registerUser(t, "Alice", "alice-share-scope@example.com", "", "")
+	grp := env.createGroup(t, alice, "Scope Group", "USD", nil)
+	receiptBody := func(share bool) map[string]any {
+		return map[string]any{
+			"group_id":           grp.ID,
+			"title":              "Tacos",
+			"currency":           "USD",
+			"create_share_token": share,
+			"items":              []map[string]any{{"description": "Taco", "quantity": 1, "amount_minor": 1200}},
+		}
+	}
+	bearer := func(tok, key string) map[string]string {
+		h := map[string]string{"Authorization": "Bearer " + tok}
+		if key != "" {
+			h[IdempotencyKeyHeader] = key
+		}
+		return h
+	}
+	wantManageInvites := func(name string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		var env ErrorEnvelope
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		if rec.Code != http.StatusForbidden || env.Error.Code != "INSUFFICIENT_SCOPE" || env.Error.Details["required_scope"] != auth.ScopeManageInvites {
+			t.Fatalf("%s: expected 403 INSUFFICIENT_SCOPE for manage:invites, got %d: %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	expenseCount := func() int {
+		rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/expenses", nil, nil, alice.cookie)
+		var list struct {
+			Expenses []expenseResponse `json:"expenses"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &list)
+		return len(list.Expenses)
+	}
+
+	// A session mints a link with an Idempotency-Key; write:expenses alone can't replay it.
+	sessionHeaders := alice.headers()
+	sessionHeaders[IdempotencyKeyHeader] = "share-scope-replay"
+	if rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", receiptBody(true), sessionHeaders, alice.cookie); rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"share_token"`) {
+		t.Fatalf("session create with share token: %d %s", rec.Code, rec.Body.String())
+	}
+	writeOnly := env.createBearerToken(t, alice, []string{auth.ScopeWriteExpenses})
+	wantManageInvites("replay", doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", receiptBody(true), bearer(writeOnly, "share-scope-replay")))
+
+	// No expense is written when the scope is missing.
+	wantManageInvites("create with share token", doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", receiptBody(true), bearer(writeOnly, "")))
+	if got := expenseCount(); got != 1 {
+		t.Fatalf("expected the refused create to write nothing, got %d expenses", got)
+	}
+
+	// Without create_share_token, write:expenses is enough.
+	plain := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", receiptBody(false), bearer(writeOnly, ""))
+	if plain.Code != http.StatusCreated || strings.Contains(plain.Body.String(), `"share_token"`) {
+		t.Fatalf("expected 201 without a share token, got %d: %s", plain.Code, plain.Body.String())
+	}
+	var created createReceiptFirstExpenseResponse
+	_ = json.Unmarshal(plain.Body.Bytes(), &created)
+	shareLink := "/api/v1/expenses/" + created.Detail.Expense.ID + "/share-link"
+	wantManageInvites("share-link", doJSONReq(t, env.handler, http.MethodPost, shareLink, map[string]any{}, bearer(writeOnly, "")))
+
+	withInvites := env.createBearerToken(t, alice, []string{auth.ScopeWriteExpenses, auth.ScopeManageInvites})
+	if rec := doJSONReq(t, env.handler, http.MethodPost, shareLink, map[string]any{}, bearer(withInvites, "")); rec.Code != http.StatusOK {
+		t.Fatalf("expected share-link with manage:invites to succeed, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/create-expense", receiptBody(true), bearer(withInvites, "")); rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"share_token"`) {
+		t.Fatalf("expected create with share token and manage:invites to succeed, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 type countingMockExtractor struct {
 	inner receipt.Extractor
 	calls atomic.Int64

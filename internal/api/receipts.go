@@ -736,7 +736,19 @@ func (h *ItemizedHandlers) CreateReceiptFirstExpense(w http.ResponseWriter, r *h
 			)
 			return
 		}
-	} else {
+	}
+	// A share link lets people join the group, so minting one needs manage:invites too.
+	if req.CreateShareToken && !p.HasScope(auth.ScopeManageInvites) {
+		WriteError(
+			w,
+			http.StatusForbidden,
+			"INSUFFICIENT_SCOPE",
+			"API token lacks required scope",
+			map[string]any{"required_scope": auth.ScopeManageInvites},
+		)
+		return
+	}
+	if !createdGroup {
 		if _, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, groupID, p.User.ID); !ok {
 			return
 		}

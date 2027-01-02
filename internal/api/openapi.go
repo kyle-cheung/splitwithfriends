@@ -1075,7 +1075,7 @@ func buildOpenAPISpec() map[string]any {
 				"post": map[string]any{
 					"tags":        []string{"Receipts"},
 					"summary":     "Receipt-First workflow: create a live itemized expense, optionally auto-creating a group and durable share token",
-					"description": "Requires write:expenses. When group_id is omitted (auto-creating a new group), Bearer API tokens must also hold the manage:groups scope.",
+					"description": "Requires write:expenses. When group_id is omitted (auto-creating a new group), Bearer API tokens must also hold the manage:groups scope. With create_share_token: true they must also hold manage:invites, because a share link lets people join the group; this also applies to replays that would return a share token.",
 					"operationId": "createReceiptFirstExpense",
 					"security":    scopedSecurity(auth.ScopeWriteExpenses),
 					"parameters":  []map[string]any{idempotencyParamRef},
@@ -1086,7 +1086,7 @@ func buildOpenAPISpec() map[string]any {
 					"responses": map[string]any{
 						"201": map[string]any{"description": "Live itemized expense (and optional group/share token) created", "content": jsonContent("CreateReceiptFirstExpenseResponse")},
 						"400": errorResponse("Validation error"),
-						"403": errorResponse("Forbidden or missing manage:groups scope when auto-creating a group"),
+						"403": errorResponse("Forbidden, or missing manage:groups scope when auto-creating a group or manage:invites scope with create_share_token"),
 						"409": errorResponse("Receipt already attached"),
 					},
 				},
@@ -1230,8 +1230,12 @@ func buildOpenAPISpec() map[string]any {
 				"post": map[string]any{
 					"tags":        []string{"SharedExpenses"},
 					"summary":     "Get or lazily create (or rotate when reset=true) the durable share link for an itemized expense. Rotating stops the old link working but does not remove anyone who already joined the group through it",
+					"description": "A share link lets people join the group, so Bearer API tokens need manage:invites in addition to write:expenses.",
 					"operationId": "getOrCreateExpenseShareLink",
-					"security":    scopedSecurity(auth.ScopeWriteExpenses),
+					"security": []map[string]any{
+						{"bearerAuth": []string{auth.ScopeWriteExpenses, auth.ScopeManageInvites}},
+						{"sessionCookie": []string{}},
+					},
 					"parameters": []map[string]any{
 						{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
 						idempotencyParamRef,
@@ -1243,7 +1247,7 @@ func buildOpenAPISpec() map[string]any {
 					"responses": map[string]any{
 						"200": map[string]any{"description": "Durable share link", "content": jsonContent("ShareLinkResponse")},
 						"400": errorResponse("Not an itemized expense"),
-						"403": errorResponse("Not a full group member"),
+						"403": errorResponse("Not a full group member, or missing write:expenses or manage:invites scope"),
 						"404": errorResponse("Expense not found"),
 					},
 				},
@@ -2281,7 +2285,7 @@ func buildOpenAPISpec() map[string]any {
 						"fee_minor":          map[string]any{"type": "integer", "format": "int64"},
 						"discount_minor":     map[string]any{"type": "integer", "format": "int64"},
 						"items":              map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ExpenseItemInput"}},
-						"create_share_token": map[string]any{"type": "boolean"},
+						"create_share_token": map[string]any{"type": "boolean", "description": "Also create a share link. Bearer API tokens need manage:invites"},
 					},
 				},
 				"CreateReceiptFirstExpenseResponse": map[string]any{

@@ -80,7 +80,8 @@ func (h *ItemizedHandlers) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/expenses/{id}/items/{itemId}", RequireAuth(auth.ScopeWriteExpenses, h.DeleteItem))
 	mux.HandleFunc("PUT /api/v1/expenses/{id}/items/{itemId}/claims", RequireAuth(auth.ScopeWriteExpenses, h.SetItemClaims))
 	mux.HandleFunc(expenseClaimsPattern, RequireAuth(auth.ScopeWriteExpenses, WithIdempotency(h.store, h.SetExpenseClaims)))
-	mux.HandleFunc("POST /api/v1/expenses/{id}/share-link", RequireAuth(auth.ScopeWriteExpenses, WithIdempotency(h.store, h.GetOrCreateShareLink)))
+	// A share link lets people join the group, so Bearer tokens also need manage:invites.
+	mux.HandleFunc("POST /api/v1/expenses/{id}/share-link", RequireAuthScopes([]string{auth.ScopeWriteExpenses, auth.ScopeManageInvites}, WithIdempotency(h.store, h.GetOrCreateShareLink)))
 
 	// Receipt scanning, image download & receipt-first workflow
 	h.registerReceiptRoutes(mux)
