@@ -1,7 +1,10 @@
 <script lang="ts">
-  import BrandMark from './BrandMark.svelte';
+  import { tick } from 'svelte';
   import GlassButton from './glass/GlassButton.svelte';
+  import GlassSurface from './glass/GlassSurface.svelte';
   import Icon from './Icon.svelte';
+  import LinkPage from './link/LinkPage.svelte';
+  import ReceiptSlip from './link/ReceiptSlip.svelte';
   import { api, APIError } from '../api/client';
   import { compressReceiptImage } from '../imageCompress';
   import { extractErrorMessage } from '../stores/app.svelte';
@@ -32,6 +35,10 @@
 
   let cameraInputEl = $state<HTMLInputElement | null>(null);
   let libraryInputEl = $state<HTMLInputElement | null>(null);
+  let slipEl = $state<ReturnType<typeof ReceiptSlip> | null>(null);
+
+  /** A dead link: torn at both ends, with what to do next. */
+  let dead = $derived(phase === 'expired' || phase === 'invalid');
 
   function revokePreview(): void {
     if (previewUrl && previewUrl.startsWith('blob:')) {
@@ -128,6 +135,16 @@
     };
   });
 
+  // A step change after the page first loads moves focus to the new title, so a screen reader hears it
+  let lastPhase: ViewPhase = 'loading';
+  $effect(() => {
+    const current = phase;
+    const previous = lastPhase;
+    lastPhase = current;
+    if (previous === 'loading' || previous === current) return;
+    void tick().then(() => slipEl?.focusTitle());
+  });
+
   async function handleFile(rawFile: File): Promise<void> {
     if (!rawFile || phase !== 'ready') return;
     uploadError = null;
@@ -162,6 +179,30 @@
       phase = 'ready';
     }
   }
+
+  /** The slip's title and the line under it, for each step. */
+  const SLIP: Record<ViewPhase, { title: string; say: string }> = {
+    loading: { title: 'Connecting…', say: 'Checking your scan link.' },
+    ready: {
+      title: 'Take a photo of your receipt',
+      say: 'It goes straight to your computer, where you can review and split the items.',
+    },
+    uploading: { title: 'Sending to your computer…', say: 'Keep this page open for a moment.' },
+    sent: { title: 'Sent to your computer', say: 'Review the items there. You can close this page.' },
+    already_used: {
+      title: 'Photo already sent',
+      say: 'A photo was already sent with this link. Check your computer to review it, or start a new scan there.',
+    },
+    network_error: { title: 'Couldn’t connect', say: 'Check your connection and try again.' },
+    expired: {
+      title: 'This scan link has expired',
+      say: 'Scan links last 10 minutes. Make a new QR code on your computer to try again.',
+    },
+    invalid: {
+      title: 'This scan link is no longer active',
+      say: 'It was used or cancelled on your computer. Make a new QR code there to try again.',
+    },
+  };
 
   function handleInputChange(e: Event): void {
     const input = e.currentTarget as HTMLInputElement;
@@ -198,385 +239,205 @@
   onchange={handleInputChange}
 />
 
-<div class="sh-page">
-  <main class="sh-card">
-    <header class="sh-header">
-      <button type="button" class="sh-brand-btn" onclick={onGoHome} aria-label="Receipt Club home">
-        <BrandMark size="sm" />
-      </button>
-    </header>
 
-    {#if phase === 'loading'}
-      <div class="sh-state" role="status">
-        <span class="sh-icon-circle">
-          <Icon name="smartphone" size={20} />
-        </span>
-        <h1 class="sh-title">Connecting…</h1>
-        <p class="sh-copy">Checking your desktop scan session.</p>
-      </div>
-    {:else if phase === 'ready'}
-      <div class="sh-body">
-        <span class="sh-connected-pill">
-          <span class="sh-dot" aria-hidden="true"></span>
-          <span>Connected to your computer</span>
-        </span>
-        <h1 class="sh-title">Take a photo of your receipt</h1>
-        <p class="sh-copy">
-          Your photo goes straight to your computer so you can review and split the items there.
+<LinkPage layout="stack" {onGoHome}>
+  {#snippet slip()}
+    <ReceiptSlip bind:this={slipEl} torn={dead ? 'both' : 'bottom'} title={SLIP[phase].title} titleSize="sentence">
+      {#snippet headerTop()}
+        {#if phase === 'ready'}
+          <p class="sh-connected">Connected to your computer</p>
+        {/if}
+      {/snippet}
+      {#snippet headerExtra()}
+        <p class="sh-say" role={phase === 'loading' || phase === 'uploading' || phase === 'sent' ? 'status' : undefined}>
+          {SLIP[phase].say}
         </p>
-
-        {#if uploadError}
-          <div class="sh-error" role="alert">
-            <Icon name="alert-circle" size={15} />
-            <span>{uploadError}</span>
+        {#if (phase === 'uploading' || phase === 'sent') && previewUrl}
+          <div class="sh-photo">
+            <img
+              src={previewUrl}
+              alt={phase === 'sent' ? 'The receipt photo you sent' : 'The receipt photo being sent'}
+            />
           </div>
         {/if}
+      {/snippet}
+    </ReceiptSlip>
+  {/snippet}
 
-        <div class="sh-actions">
-          <div class="sh-main">
-            <GlassButton onclick={() => cameraInputEl?.click()}>
-              <Icon name="camera" size={18} />
-              <span>Take photo</span>
-            </GlassButton>
-          </div>
+  {#snippet actions()}
+    {#if phase === 'ready'}
+      {#if uploadError}
+        <p class="sh-error" role="alert">{uploadError}</p>
+      {/if}
 
-          <button
-            type="button"
-            class="btn sh-btn-lg"
-            onclick={() => libraryInputEl?.click()}
-          >
-            <Icon name="image" size={18} />
-            <span>Choose from library</span>
-          </button>
+      <div class="sh-buttons">
+        <div class="sh-main">
+          <GlassButton onclick={() => cameraInputEl?.click()}>
+            <Icon name="camera" size={19} />
+            <span>Take photo</span>
+          </GlassButton>
         </div>
 
-        <p class="sh-privacy">
-          Photos are sent to an AI provider to read items. Cover card numbers and private details.
-          <a href="/privacy#receipt-scanning" target="_blank" rel="noopener noreferrer">Learn more</a>
-        </p>
+        <div class="sh-second">
+          <GlassSurface>
+            <button type="button" onclick={() => libraryInputEl?.click()}>
+              <Icon name="image" size={18} />
+              <span>Choose from library</span>
+            </button>
+          </GlassSurface>
+        </div>
+      </div>
 
-        {#if remainingSeconds !== null}
-          <p class="sh-ttl mono-num">Link expires in {formatCountdown(remainingSeconds)}</p>
-        {/if}
-      </div>
-    {:else if phase === 'uploading'}
-      <div class="sh-state" role="status">
-        {#if previewUrl}
-          <div class="sh-thumb-wrap">
-            <img src={previewUrl} alt="Receipt preview" class="sh-thumb" />
-          </div>
-        {/if}
-        <span class="sh-spin-badge">
-          <Icon name="upload" size={18} />
-        </span>
-        <h1 class="sh-title">Sending to your computer…</h1>
-        <p class="sh-copy">Keep this page open for a moment while the photo uploads.</p>
-      </div>
-    {:else if phase === 'sent'}
-      <div class="sh-state" role="status">
-        <span class="sh-icon-circle success">
-          <Icon name="check-circle" size={22} />
-        </span>
-        <h1 class="sh-title">Sent to your computer</h1>
-        <p class="sh-copy">
-          Check your computer screen to review the extracted items. You can close this tab now.
-        </p>
-        {#if previewUrl}
-          <div class="sh-thumb-wrap sent">
-            <img src={previewUrl} alt="Uploaded receipt" class="sh-thumb" />
-          </div>
-        {/if}
-      </div>
-    {:else if phase === 'already_used'}
-      <div class="sh-state">
-        <span class="sh-icon-circle success">
-          <Icon name="check-circle" size={22} />
-        </span>
-        <h1 class="sh-title">Photo already sent</h1>
-        <p class="sh-copy">
-          A receipt photo was already sent with this link. Check your computer to review it, or start a new scan there.
-        </p>
-      </div>
+      <p class="sh-fine">
+        Photos are sent to an AI provider to read items. Cover card numbers and private details.
+        <a href="/privacy#receipt-scanning" target="_blank" rel="noopener noreferrer">Learn more</a>
+      </p>
+
+      {#if remainingSeconds !== null}
+        <p class="sh-fine sh-ttl mono-num">Link expires in {formatCountdown(remainingSeconds)}</p>
+      {/if}
     {:else if phase === 'network_error'}
-      <div class="sh-state">
-        <span class="sh-icon-circle warn">
-          <Icon name="alert-circle" size={20} />
-        </span>
-        <h1 class="sh-title">Couldn't connect</h1>
-        <p class="sh-copy">
-          Check your connection and try again to connect to your computer.
-        </p>
-        <div class="sh-actions">
-          <div class="sh-main">
-            <GlassButton
-              onclick={() => {
-                retryNonce += 1;
-              }}
-            >
-              <Icon name="refresh" size={16} />
-              <span>Try again</span>
-            </GlassButton>
-          </div>
-        </div>
-      </div>
-    {:else}
-      <div class="sh-state">
-        <span class="sh-icon-circle warn">
-          <Icon name="clock" size={20} />
-        </span>
-        <h1 class="sh-title">
-          {phase === 'expired' ? 'This link has expired' : 'Scan link unavailable'}
-        </h1>
-        <p class="sh-copy">
-          {phase === 'expired'
-            ? 'Phone scan links stay active for 10 minutes. Generate a fresh QR code on your computer to try again.'
-            : 'This scan link is no longer active or was cancelled on your computer.'}
-        </p>
+      <div class="sh-main">
+        <GlassButton
+          onclick={() => {
+            retryNonce += 1;
+          }}
+        >
+          <Icon name="refresh" size={16} />
+          <span>Try again</span>
+        </GlassButton>
       </div>
     {/if}
-  </main>
-</div>
+  {/snippet}
+</LinkPage>
 
 <style>
-  .sh-page {
-    min-height: 100dvh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px 16px max(24px, env(safe-area-inset-bottom));
-    background: var(--bg-sidebar);
-  }
-
-  .sh-card {
-    width: 100%;
-    max-width: 420px;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-md);
-    padding: 20px 22px 26px;
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
-  }
-
-  .sh-header {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .sh-brand-btn {
-    background: none;
-    border: none;
-    padding: 4px;
-    cursor: pointer;
-    border-radius: var(--radius-md);
-  }
-
-  .sh-body,
-  .sh-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    gap: 12px;
-  }
-
-  .sh-connected-pill {
+  .sh-connected {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 4px 10px;
-    border-radius: var(--radius-full);
-    background: var(--pos-bg);
-    color: var(--pos-ink);
-    font-size: 12px;
+    margin: 0 0 12px;
+    font-size: 13px;
     font-weight: 500;
+    color: var(--pos-ink);
   }
 
-  .sh-dot {
+  .sh-connected::before {
+    content: '';
     width: 7px;
     height: 7px;
-    border-radius: 999px;
-    background: var(--pos-ink);
+    border-radius: 50%;
+    background: currentColor;
   }
 
-  .sh-icon-circle {
-    width: 44px;
-    height: 44px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-subtle);
-    color: var(--ink-secondary);
-  }
-
-  .sh-icon-circle.success {
-    background: var(--pos-bg);
-    color: var(--pos-ink);
-  }
-
-  .sh-icon-circle.warn {
-    background: var(--warn-bg);
-    color: var(--warn-ink);
-  }
-
-  .sh-spin-badge {
-    width: 42px;
-    height: 42px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-subtle);
-    color: var(--ink-primary);
-    animation: shPulse 1.3s ease-in-out infinite;
-  }
-
-  @keyframes shPulse {
-    0%,
-    100% {
-      transform: scale(1);
-      opacity: 1;
-    }
-    50% {
-      transform: scale(0.94);
-      opacity: 0.72;
-    }
-  }
-
-  .sh-title {
-    margin: 0;
-    font-size: 19px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: var(--ink-primary);
-    line-height: 1.25;
-  }
-
-  .sh-copy {
-    margin: 0;
-    font-size: 13.5px;
-    line-height: 1.5;
-    color: var(--ink-secondary);
-    max-width: 320px;
-  }
-
-  .sh-actions {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin-top: 6px;
-  }
-
-  .sh-btn-lg {
-    width: 100%;
-    min-height: 50px;
-    font-size: 15px;
-    font-weight: 500;
-    justify-content: center;
-    gap: 9px;
-    border-radius: 13px;
-  }
-
-  .sh-main {
-    --glass-button-radius: 13px;
-    width: 100%;
-    height: 50px;
-  }
-
-  .sh-main :global(button) {
-    width: 100%;
-    height: 100%;
-    font-size: 15px;
-  }
-
-  .sh-error {
-    width: 100%;
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    text-align: left;
-    padding: 10px 12px;
-    border-radius: var(--radius-md);
-    background: var(--neg-bg);
-    color: var(--neg-ink);
-    font-size: 13px;
-    line-height: 1.4;
-  }
-
-  .sh-privacy {
-    margin: 4px 0 0;
-    font-size: 12px;
+  .sh-say {
+    max-width: 32ch;
+    margin: 8px auto 0;
+    font-size: 14px;
     line-height: 1.45;
-    color: var(--ink-muted);
-    max-width: 320px;
-  }
-
-  .sh-privacy a {
     color: var(--ink-secondary);
-    text-decoration: underline;
-    text-underline-offset: 2px;
+    text-wrap: balance;
   }
 
-  .sh-ttl {
-    margin: 0;
-    font-size: 11.5px;
-    color: var(--ink-muted);
-  }
-
-  .sh-thumb-wrap {
-    width: 100%;
-    max-width: 240px;
-    max-height: 220px;
+  .sh-photo {
+    width: 120px;
+    height: 156px;
+    margin: 18px auto 4px;
     overflow: hidden;
     border-radius: var(--radius-md);
     border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
   }
 
-  .sh-thumb-wrap.sent {
-    margin-top: 4px;
-    max-height: 180px;
-  }
-
-  .sh-thumb {
+  .sh-photo img {
+    display: block;
     width: 100%;
     height: 100%;
     object-fit: cover;
-    display: block;
   }
 
-  @media (max-width: 520px) {
-    .sh-page {
-      padding: 0;
-      background: var(--bg-canvas);
-      align-items: stretch;
-    }
+  .sh-error {
+    margin: 0 0 12px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--neg-ink);
+    text-align: var(--link-align, center);
+    text-wrap: balance;
+  }
 
-    .sh-card {
-      max-width: none;
-      border: none;
-      border-radius: 0;
-      box-shadow: none;
-      padding: 18px 20px max(28px, env(safe-area-inset-bottom));
-    }
+  .sh-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
 
-    .sh-body,
-    .sh-state {
-      flex: 1;
-      justify-content: center;
+  .sh-main {
+    height: 48px;
+  }
+
+  .sh-main :global(.glass-button) {
+    width: 100%;
+    height: 100%;
+    gap: 10px;
+    font-size: 15px;
+  }
+
+  /* The light capsule: plainly the second choice, as on the sign-in step */
+  .sh-second {
+    --glass-fill: 0.5;
+    height: 48px;
+    transition: transform 150ms var(--ease-out);
+  }
+
+  @media (hover: hover) {
+    .sh-second:hover {
+      --glass-fill: 0.75;
     }
+  }
+
+  .sh-second:active {
+    transform: scale(0.975);
+  }
+
+  .sh-second button {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    border-radius: inherit;
+    color: var(--ink-primary);
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: -0.012em;
+  }
+
+  .sh-second button:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .sh-fine {
+    margin: 16px 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ink-secondary);
+    text-wrap: balance;
+  }
+
+  .sh-fine a {
+    color: inherit;
+    text-underline-offset: 2px;
+  }
+
+  .sh-ttl {
+    margin-top: 8px;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .sh-spin-badge {
-      animation: none;
+    .sh-second {
+      transition-duration: 0.01ms;
     }
   }
 </style>
