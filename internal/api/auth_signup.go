@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -165,7 +164,7 @@ func (h *AuthHandlers) sendSignupCode(w http.ResponseWriter, r *http.Request, c 
 	// Hanging up mid-send must not look like a failed send, or a bot could get its email
 	// allowance back every time. The mailer has its own timeout.
 	ctx := context.WithoutCancel(r.Context())
-	if err := h.mailer.Send(ctx, signupCodeEmail(c)); err != nil {
+	if err := h.mailer.Send(ctx, email.SignupCode(c.Email, c.Code, h.cfg.BaseURL)); err != nil {
 		slog.Default().Error("send signup code", "error", err)
 		if undoErr := undo(ctx, c); undoErr != nil {
 			slog.Default().Error("undo unsent signup code", "error", undoErr)
@@ -195,26 +194,6 @@ func (h *AuthHandlers) startSignupSession(w http.ResponseWriter, r *http.Request
 	h.setSessionCookie(w, r, sessionToken, expiresAt)
 	w.Header().Set(CSRFHeaderName, csrfToken)
 	WriteJSON(w, http.StatusCreated, authSessionResponse{User: user, CSRFToken: csrfToken})
-}
-
-// signupCodeEmail contains nothing the person typed, so the form can't be used to send
-// someone else a message of the submitter's choosing.
-func signupCodeEmail(c *auth.SignupChallenge) email.Message {
-	const (
-		expiry = "It expires in 10 minutes."
-		ignore = "If you didn't try to sign up for Receipt Club, you can ignore this email."
-	)
-	return email.Message{
-		To:      c.Email,
-		Subject: "Your Receipt Club sign-up code",
-		Text:    fmt.Sprintf("Your Receipt Club sign-up code is %s\n\n%s\n\n%s\n", c.Code, expiry, ignore),
-		HTML: fmt.Sprintf(`<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:420px;margin:0 auto;padding:32px 20px;color:#111827">
-<p style="margin:0 0 16px;font-size:15px">Your Receipt Club sign-up code is</p>
-<p style="margin:0 0 16px;font-size:32px;font-weight:600;letter-spacing:6px">%s</p>
-<p style="margin:0 0 24px;font-size:15px">%s</p>
-<p style="margin:0;font-size:13px;color:#6b7280">%s</p>
-</div>`, c.Code, expiry, ignore),
-	}
 }
 
 func writeSignupError(w http.ResponseWriter, err error) {

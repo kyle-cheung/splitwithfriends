@@ -13,7 +13,7 @@ internal/
   fx/                       # Historical daily FX providers, singleflight cache service & exact big.Rat conversions
   receipt/                  # Multimodal AI receipt extraction (Gemini/OpenAI/Mock), image validation & deterministic reconciliation
   auth/                     # Users, bcrypt (with constant-time dummy hash), Google OAuth 2.0 + OIDC (PKCE + RS256 JWKS), sessions, scoped swf_ API tokens
-  email/                    # Resend client for signup codes (plain net/http)
+  email/                    # Resend client (plain net/http) and the signup code email
   turnstile/                # Cloudflare Turnstile siteverify client (plain net/http)
   store/                    # SQLite writer connection + read-only pool, embedded SQL migrations, transactional persistence
     migrations/
