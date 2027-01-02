@@ -233,17 +233,24 @@ test.describe('360px wide', () => {
     test('itemized expense', async ({ page, api, group }) => {
       const { id } = await api.addItemizedExpense(group, 'Night market');
       await api.call('POST', `/expenses/${id}/items`, { description: 'Bia hoi', quantity: 3, amount_minor: 600 });
+      await api.call('POST', `/expenses/${id}/items`, { description: 'Pitchers', quantity: 5, amount_minor: 2500 });
       await openApp(page);
       await row(page, 'Night market').click();
       await expect(expense(page).getByText('Pho bo tai')).toBeVisible();
       await expense(page).getByRole('button', { name: 'Expand 3 units of Bia hoi' }).click();
-      await expense(page).getByRole('button', { name: /^Jay · tap to add/ }).first().click();
+      await expense(page).getByRole('button', { name: 'Jay · unit 1', exact: true }).first().click();
       await check('itemized, staged claim', expense(page));
       const save = expense(page).locator('.claim-save-bar');
       await save.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(save).toBeHidden();
       await expect(expense(page).getByRole('button', { name: 'Settle', exact: true })).toBeVisible();
       await check('itemized', expense(page));
+      // A five-unit rounds grid: every pip still gets a full finger at 360px and 393px, with no sideways spill.
+      await expense(page).getByRole('button', { name: 'Expand 5 units of Pitchers' }).click();
+      await expense(page).locator('.ei-item').filter({ hasText: 'Pitchers' }).getByRole('button', { name: 'Toggle everyone on unit 1' }).click();
+      await check('itemized, five-unit rounds', expense(page));
+      await save.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(save).toBeHidden();
       await expense(page).getByRole('button', { name: 'More actions' }).click();
       await check('itemized menu', page.getByRole('menu', { name: 'More actions' }));
       await page.keyboard.press('Escape');
