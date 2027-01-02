@@ -1718,7 +1718,7 @@
               >
                 <div class="srm-chip-flow">
                   {#each pendingFriends as name, idx (name)}
-                    <span class="srm-name-chip">
+                    <span class="srm-name-chip glass-chip is-clear">
                       <span>{name}</span>
                       <button
                         type="button"
@@ -2435,6 +2435,7 @@
   }
 
   .srm-name-chip {
+    --chip-ink: var(--ink-primary);
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -2442,13 +2443,8 @@
     max-width: 100%;
     padding: 0 4px 0 9px;
     border-radius: var(--radius-full);
-    background: var(--bg-subtle);
-    box-shadow:
-      var(--shadow-xs),
-      0 0 0 1px var(--border-hairline);
     font-size: 12px;
     font-weight: 500;
-    color: var(--ink-primary);
     line-height: 1;
   }
 

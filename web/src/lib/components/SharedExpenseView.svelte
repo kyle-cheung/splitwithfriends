@@ -566,7 +566,7 @@
             {#each unclaimedSeats as seat (seat.id)}
               <li>
                 <button type="button" class="seat" disabled={joiningSeat} onclick={() => handleJoinSeat(seat.id)}>
-                  <span class="seat-av" style={getSeatBadge(seat).style} aria-hidden="true">
+                  <span class="seat-av glass-chip" style={getSeatBadge(seat).style} aria-hidden="true">
                     {getSeatBadge(seat).initials}
                   </span>
                   <span class="seat-name">{seat.display_name}</span>
@@ -885,12 +885,6 @@
     border-radius: 50%;
     font-size: 10.5px;
     font-weight: 600;
-  }
-
-  .seat-av {
-    background: var(--av-bg);
-    color: var(--av-ink);
-    border: 1px var(--av-border, solid) var(--av-ring);
   }
 
   .seat-plus {

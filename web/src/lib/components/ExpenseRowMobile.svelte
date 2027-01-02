@@ -81,7 +81,7 @@
   {#if hasUnclaimedItems(expense) && !saysUnclaimed}
     <span class="erm-note">{@render unclaimedNote()}</span>
   {/if}
-  <span class="erm-payer" style={payerBadge.style} role="img" aria-label={payerLabel}>
+  <span class="erm-payer glass-chip" style={payerBadge.style} role="img" aria-label={payerLabel}>
     {payerBadge.initials}
   </span>
 </div>
@@ -147,10 +147,7 @@
     justify-content: center;
     width: 30px;
     height: 30px;
-    border: 1px var(--av-border) var(--av-ring);
     border-radius: 50%;
-    background: var(--av-bg);
-    color: var(--av-ink);
     font-size: 11px;
     font-weight: 600;
     line-height: 1;

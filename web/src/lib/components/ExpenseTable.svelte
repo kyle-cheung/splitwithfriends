@@ -1459,7 +1459,7 @@
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <span
                 class="et-paid-wrap"
-                style="--avatar-bg:{row.payerBadge.bg};--avatar-ink:{row.payerBadge.fg};--avatar-ring:{row.payerBadge.ring};"
+                style={row.payerBadge.style}
                 title={row.payerTooltip}
                 onclick={(e) => e.stopPropagation()}
               >
@@ -1530,14 +1530,14 @@
                   <span class="et-mini-stack" aria-hidden="true">
                     {#each row.visibleParticipants as p (p.id)}
                       <span
-                        class="et-mini-avatar"
-                        style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
+                        class="et-mini-avatar glass-chip"
+                        style={p.badge.style}
                       >
                         {p.initials}
                       </span>
                     {/each}
                     {#if row.overflowParticipants > 0}
-                      <span class="et-mini-avatar overflow mono-num">
+                      <span class="et-mini-avatar glass-chip is-clear overflow mono-num">
                         +{row.overflowParticipants}
                       </span>
                     {/if}
@@ -1767,8 +1767,8 @@
               <div class="et-shc-row">
                 <div class="et-shc-member">
                   <span
-                    class="et-shc-avatar"
-                    style="--ma-bg:{p.badge.bg};--ma-ink:{p.badge.fg};--ma-ring:{p.badge.ring};"
+                    class="et-shc-avatar glass-chip"
+                    style={p.badge.style}
                   >
                     {p.initials}
                   </span>
@@ -2300,9 +2300,8 @@
     box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.04);
   }
 
-  .et-paid-wrap :global(button.ps-trigger.et-payer-select:hover:not(:disabled) .ps-trigger-badge),
   .et-paid-wrap :global(button.ps-trigger.et-payer-select:hover:not(:disabled) .ps-placeholder) {
-    box-shadow: 0 0 0 1px var(--avatar-ring, var(--border-strong));
+    box-shadow: 0 0 0 1px var(--border-strong);
   }
 
   .et-paid-wrap :global(button.ps-trigger.et-payer-select:focus-visible),
@@ -2341,11 +2340,14 @@
     font-weight: 600;
     letter-spacing: -0.01em;
     line-height: 1;
-    background: var(--avatar-bg, var(--bg-subtle));
-    color: var(--avatar-ink, var(--ink-primary));
-    border: 1.5px solid var(--avatar-ring, var(--border-hairline));
     flex-shrink: 0;
-    transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+  }
+
+  .et-paid-wrap :global(.ps-trigger.et-payer-select .ps-placeholder) {
+    background: var(--bg-subtle);
+    color: var(--ink-primary);
+    border: 1.5px solid var(--border-hairline);
+    transition: box-shadow var(--dur-fast) ease;
   }
 
   /* Split column (Internal Backfill Dot + Split Mode + Mini Avatar Stack) */
@@ -2442,13 +2444,9 @@
     font-weight: 600;
     letter-spacing: -0.02em;
     line-height: 1;
-    background: var(--ma-bg, var(--bg-canvas));
-    color: var(--ma-ink, var(--ink-primary));
-    border: 1px solid var(--ma-ring, var(--border-hairline));
-    box-shadow: 0 0 0 1.5px var(--pill-bg);
+    --chip-gap: 0 0 0 1.75px var(--pill-bg);
     margin-left: -2px;
     flex-shrink: 0;
-    transition: box-shadow var(--dur-fast) ease;
   }
 
   .et-mini-avatar:first-child {
@@ -2460,9 +2458,6 @@
     min-width: 20px;
     padding: 0 4px;
     border-radius: var(--radius-full);
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
     font-size: 8.5px;
   }
 
@@ -3013,9 +3008,6 @@
     font-weight: 600;
     letter-spacing: -0.02em;
     line-height: 1;
-    background: var(--ma-bg, var(--bg-subtle));
-    color: var(--ma-ink, var(--ink-primary));
-    border: 1px solid var(--ma-ring, var(--border-hairline));
     flex-shrink: 0;
   }
 

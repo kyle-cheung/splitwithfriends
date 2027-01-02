@@ -9,8 +9,6 @@
   import {
     buildMemberBadgeMap,
     FALLBACK_MEMBER_BADGE,
-    UNCLAIMED_BADGE_COLOR,
-    type BadgeColor,
   } from '../memberBadges';
   import {
     appState,
@@ -225,23 +223,6 @@
 
   function badgeFor(memberId: string) {
     return memberBadgeMap.get(memberId) ?? FALLBACK_MEMBER_BADGE;
-  }
-
-  /** Header surfaces invite people, so unclaimed seats stay gray here. */
-  function avatarColor(member: GroupMember): BadgeColor {
-    return member.user_id ? badgeFor(member.id) : UNCLAIMED_BADGE_COLOR;
-  }
-
-  function stackAvatarStyle(member: GroupMember): string {
-    const b = avatarColor(member);
-    return member.user_id
-      ? `background: ${b.bg}; color: ${b.fg}; box-shadow: 0 0 0 1px ${b.ring};`
-      : `background: ${b.bg}; color: ${b.fg}; border-color: ${b.ring};`;
-  }
-
-  function memberAvatarStyle(member: GroupMember): string {
-    const b = avatarColor(member);
-    return `background: ${b.bg}; color: ${b.fg}; border-color: ${b.ring};`;
   }
 
   // --- Emoji Picker ---
@@ -679,15 +660,15 @@
         <span class="avatar-stack">
           {#each visibleMembers as member (member.id)}
             <span
-              class="stack-avatar {!member.user_id ? 'unclaimed' : ''}"
-              style={stackAvatarStyle(member)}
+              class="stack-avatar {member.user_id ? 'glass-chip' : 'seat-chip'}"
+              style={member.user_id ? badgeFor(member.id).style : undefined}
               title="{member.display_name}{!member.user_id ? ' (Unclaimed seat)' : ''}"
             >
               {badgeFor(member.id).initials}
             </span>
           {/each}
           {#if overflowCount > 0}
-            <span class="stack-avatar overflow mono-num">+{overflowCount}</span>
+            <span class="stack-avatar glass-chip is-clear overflow mono-num">+{overflowCount}</span>
           {/if}
         </span>
       </button>
@@ -877,8 +858,8 @@
     {#each appState.members as member (member.id)}
       <div class="member-row">
         <span
-          class="member-avatar {!member.user_id ? 'unclaimed' : ''}"
-          style={memberAvatarStyle(member)}
+          class="member-avatar {member.user_id ? 'glass-chip' : 'seat-chip'}"
+          style={member.user_id ? badgeFor(member.id).style : undefined}
         >
           {badgeFor(member.id).initials}
         </span>
@@ -1239,10 +1220,7 @@
     width: 24px;
     height: 24px;
     border-radius: 50%;
-    background: var(--bg-subtle);
-    border: 1.5px solid var(--bg-canvas);
-    box-shadow: 0 0 0 1px var(--border-hairline);
-    color: var(--ink-primary);
+    --chip-gap: 0 0 0 2px var(--bg-canvas);
     font-size: 9.5px;
     font-weight: 600;
     display: inline-flex;
@@ -1255,14 +1233,7 @@
     margin-left: 0;
   }
 
-  .stack-avatar.unclaimed {
-    border-style: dashed;
-    box-shadow: none;
-  }
-
   .stack-avatar.overflow {
-    background: var(--bg-sidebar);
-    color: var(--ink-secondary);
     font-size: 10px;
   }
 
@@ -1529,19 +1500,12 @@
     width: 26px;
     height: 26px;
     border-radius: 50%;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-primary);
     font-size: 10px;
     font-weight: 600;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-  }
-
-  :global(.gh-panel .member-avatar.unclaimed) {
-    border-style: dashed;
   }
 
   :global(.gh-panel .member-info) {

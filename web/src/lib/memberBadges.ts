@@ -2,17 +2,13 @@ import type { GroupMember } from './types';
 
 export interface MemberBadge {
   initials: string;
-  bg: string;
-  fg: string;
-  ring: string;
   dot: string;
   unclaimed: boolean;
   style: string;
 }
 
 export interface BadgeColor {
-  bg: string;
-  fg: string;
+  ink: string;
   ring: string;
   dot: string;
 }
@@ -21,49 +17,39 @@ export interface BadgeColor {
  * 12-color muted "Calm Linear" pastel palette (blue, teal, violet, amber,
  * blush pink, sky, indigo, peach, sage, slate, cyan, warm stone).
  * Excludes harsh red/rose and neon hues so rose financial amounts stay distinct.
- * High-contrast dark ink on soft pastel fill with a crisp border ring.
+ * `styles/glass-chip.css` mixes a faint fill from `dot` and sets the initials in the dark `ink`.
  */
 export const MEMBER_BADGE_PALETTE: readonly BadgeColor[] = [
-  { bg: '#eff6ff', fg: '#1e40af', ring: '#bfdbfe', dot: '#3b82f6' }, // blue
-  { bg: '#f0fdfa', fg: '#115e59', ring: '#99f6e4', dot: '#14b8a6' }, // teal
-  { bg: '#f5f3ff', fg: '#5b21b6', ring: '#ddd6fe', dot: '#8b5cf6' }, // violet
-  { bg: '#fffbeb', fg: '#92400e', ring: '#fde68a', dot: '#d97706' }, // amber
-  { bg: '#fdf2f8', fg: '#9d174d', ring: '#fbcfe8', dot: '#ec4899' }, // blush pink
-  { bg: '#f0f9ff', fg: '#075985', ring: '#bae6fd', dot: '#0284c7' }, // sky
-  { bg: '#eef2ff', fg: '#3730a3', ring: '#c7d2fe', dot: '#6366f1' }, // indigo
-  { bg: '#fff7ed', fg: '#9a3412', ring: '#fed7aa', dot: '#ea580c' }, // peach
-  { bg: '#f0fdf4', fg: '#166534', ring: '#bbf7d0', dot: '#22c55e' }, // sage
-  { bg: '#f1f5f9', fg: '#334155', ring: '#cbd5e1', dot: '#64748b' }, // slate
-  { bg: '#ecfeff', fg: '#155e75', ring: '#a5f3fc', dot: '#06b6d4' }, // cyan
-  { bg: '#fafaf9', fg: '#57534e', ring: '#d6d3d1', dot: '#78716c' }, // warm stone
+  { ink: '#1e40af', ring: '#bfdbfe', dot: '#3b82f6' }, // blue
+  { ink: '#115e59', ring: '#99f6e4', dot: '#14b8a6' }, // teal
+  { ink: '#5b21b6', ring: '#ddd6fe', dot: '#8b5cf6' }, // violet
+  { ink: '#92400e', ring: '#fde68a', dot: '#f59e0b' }, // amber
+  { ink: '#9d174d', ring: '#fbcfe8', dot: '#ec4899' }, // blush pink
+  { ink: '#075985', ring: '#bae6fd', dot: '#0284c7' }, // sky
+  { ink: '#3730a3', ring: '#c7d2fe', dot: '#6366f1' }, // indigo
+  { ink: '#9a3412', ring: '#fed7aa', dot: '#ea580c' }, // peach
+  { ink: '#166534', ring: '#bbf7d0', dot: '#22c55e' }, // sage
+  { ink: '#334155', ring: '#cbd5e1', dot: '#64748b' }, // slate
+  { ink: '#155e75', ring: '#a5f3fc', dot: '#06b6d4' }, // cyan
+  { ink: '#57534e', ring: '#d6d3d1', dot: '#78716c' }, // warm stone
 ];
 
 function makeStyle(c: BadgeColor): string {
-  return `--av-bg:${c.bg};--av-ink:${c.fg};--av-ring:${c.ring};--av-dot:${c.dot};--av-border:solid;`;
+  return `--av-ink:${c.ink};--av-ring:${c.ring};--av-dot:${c.dot};`;
 }
 
 const FALLBACK_COLOR: BadgeColor = {
-  bg: '#f3f4f6',
-  fg: '#4b5563',
+  ink: '#4b5563',
   ring: '#d1d5db',
   dot: '#9ca3af',
 };
 
-/**
- * Muted gray for unclaimed seats on invite surfaces only (header avatar stack,
- * members popover), paired there with a dashed ring. Everywhere else, unclaimed
- * members use their palette color.
- */
-export const UNCLAIMED_BADGE_COLOR: BadgeColor = {
-  bg: '#f3f4f6',
-  fg: '#4b5563',
-  ring: '#9ca3af',
-  dot: '#6b7280',
-};
+/** The signed-in account in the sidebar, which belongs to no group and so has no member colour. */
+export const ACCOUNT_BADGE_STYLE = makeStyle(MEMBER_BADGE_PALETTE[7]);
 
 export const FALLBACK_MEMBER_BADGE: MemberBadge = {
   initials: '?',
-  ...FALLBACK_COLOR,
+  dot: FALLBACK_COLOR.dot,
   unclaimed: false,
   style: makeStyle(FALLBACK_COLOR),
 };
@@ -83,7 +69,7 @@ export function getFallbackBadge(name?: string | null): MemberBadge {
   const initials = name ? baseInitials(name) : '?';
   return {
     initials,
-    ...FALLBACK_COLOR,
+    dot: FALLBACK_COLOR.dot,
     unclaimed: false,
     style: makeStyle(FALLBACK_COLOR),
   };
@@ -98,9 +84,8 @@ function normalizedLetters(name: string): string[] {
  * Builds a deterministic per-group badge map with:
  * - Guaranteed unique colors for every member in groups up to 12 people
  *   (sorted by joined_at, id and assigned sequentially mod 12).
- * - Unclaimed seats get their palette color and a solid ring like anyone else, so
- *   claiming a seat never changes a color. `unclaimed` is still set on the badge;
- *   invite surfaces opt into the gray look with `UNCLAIMED_BADGE_COLOR`.
+ * - Unclaimed seats get a palette color like anyone else, so claiming a seat never
+ *   changes a color. Invite surfaces show them as a gray `.seat-chip` instead.
  * - Automatic 2-character initials disambiguation on collisions
  *   (e.g., Jacqueleine -> JA, Jay -> JY; identical "Sam"s -> S1, S2).
  */
@@ -241,9 +226,6 @@ export function buildMemberBadgeMap(members: GroupMember[]): Map<string, MemberB
     const color = MEMBER_BADGE_PALETTE[idx % MEMBER_BADGE_PALETTE.length];
     map.set(member.id, {
       initials: assignedInitials.get(member.id) ?? baseInitials(member.display_name || ''),
-      bg: color.bg,
-      fg: color.fg,
-      ring: color.ring,
       dot: color.dot,
       unclaimed,
       style: makeStyle(color),

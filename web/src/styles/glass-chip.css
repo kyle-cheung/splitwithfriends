@@ -1,0 +1,73 @@
+/*
+ * Glass chips for people. The component sets size, font and layout; this file owns fill, rim, ink and shadow.
+ *
+ * - `.glass-chip` with a badge's `style` (memberBadges.ts): clear glass with a hint of the member's colour.
+ * - `.glass-chip.is-clear`: no colour, for "All", "+3" and typed names. `--chip-ink` and `--chip-line` recolour it.
+ * - `.seat-chip`: an unclaimed seat on invite surfaces, flat and dashed so it never looks like someone who joined.
+ *
+ * Set `--chip-gap` to a shadow in the surface's colour when chips overlap. Fills are opaque, with no
+ * backdrop-filter, because an expense table holds hundreds of these.
+ */
+.glass-chip,
+.ps-trigger.et-payer-select .ps-trigger-badge {
+  --chip-body: linear-gradient(
+    180deg,
+    #ffffff 0%,
+    color-mix(in srgb, var(--av-dot) 8%, #ffffff) 50%,
+    color-mix(in srgb, var(--av-dot) 17%, #ffffff) 100%
+  );
+  --chip-rim: linear-gradient(
+    128deg,
+    #ffffff 0%,
+    rgba(255, 255, 255, 0.85) 20%,
+    rgba(255, 255, 255, 0.2) 46%,
+    rgba(255, 255, 255, 0.2) 60%,
+    rgba(255, 255, 255, 0.75) 84%,
+    #ffffff 100%
+  );
+  --chip-edge: color-mix(in srgb, var(--av-dot) 24%, #e3e8ef);
+  --chip-shade: color-mix(in srgb, var(--av-dot) 24%, transparent);
+  --chip-outline: color-mix(in srgb, var(--av-dot) 38%, rgba(17, 24, 39, 0.2));
+  border: 1.25px solid transparent;
+  /* The rim shows only in the border, over the edge colour */
+  background:
+    var(--chip-body) padding-box,
+    var(--chip-rim) border-box,
+    linear-gradient(var(--chip-edge), var(--chip-edge)) border-box;
+  color: var(--av-ink);
+  box-shadow:
+    inset 0 -3px 4px -2px var(--chip-shade),
+    0 0 0 0.5px var(--chip-outline),
+    var(--chip-gap, 0 0 0 0 transparent),
+    0 1px 2px rgba(17, 24, 39, 0.09),
+    0 4px 7px -4px rgba(17, 24, 39, 0.26);
+}
+
+.glass-chip.is-clear {
+  --chip-body: linear-gradient(180deg, #ffffff 0%, #f6f8fb 50%, #edf1f6 100%);
+  --chip-edge: #dfe6ef;
+  --chip-shade: rgba(71, 105, 145, 0.3);
+  --chip-outline: var(--chip-line, rgba(17, 24, 39, 0.24));
+  color: var(--chip-ink, var(--ink-secondary));
+}
+
+.seat-chip {
+  border: 1px dashed var(--ink-muted);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  box-shadow: var(--chip-gap, none);
+}
+
+@media (hover: hover) {
+  button.glass-chip:hover:not(:disabled) {
+    filter: brightness(0.97) saturate(1.2);
+  }
+}
+
+@media (forced-colors: active) {
+  .glass-chip,
+  .ps-trigger.et-payer-select .ps-trigger-badge {
+    border-color: ButtonText;
+    background: none;
+  }
+}
