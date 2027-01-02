@@ -151,9 +151,8 @@
             {
               id: 'action:attach-receipt-photo',
               section: 'Actions' as const,
-              label: 'Attach receipt photo',
+              label: 'Add receipt',
               keywords: 'attach upload receipt photo camera image composer',
-              shortcut: 'R',
               icon: 'camera' as IconName,
               onSelect: onAttachReceiptPhoto,
             },
@@ -166,6 +165,7 @@
               section: 'Actions' as const,
               label: 'Scan receipt / itemize',
               keywords: 'scan receipt photo ai itemized bill split items',
+              shortcut: 'R',
               icon: 'camera' as IconName,
               onSelect: onScanReceipt,
             },

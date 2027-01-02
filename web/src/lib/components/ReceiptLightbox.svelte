@@ -13,6 +13,7 @@
     canEdit?: boolean;
     busy?: boolean;
     onClose: () => void;
+    onItemize?: () => void;
     onReplace?: () => void;
     onRemove?: () => void;
   }
@@ -25,6 +26,7 @@
     canEdit = false,
     busy = false,
     onClose,
+    onItemize,
     onReplace,
     onRemove,
   }: Props = $props();
@@ -169,6 +171,18 @@
       </div>
 
       <div class="rlb-actions">
+        {#if canEdit && onItemize}
+          <button
+            type="button"
+            class="rlb-btn"
+            disabled={busy}
+            onclick={onItemize}
+          >
+            <Icon name="receipt" size={14} />
+            <span>Itemize</span>
+          </button>
+        {/if}
+
         {#if canEdit && onReplace}
           <button
             type="button"

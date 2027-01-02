@@ -47,8 +47,8 @@ const dialogs: Record<string, Dialog> = {
     },
   },
   'receipt photo': {
-    title: 'Add receipt photo',
-    open: (page) => page.getByRole('button', { name: 'Add receipt photo', exact: true }).click(),
+    title: 'Add receipt',
+    open: (page) => page.getByRole('button', { name: 'Add receipt', exact: true }).click(),
   },
   scan: {
     title: 'Add items',
@@ -338,7 +338,7 @@ test.describe('in the app', () => {
       };
     });
     await dialogs['receipt photo'].open(page);
-    const capture = sheet(page, 'Add receipt photo');
+    const capture = sheet(page, 'Add receipt');
     await expect(capture).toBeVisible();
     await capture.getByRole('button', { name: 'Take photo' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-camera-during', 'click');

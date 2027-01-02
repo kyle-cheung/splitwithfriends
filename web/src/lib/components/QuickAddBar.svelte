@@ -917,6 +917,36 @@
 
   function handleFormKeydown(e: KeyboardEvent): void {
     if (e.isComposing) return;
+    if (
+      !containedSheet &&
+      !submitting &&
+      !uploadingReceipt &&
+      !captureModalOpen &&
+      !lightboxOpen &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.repeat &&
+      e.key.toLowerCase() === 'p'
+    ) {
+      const target = e.target as HTMLElement | null;
+      const isTitleTyping =
+        target === desktopTitleEl ||
+        target?.tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable);
+      if (
+        !isTitleTyping &&
+        !document.querySelector(
+          '.ps-menu, .sp-popover, .modal-backdrop, [data-lightbox-open="true"]',
+        )
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleReceiptSlotClick();
+        return;
+      }
+    }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !(e.target instanceof HTMLButtonElement))) {
       if (canSubmit) {
         e.preventDefault();
@@ -1072,20 +1102,23 @@
 
       <div class="qa-actions">
         {#if !containedSheet}
-          <ReceiptSlot
-            receiptId={stagedReceiptId}
-            previewUrl={stagedPreviewUrl}
-            uploading={uploadingReceipt}
-            disabled={submitting}
-            variant="bar"
-            ariaLabel={stagedReceiptId || stagedPreviewUrl
-              ? 'View staged receipt photo'
-              : 'Attach receipt photo (R)'}
-            title={stagedReceiptId || stagedPreviewUrl
-              ? 'View receipt photo'
-              : 'Attach receipt photo (R)'}
-            onclick={handleReceiptSlotClick}
-          />
+          <span class="qa-photo-wrap">
+            <ReceiptSlot
+              receiptId={stagedReceiptId}
+              previewUrl={stagedPreviewUrl}
+              uploading={uploadingReceipt}
+              disabled={submitting}
+              variant="bar"
+              ariaLabel={stagedReceiptId || stagedPreviewUrl
+                ? 'View staged receipt'
+                : 'Add receipt'}
+              title={stagedReceiptId || stagedPreviewUrl
+                ? 'View receipt (P)'
+                : 'Add receipt (P)'}
+              onclick={handleReceiptSlotClick}
+            />
+            <kbd class="qa-photo-kbd" aria-hidden="true">P</kbd>
+          </span>
         {/if}
 
         <button
@@ -1220,11 +1253,11 @@
           disabled={submitting}
           variant="header"
           ariaLabel={stagedReceiptId || stagedPreviewUrl
-            ? 'View staged receipt photo'
-            : 'Attach receipt photo'}
+            ? 'View staged receipt'
+            : 'Add receipt'}
           title={stagedReceiptId || stagedPreviewUrl
-            ? 'View receipt photo'
-            : 'Attach receipt photo'}
+            ? 'View receipt'
+            : 'Add receipt'}
           onclick={handleReceiptSlotClick}
         />
       {/if}
@@ -1282,7 +1315,7 @@
 {#if !containedSheet}
   <ReceiptCaptureModal
     open={captureModalOpen}
-    title={stagedReceiptId ? 'Replace receipt photo' : 'Add receipt photo'}
+    title={stagedReceiptId ? 'Replace receipt' : 'Add receipt'}
     onClose={() => (captureModalOpen = false)}
     onUploaded={handleCaptureUploaded}
   />
@@ -1290,9 +1323,15 @@
   <ReceiptLightbox
     open={lightboxOpen}
     src={stagedPreviewUrl || (stagedReceiptId ? api.receipts.getImageUrl(stagedReceiptId) : null)}
-    title={title.trim() || 'Receipt photo'}
+    title={title.trim() || 'Receipt'}
     canEdit={!submitting && !uploadingReceipt}
     onClose={() => (lightboxOpen = false)}
+    onItemize={onOpenScanReceipt && stagedReceiptId
+      ? () => {
+          lightboxOpen = false;
+          openItemizedModal('scan', false);
+        }
+      : undefined}
     onReplace={() => {
       lightboxOpen = false;
       captureModalOpen = true;
@@ -1435,14 +1474,14 @@
     flex-shrink: 0;
   }
 
-  .qa-amount-wrap :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)) {
+  .qa-amount-wrap :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)),
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger.open),
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible) {
     background: var(--bg-hover);
     border-color: var(--border-hairline);
     color: var(--ink-primary);
   }
 
-  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger.open),
-  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible),
   .qa-amount-wrap :global(.qa-currency-trigger .ps-label) {
     display: none;
   }
@@ -1532,6 +1571,58 @@
     gap: 6px;
     flex-shrink: 0;
     margin-left: auto;
+  }
+
+  .qa-photo-wrap {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .qa-photo-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    max-width: 0;
+    min-width: 0;
+    height: 16px;
+    padding: 0;
+    margin-left: 0;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1;
+    color: var(--ink-muted);
+    background: var(--bg-canvas);
+    border: none;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px var(--border-hairline);
+    overflow: hidden;
+    flex-shrink: 0;
+    opacity: 0;
+    transform: scale(0.88);
+    transform-origin: center;
+    pointer-events: none;
+    user-select: none;
+    transition:
+      max-width 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      margin-left 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 170ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .qa-bar:focus-within:not(:has(.qa-title-input:focus)):not(:has(.ps-trigger.open)) .qa-photo-kbd {
+    max-width: 16px;
+    margin-left: 4px;
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .qa-photo-kbd {
+      display: none;
+    }
   }
 
   .qa-submit-btn {

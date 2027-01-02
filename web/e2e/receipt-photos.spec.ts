@@ -44,6 +44,21 @@ test('dropping onto empty table space stages a photo in QuickAddBar with zero AI
   await openApp(page);
   await expect(row(page, 'Groceries')).toBeVisible();
 
+  // Pressing P inside Expense title types 'p' normally; pressing P in Amount opens Add receipt
+  const titleInput = page.getByLabel('Expense title');
+  await titleInput.click();
+  await titleInput.press('p');
+  await expect(titleInput).toHaveValue('p');
+  await expect(page.getByRole('dialog', { name: 'Add receipt' })).toBeHidden();
+  await titleInput.fill('');
+
+  const amountInput = page.getByLabel('Expense amount');
+  await amountInput.click();
+  await amountInput.press('p');
+  await expect(page.getByRole('dialog', { name: 'Add receipt' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Add receipt' })).toBeHidden();
+
   // Drop onto empty space below expense rows
   const uploaded = page.waitForResponse(
     (res) => res.url().endsWith('/api/v1/receipts') && res.request().method() === 'POST',
@@ -53,9 +68,15 @@ test('dropping onto empty table space stages a photo in QuickAddBar with zero AI
   expect(aiCalls).toBe(0);
 
   // Thumbnail is staged in QuickAddBar and Title is focused
-  await expect(page.getByRole('button', { name: 'View staged receipt photo' })).toBeVisible();
-  await page.getByLabel('Expense title').fill('Uber to Cantina');
-  await page.getByLabel('Expense amount').fill('35');
+  await expect(page.getByRole('button', { name: 'View staged receipt' })).toBeVisible();
+  await titleInput.fill('Uber to Cantina');
+  await amountInput.fill('35');
+
+  // Pressing P in the focused composer (outside the title input) opens the staged receipt lightbox
+  await amountInput.press('p');
+  await expect(page.getByRole('dialog', { name: 'Receipt photo' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Receipt photo' })).toBeHidden();
 
   const created = page.waitForResponse(
     (res) => /\/api\/v1\/groups\/[^/]+\/expenses$/.test(res.url()) && res.request().method() === 'POST',
@@ -87,7 +108,7 @@ test('dropping onto empty table space stages a photo in QuickAddBar with zero AI
   await lightbox.getByRole('button', { name: 'Remove' }).click();
   expect((await removed).status()).toBe(200);
   await expect(lightbox).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Add receipt photo to Uber to Cantina' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add receipt to Uber to Cantina' })).toBeVisible();
 
   const restored = page.waitForResponse(
     (res) => /\/api\/v1\/expenses\/[^/]+\/receipt$/.test(res.url()) && res.request().method() === 'PUT',

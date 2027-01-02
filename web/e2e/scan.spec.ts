@@ -3,8 +3,8 @@ import { bar, composer, expect, openApp, test } from './fixtures';
 
 /** Mobile camera button stages a receipt photo in the composer ($0 upload, zero AI until Items). */
 
-const camera = (page: Page) => bar(page).getByRole('button', { name: 'Add receipt photo' });
-const capture = (page: Page) => page.getByRole('dialog', { name: 'Add receipt photo' });
+const camera = (page: Page) => bar(page).getByRole('button', { name: 'Add receipt' });
+const capture = (page: Page) => page.getByRole('dialog', { name: 'Add receipt' });
 const scan = (page: Page) => page.getByRole('dialog', { name: 'Add items' });
 
 test.beforeEach(async ({ page, group }) => {
@@ -44,7 +44,7 @@ test('photo uploads raw into composer with zero AI, then Items triggers extracti
 
   // Photo is staged in the composer sheet header, ready to save as a regular expense or itemize
   await expect(composer(page)).toBeVisible();
-  await expect(composer(page).getByRole('button', { name: 'View staged receipt photo' })).toBeVisible();
+  await expect(composer(page).getByRole('button', { name: 'View staged receipt' })).toBeVisible();
 
   // Entering Items triggers on-demand AI extraction for the staged receipt
   await composer(page).getByRole('button', { name: /^Split:/ }).click();

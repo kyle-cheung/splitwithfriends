@@ -23,7 +23,7 @@
 
   let {
     open,
-    title = 'Add receipt photo',
+    title = 'Add receipt',
     onClose,
     onUploaded,
     autoOpenPicker = false,
@@ -378,7 +378,7 @@
         <span class="rcm-upload-icon" aria-hidden="true">
           <Icon name="camera" size={19} />
         </span>
-        <p class="rcm-drop-title">Drop a receipt photo here</p>
+        <p class="rcm-drop-title">Drop a receipt here</p>
         <p class="rcm-drop-sub">JPEG, PNG, WebP · or paste an image</p>
         <div class="rcm-upload-actions">
           <button

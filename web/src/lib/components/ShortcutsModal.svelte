@@ -26,7 +26,8 @@
 
   const actionShortcuts: ShortcutRow[] = [
     { keys: ['C'], description: 'Focus new expense input' },
-    { keys: ['R'], description: 'Attach receipt photo' },
+    { keys: ['P'], description: 'Add / view receipt in composer' },
+    { keys: ['R'], description: 'Scan receipt' },
     { keys: ['Z'], description: 'Undo recent removal' },
     { keys: ['Backspace'], description: 'Delete focused or selected' },
     { keys: ['B'], description: 'Toggle Balances panel' },

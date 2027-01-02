@@ -1737,11 +1737,11 @@
         return;
       }
 
-      // r: attach receipt photo to composer (or start Receipt-First scan when user has no groups)
+      // r: open Scan Receipt modal (supports AI itemize & receipt-first new-group creation)
       if (lowerKey === 'r') {
         e.preventDefault();
         exitSidebarFocus({ blurActive: true });
-        openReceiptPhotoOrScan();
+        openScanReceipt('scan');
         return;
       }
 
@@ -2004,7 +2004,7 @@
 
           <MobileActionBar
             hidden={mobileBarHidden}
-            scanLabel="Add receipt photo"
+            scanLabel="Add receipt"
             onScan={() => openReceiptPhotoOrScan()}
             onAdd={() => void focusQuickAdd()}
             onBalances={openMobileBalances}

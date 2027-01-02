@@ -376,7 +376,7 @@ test.describe('itemized', () => {
       overlay: menu,
     },
     'receipt photo': {
-      open: (page) => expense(page).getByRole('button', { name: 'Receipt', exact: true }).click(),
+      open: (page) => expense(page).getByRole('button', { name: /View receipt/i }).click(),
       overlay: photo,
     },
   };

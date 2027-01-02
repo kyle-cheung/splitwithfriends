@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte';
   import ItemRoundsGrid, { type RoundsMember } from './ItemRoundsGrid.svelte';
   import ReceiptLightbox from './ReceiptLightbox.svelte';
+  import ReceiptSlot from './ReceiptSlot.svelte';
   import { APIError, api } from '../api/client';
   import {
     formatMinor,
@@ -193,6 +194,9 @@
     onDeleteExpense?: () => Promise<void>;
     onSettleMember?: (memberId: string, amountMinor: number) => void;
     onNeedIdentity?: () => void;
+    canEditReceipt?: boolean;
+    receiptBusy?: boolean;
+    onReceiptSlotClick?: () => void;
   }
 
   let {
@@ -216,6 +220,9 @@
     onDeleteExpense,
     onSettleMember,
     onNeedIdentity,
+    canEditReceipt = false,
+    receiptBusy = false,
+    onReceiptSlotClick,
   }: Props = $props();
 
   // Derived currencies & summary helpers
@@ -1883,43 +1890,55 @@
         {/if}
       </div>
 
-      <div class="ei-total mono-num">
-        {formatMinor(detail.summary.total_minor, paidCurrency)}
-        {#if isForeignFx}
-          <span class="ei-total-fx">
-            ≈ {formatMinor(detail.summary.settle_total_minor, settleCurrency)}
-          </span>
-        {/if}
-      </div>
+      <div class="ei-head-body">
+        <div class="ei-head-info">
+          <div class="ei-total mono-num">
+            {formatMinor(detail.summary.total_minor, paidCurrency)}
+            {#if isForeignFx}
+              <span class="ei-total-fx">
+                ≈ {formatMinor(detail.summary.settle_total_minor, settleCurrency)}
+              </span>
+            {/if}
+          </div>
 
-      <div class="ei-meta">
-        <span>{formatExpenseDate(detail.expense.expense_date)}</span>
-        <span class="ei-dot-sep" aria-hidden="true">·</span>
-        <span class="ei-paid-by">
-          Paid by
-          {#if payer}
-            <span
-              class="ei-av ei-av-on ei-av-xs"
-              style={getMemberBadge(payer.id).style}
-              aria-hidden="true"
-            >
-              {getMemberBadge(payer.id).initials}
+          <div class="ei-meta">
+            <span>{formatExpenseDate(detail.expense.expense_date)}</span>
+            <span class="ei-dot-sep" aria-hidden="true">·</span>
+            <span class="ei-paid-by">
+              Paid by
+              {#if payer}
+                <span
+                  class="ei-av ei-av-on ei-av-xs"
+                  style={getMemberBadge(payer.id).style}
+                  aria-hidden="true"
+                >
+                  {getMemberBadge(payer.id).initials}
+                </span>
+                <span class="ei-payer-name">{payer.display_name}</span>
+              {:else}
+                <span class="ei-payer-name">Unknown</span>
+              {/if}
             </span>
-            <span class="ei-payer-name">{payer.display_name}</span>
-          {:else}
-            <span class="ei-payer-name">Unknown</span>
-          {/if}
-        </span>
-        {#if detail.has_receipt && detail.receipt_id}
-          <span class="ei-dot-sep" aria-hidden="true">·</span>
-          <button
-            type="button"
-            class="ei-receipt-link"
-            onclick={() => (receiptLightboxOpen = true)}
-          >
-            <Icon name="image" size={12} />
-            <span>Receipt</span>
-          </button>
+          </div>
+        </div>
+
+        {#if canEditReceipt || (detail.has_receipt && detail.receipt_id)}
+          <ReceiptSlot
+            receiptId={detail.has_receipt && detail.receipt_id ? detail.receipt_id : null}
+            uploading={receiptBusy}
+            variant="inspector"
+            ariaLabel={detail.has_receipt && detail.receipt_id
+              ? `View receipt for ${detail.expense.title}`
+              : `Add receipt to ${detail.expense.title}`}
+            title={detail.has_receipt && detail.receipt_id ? 'View receipt' : 'Add receipt'}
+            onclick={() => {
+              if (onReceiptSlotClick) {
+                onReceiptSlotClick();
+              } else if (detail.has_receipt && detail.receipt_id) {
+                receiptLightboxOpen = true;
+              }
+            }}
+          />
         {/if}
       </div>
 
@@ -3290,6 +3309,19 @@
     flex-wrap: wrap;
   }
 
+  .ei-head-body {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 6px;
+  }
+
+  .ei-head-info {
+    min-width: 0;
+    flex: 1;
+  }
+
   .ei-total-fx {
     font-size: 12.5px;
     font-weight: 500;
@@ -3319,22 +3351,6 @@
   .ei-payer-name {
     color: var(--ink-primary);
     font-weight: 500;
-  }
-
-  .ei-receipt-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12px;
-    color: var(--ink-secondary);
-    padding: 1px 6px;
-    border-radius: var(--radius-xs);
-    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast);
-  }
-
-  .ei-receipt-link:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
   }
 
   /* ---------- Buttons ---------- */

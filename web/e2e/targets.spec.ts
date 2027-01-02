@@ -176,10 +176,10 @@ test.describe('360px wide', () => {
       }
       await page.reload();
 
-      await bar(page).getByRole('button', { name: 'Add receipt photo' }).click();
-      await check('add receipt photo', sheet(page, 'Add receipt photo'));
+      await bar(page).getByRole('button', { name: 'Add receipt' }).click();
+      await check('add receipt', sheet(page, 'Add receipt'));
       await page.goBack();
-      await expect(sheet(page, 'Add receipt photo')).toBeHidden();
+      await expect(sheet(page, 'Add receipt')).toBeHidden();
 
       await page.getByLabel('Open groups menu').click();
       await drawer(page).getByRole('button', { name: 'Scan receipt' }).click();
@@ -267,7 +267,7 @@ test.describe('360px wide', () => {
       await expense(page).getByRole('button', { name: 'Remove Pho bo tai' }).click();
       await check('itemized, confirming a removal', expense(page));
       await expense(page).getByRole('button', { name: 'Cancel removal' }).click();
-      await expense(page).getByRole('button', { name: 'Receipt', exact: true }).click();
+      await expense(page).getByRole('button', { name: /View receipt/i }).click();
       await check('receipt photo', sheet(page, 'Receipt photo'));
       await page.keyboard.press('Escape');
 

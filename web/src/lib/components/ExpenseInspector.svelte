@@ -206,9 +206,13 @@
     }
   });
 
+  let effectiveReceiptId = $derived(
+    expense.receipt_id ?? itemizedDetail?.receipt_id ?? null,
+  );
+
   function handleInspectorReceiptSlotClick(): void {
     if (receiptBusy || saving) return;
-    if (expense.receipt_id) {
+    if (effectiveReceiptId) {
       receiptLightboxOpen = true;
     } else if (onSetReceipt) {
       receiptCaptureOpen = true;
@@ -1087,8 +1091,8 @@
               variant="inspector"
               ariaLabel={expense.receipt_id
                 ? `View receipt for ${expense.title}`
-                : `Add receipt photo to ${expense.title}`}
-              title={expense.receipt_id ? 'View receipt photo' : 'Add receipt photo'}
+                : `Add receipt to ${expense.title}`}
+              title={expense.receipt_id ? 'View receipt' : 'Add receipt'}
               onclick={handleInspectorReceiptSlotClick}
             />
           {/if}
@@ -1202,6 +1206,9 @@
               onDeleteExpense={handleItemizedDeleteExpense}
               onSettleMember={(memberId, amountMinor) =>
                 onSettleSplit(itemizedDetail?.expense ?? expense, memberId, amountMinor)}
+              canEditReceipt={Boolean(onSetReceipt)}
+              {receiptBusy}
+              onReceiptSlotClick={handleInspectorReceiptSlotClick}
             />
           {/if}
         </section>
@@ -1363,17 +1370,17 @@
   {/if}
 </div>
 
-{#if !isItemized && (onSetReceipt || expense.receipt_id)}
+{#if onSetReceipt || effectiveReceiptId}
   <ReceiptCaptureModal
     open={receiptCaptureOpen}
-    title={expense.receipt_id ? 'Replace receipt photo' : 'Add receipt photo'}
+    title={effectiveReceiptId ? 'Replace receipt' : 'Add receipt'}
     onClose={() => (receiptCaptureOpen = false)}
     onUploaded={handleInspectorReceiptUploaded}
   />
 
   <ReceiptLightbox
-    open={receiptLightboxOpen && Boolean(expense.receipt_id)}
-    src={expense.receipt_id ? api.receipts.getImageUrl(expense.receipt_id) : null}
+    open={receiptLightboxOpen && Boolean(effectiveReceiptId)}
+    src={effectiveReceiptId ? api.receipts.getImageUrl(effectiveReceiptId) : null}
     alt={`Receipt for ${expense.title}`}
     title={expense.title}
     canEdit={Boolean(onSetReceipt && onDeleteReceipt)}
