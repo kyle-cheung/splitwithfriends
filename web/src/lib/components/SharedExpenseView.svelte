@@ -138,8 +138,8 @@
       shared = res;
       sharedFor = readFor;
       if (claimsAnswered) payStale = false;
-      // Signed in here, but not to the server: signed out elsewhere, or the session ran out.
-      if (readFor && !res.authenticated) void recheckSession();
+      // Signed in here but not to the server, or the other way round: another tab did it, or the session ran out.
+      if (Boolean(readFor) !== res.authenticated) void recheckSession();
     } catch (err) {
       if (left || seq !== reqSeq || startMutationSeq !== mutationSeq) return;
       if (err instanceof APIError && (err.status === 404 || err.status === 410)) {
@@ -274,7 +274,13 @@
   let draftOwner: string | null = null;
   $effect(() => {
     const owner = viewerMemberId;
-    if (draftOwner && owner !== draftOwner) untrack(() => expenseItemsRef?.discardClaims());
+    if (draftOwner && owner !== draftOwner) {
+      // Answering the question first ends a save that was waiting on it; `handleSave` then drops its draft.
+      untrack(() => {
+        answerPaymentWarning(false);
+        expenseItemsRef?.discardClaims();
+      });
+    }
     draftOwner = owner;
   });
 
@@ -409,7 +415,12 @@
   async function handleSave(): Promise<void> {
     const editor = expenseItemsRef;
     if (!editor) return;
+    const owner = viewerMemberId;
     await editor.saveClaims();
+    if (!left && expenseItemsRef === editor && viewerMemberId !== owner) {
+      editor.discardClaims();
+      return;
+    }
     // The bill may have gone (link reset, expense deleted) or they left while it saved.
     if (left || expenseItemsRef !== editor || editor.claimCount() > 0) return;
     announcement = 'Saved';
@@ -475,7 +486,8 @@
     if (!shared) return false;
     const targetExpenseId = shared.expense.id;
     const activeToken = token;
-    if (!(await confirmClaimImpact()) || left || token !== activeToken) return false;
+    const owner = viewerMemberId;
+    if (!(await confirmClaimImpact()) || left || token !== activeToken || viewerMemberId !== owner) return false;
 
     const seq = ++mutationSeq;
     const isLatest = () => seq === mutationSeq && token === activeToken;

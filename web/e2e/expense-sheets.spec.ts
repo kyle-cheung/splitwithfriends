@@ -1037,6 +1037,23 @@ test('signed out in another tab, Save on the bill goes back to sign-in and drops
   await context.close();
 });
 
+test('signed in from another tab, the open bill notices when they come back to it', async ({ api, group, browser, baseURL }) => {
+  const { id } = await api.addItemizedExpense(group, 'Night market');
+  const { share_token } = await api.call<{ share_token: string }>('POST', `/expenses/${id}/share-link`, {});
+  const context = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-For': '9.9.9.15' } });
+  const page = await context.newPage();
+  await page.clock.install();
+  await page.goto(`/e/${share_token}`);
+  await expect(page.getByRole('heading', { name: 'Sign in to claim your items' })).toBeVisible();
+
+  await registerAs(new Api(context.request, baseURL!), 'Nora');
+  await page.clock.fastForward(5000);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await joinFromLink(page, 'Nora');
+  await expect(page.getByRole('region', { name: 'Your share' })).toBeVisible();
+  await context.close();
+});
+
 test('a failed re-read after signing in can be retried, and the joined group is there back home', async ({
   api,
   group,

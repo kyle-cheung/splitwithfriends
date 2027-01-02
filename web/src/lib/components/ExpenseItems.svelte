@@ -1391,6 +1391,11 @@
     return [...mine, ...scope.shownClaimedEntries.filter((entry) => entry.member.id !== currentMemberId)];
   }
 
+  /** Claimants the bill-only guest's strip leaves out. */
+  function selfStripHiddenCount(scope: ScopeViewModel): number {
+    return scope.claimedCount - selfStripEntries(scope).filter((entry) => entry.count > 0).length;
+  }
+
   // Inline add-person (item strip tail, person-picker footer, and the grid adapter).
   async function openInlineAdd(itemId: string): Promise<void> {
     if (!claimerReady()) return;
@@ -2713,9 +2718,10 @@
       {#each selfStripEntries(scope) as entry (entry.member.id)}
         {@render avatarButton(item, entry)}
       {/each}
-      {#if scope.extraClaimedCount > 0}
-        <span class="ei-av ei-av-more ei-av-static mono-num" role="img" title="{scope.extraClaimedCount} more" aria-label="{scope.extraClaimedCount} more">
-          +{scope.extraClaimedCount}
+      {@const hidden = selfStripHiddenCount(scope)}
+      {#if hidden > 0}
+        <span class="ei-av ei-av-more ei-av-static mono-num" role="img" title="{hidden} more" aria-label="{hidden} more">
+          +{hidden}
         </span>
       {/if}
     {:else if scope.allOn}
