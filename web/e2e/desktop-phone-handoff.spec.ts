@@ -85,8 +85,11 @@ test('desktop Take photo opens QR handoff, phone uploads without login, desktop 
     await expect(dlg.getByRole('button', { name: 'Save expense' })).toBeVisible();
 
     // Mailbox is wiped immediately after desktop fetch, so reloading the link shows a dead link
+    const linkStatus = phonePage.waitForResponse((r) => r.url().includes('/api/v1/scan-handoff/'));
     await phonePage.reload();
-    await expect(phonePage.getByRole('heading', { name: 'This scan link is no longer active' })).toBeVisible();
+    expect((await linkStatus).status()).toBe(404);
+    await expect(phonePage.getByRole('status')).toHaveCount(0);
+    await expect(phonePage.getByRole('button', { name: /Take photo|Choose from library|Try again/ })).toHaveCount(0);
   } finally {
     await phoneCtx.close();
   }

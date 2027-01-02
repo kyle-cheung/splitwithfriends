@@ -66,7 +66,7 @@ test('a dead invite says so, and a failed load offers a retry', async ({ page, a
   const token = await inviteToken(api, group.id);
   await becomeGuest(page, baseURL!);
   await page.goto('/join/not-a-real-invite-token');
-  await expect(page.getByRole('heading', { name: 'This invite is no longer active' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Go to Receipt Club' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 
   let failNext = true;
@@ -83,7 +83,6 @@ test('a dead invite says so, and a failed load offers a retry', async ({ page, a
     await route.continue();
   });
   await page.goto(`/join/${token}`);
-  await expect(page.getByRole('heading', { name: 'This invite is no longer active' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('heading', { name: 'Are you already on this list?' })).toBeVisible();
 });

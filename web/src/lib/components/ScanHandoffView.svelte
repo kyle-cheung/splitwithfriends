@@ -135,13 +135,14 @@
     };
   });
 
-  // A step change after the page first loads moves focus to the new title, so a screen reader hears it
-  let lastPhase: ViewPhase = 'loading';
+  // Every step after the first result (including a retry's) moves focus to the title, so a screen reader hears it
+  let firstResultShown = false;
   $effect(() => {
     const current = phase;
-    const previous = lastPhase;
-    lastPhase = current;
-    if (previous === 'loading' || previous === current) return;
+    if (!firstResultShown) {
+      firstResultShown = current !== 'loading';
+      return;
+    }
     void tick().then(() => slipEl?.focusTitle());
   });
 
