@@ -609,7 +609,7 @@
       <button type="button" class="sb-add-btn" onclick={handleOpenScanReceipt}>
         <Icon name="camera" size={14} />
         <span>Scan receipt</span>
-        <kbd>R</kbd>
+        <kbd aria-hidden="true">R</kbd>
       </button>
     {/if}
 

@@ -486,6 +486,13 @@
     return val;
   }
 
+  function formatReceiptChangeLabel(val: string): string {
+    if (val === 'added') return 'Added receipt photo';
+    if (val === 'replaced') return 'Replaced receipt photo';
+    if (val === 'removed') return 'Removed receipt photo';
+    return `Updated receipt photo (${val})`;
+  }
+
   function formatFxSourceLabel(val: string): string {
     if (val === 'auto') return 'Auto FX';
     if (val === 'manual') return 'Manual FX';
@@ -978,9 +985,38 @@
               splitTypeCurrent,
             })
           : [];
+        const receiptLabel =
+          typeof c.receipt === 'string' && c.receipt.trim()
+            ? formatReceiptChangeLabel(c.receipt.trim())
+            : null;
+        const receiptLines: DetailLine[] = receiptLabel
+          ? [{ kind: 'meta', parts: [[{ text: receiptLabel }]], hasMoney: false }]
+          : [];
+
+        // Standalone receipt photo mutation
+        if (
+          ev.action === 'updated' &&
+          fieldDiffs.length === 0 &&
+          splitLines.length === 0 &&
+          receiptLabel
+        ) {
+          const verb =
+            receiptLabel.charAt(0).toLowerCase() + receiptLabel.slice(1);
+          return {
+            id: ev.id,
+            dotTone: 'edit',
+            headline: [
+              { kind: 'actor', text: actor },
+              { kind: 'text', text: ` ${verb}` },
+            ],
+            details: [],
+            createdAt: ev.created_at,
+            isApi,
+          };
+        }
 
         // Single-field inline headline for crisp scannability
-        if (ev.action === 'updated' && fieldDiffs.length === 1) {
+        if (ev.action === 'updated' && fieldDiffs.length === 1 && !receiptLabel) {
           const f = fieldDiffs[0];
           let headline: HeadlineSegment[];
 
@@ -1069,7 +1105,8 @@
         if (
           ev.action === 'updated' &&
           fieldDiffs.length === 0 &&
-          splitLines.length > 0
+          splitLines.length > 0 &&
+          !receiptLabel
         ) {
           return {
             id: ev.id,
@@ -1094,6 +1131,7 @@
               mono: f.mono,
             }),
           ),
+          ...receiptLines,
           ...splitLines,
         ];
 

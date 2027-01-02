@@ -38,6 +38,8 @@ func (h *ExpenseHandlers) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/expenses/{id}", RequireAuth(auth.ScopeWriteExpenses, h.UpdateExpense))
 	mux.HandleFunc("DELETE /api/v1/expenses/{id}", RequireAuth(auth.ScopeWriteExpenses, h.DeleteExpense))
 	mux.HandleFunc("POST /api/v1/expenses/{id}/restore", RequireAuth(auth.ScopeWriteExpenses, h.RestoreExpense))
+	mux.HandleFunc("PUT /api/v1/expenses/{id}/receipt", RequireAuth(auth.ScopeWriteExpenses, h.SetExpenseReceipt))
+	mux.HandleFunc("DELETE /api/v1/expenses/{id}/receipt", RequireAuth(auth.ScopeWriteExpenses, h.DeleteExpenseReceipt))
 }
 
 type expenseSplitInputRequest struct {
@@ -94,6 +96,11 @@ type bulkUpdateExpensesRequest struct {
 
 type bulkDeleteExpensesRequest struct {
 	ExpenseIDs []string `json:"expense_ids"`
+}
+
+type setExpenseReceiptRequest struct {
+	ReceiptID         string  `json:"receipt_id"`
+	ExpectedReceiptID *string `json:"expected_receipt_id,omitempty"`
 }
 
 type expenseSplitResponse struct {
@@ -424,6 +431,7 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 		PaidByMemberID:    paidByMemberID,
 		SplitType:         splitType,
 		SplitScope:        splitScope,
+		ReceiptID:         req.ReceiptID,
 		ExpenseDate:       expenseDate,
 		CreatedBy:         p.User.ID,
 		Splits:            computedSplits,
@@ -438,6 +446,17 @@ func (h *ExpenseHandlers) CreateExpense(w http.ResponseWriter, r *http.Request) 
 				"currency":             curErr.Currency,
 				"available_currencies": curErr.AvailableCurrencies,
 			})
+			return
+		}
+		switch {
+		case errors.Is(err, store.ErrReceiptNotFound):
+			WriteError(w, http.StatusNotFound, "RECEIPT_NOT_FOUND", "Receipt not found", nil)
+			return
+		case errors.Is(err, store.ErrReceiptForbidden):
+			WriteError(w, http.StatusForbidden, "FORBIDDEN", "You do not have permission to attach this receipt", nil)
+			return
+		case errors.Is(err, store.ErrReceiptAlreadyAttached):
+			WriteError(w, http.StatusConflict, "RECEIPT_ALREADY_ATTACHED", "Receipt is already attached to another expense", nil)
 			return
 		}
 		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create expense", nil)
@@ -945,6 +964,117 @@ func (h *ExpenseHandlers) RestoreExpense(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, buildExpenseResponse(*restored, indexMemberNames(members)))
 }
 
+// SetExpenseReceipt handles PUT /api/v1/expenses/{id}/receipt.
+func (h *ExpenseHandlers) SetExpenseReceipt(w http.ResponseWriter, r *http.Request) {
+	expenseID := strings.TrimSpace(r.PathValue("id"))
+	p := PrincipalFromContext(r.Context())
+
+	exp, err := h.store.GetExpense(r.Context(), expenseID, false)
+	if err != nil {
+		if errors.Is(err, store.ErrExpenseNotFound) {
+			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load expense", nil)
+		return
+	}
+
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, exp.GroupID, p.User.ID)
+	if !ok {
+		return
+	}
+
+	var req setExpenseReceiptRequest
+	if err := DecodeJSON(r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	receiptID := strings.TrimSpace(req.ReceiptID)
+	if receiptID == "" {
+		WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "receipt_id is required", map[string]any{"field": "receipt_id"})
+		return
+	}
+
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	updated, err := h.store.SetExpenseReceipt(auditCtx, exp.ID, exp.GroupID, receiptID, p.User.ID, req.ExpectedReceiptID)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrExpenseNotFound):
+			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
+		case errors.Is(err, store.ErrReceiptNotFound):
+			WriteError(w, http.StatusNotFound, "RECEIPT_NOT_FOUND", "Receipt not found", nil)
+		case errors.Is(err, store.ErrReceiptForbidden), errors.Is(err, store.ErrForbidden):
+			WriteError(w, http.StatusForbidden, "FORBIDDEN", "You do not have permission to attach this receipt", nil)
+		case errors.Is(err, store.ErrReceiptAlreadyAttached):
+			WriteError(w, http.StatusConflict, "RECEIPT_ALREADY_ATTACHED", "Receipt is already attached to another expense", nil)
+		case errors.Is(err, store.ErrReceiptConflict):
+			WriteError(w, http.StatusConflict, "RECEIPT_CONFLICT", "Expense receipt changed since last read — refresh and try again", nil)
+		default:
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to attach receipt", nil)
+		}
+		return
+	}
+
+	members, err := h.store.LoadGroupMembersWithPayout(r.Context(), updated.GroupID)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group members", nil)
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, buildExpenseResponse(*updated, indexMemberNames(members)))
+}
+
+// DeleteExpenseReceipt handles DELETE /api/v1/expenses/{id}/receipt.
+func (h *ExpenseHandlers) DeleteExpenseReceipt(w http.ResponseWriter, r *http.Request) {
+	expenseID := strings.TrimSpace(r.PathValue("id"))
+	p := PrincipalFromContext(r.Context())
+
+	exp, err := h.store.GetExpense(r.Context(), expenseID, false)
+	if err != nil {
+		if errors.Is(err, store.ErrExpenseNotFound) {
+			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load expense", nil)
+		return
+	}
+
+	callerMemberID, ok := requireGroupMemberOrWriteError(w, r.Context(), h.store, exp.GroupID, p.User.ID)
+	if !ok {
+		return
+	}
+
+	var expectedReceiptID *string
+	if r.URL.Query().Has("expected_receipt_id") {
+		val := strings.TrimSpace(r.URL.Query().Get("expected_receipt_id"))
+		expectedReceiptID = &val
+	}
+
+	auditCtx := withAuditActor(r.Context(), p, callerMemberID, "")
+	updated, err := h.store.DeleteExpenseReceipt(auditCtx, exp.ID, exp.GroupID, p.User.ID, expectedReceiptID)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrExpenseNotFound):
+			WriteError(w, http.StatusNotFound, "NOT_FOUND", "Expense not found", nil)
+		case errors.Is(err, store.ErrForbidden):
+			WriteError(w, http.StatusForbidden, "FORBIDDEN", "You do not have permission to modify this expense", nil)
+		case errors.Is(err, store.ErrReceiptConflict):
+			WriteError(w, http.StatusConflict, "RECEIPT_CONFLICT", "Expense receipt changed since last read — refresh and try again", nil)
+		default:
+			WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to remove receipt", nil)
+		}
+		return
+	}
+
+	members, err := h.store.LoadGroupMembersWithPayout(r.Context(), updated.GroupID)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load group members", nil)
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, buildExpenseResponse(*updated, indexMemberNames(members)))
+}
+
 // BulkUpdateExpenses handles PATCH /api/v1/groups/{id}/expenses/bulk.
 func (h *ExpenseHandlers) BulkUpdateExpenses(w http.ResponseWriter, r *http.Request) {
 	groupID := strings.TrimSpace(r.PathValue("id"))
@@ -1354,6 +1484,7 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 		PaidByMemberID:    exp.PaidByMemberID,
 		SplitType:         exp.SplitType,
 		SplitScope:        exp.SplitScope,
+		ReceiptID:         exp.ReceiptID,
 		ExpenseDate:       exp.ExpenseDate,
 		CreatedBy:         exp.CreatedBy,
 		CreatedAt:         exp.CreatedAt,
@@ -1370,7 +1501,6 @@ func buildExpenseResponse(exp domain.Expense, memberNames map[string]string) exp
 		resp.UnclaimedMinor = exp.UnclaimedMinor
 		resp.UnclaimedItemCount = exp.UnclaimedItemCount
 		resp.HasShareToken = exp.HasShareToken
-		resp.ReceiptID = exp.ReceiptID
 	}
 	return resp
 }

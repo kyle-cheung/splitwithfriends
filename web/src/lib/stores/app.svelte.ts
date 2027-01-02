@@ -182,6 +182,7 @@ function expenseToCreatePayload(expense: Expense): CreateExpensePayload {
     split_type: expense.split_type,
     split_scope: expense.split_scope,
     expense_date: expense.expense_date,
+    ...(expense.receipt_id ? { receipt_id: expense.receipt_id } : {}),
     splits: expense.splits.map((s) => ({
       member_id: s.member_id,
       share_minor: s.share_minor,
@@ -224,6 +225,11 @@ export class AppStore {
   private silentSyncInFlight = false;
   private archiveToastIds = new Map<string, string>();
   private archiveMutationSeq = new Map<string, number>();
+  private receiptMutationSeq = 0;
+  private receiptMutations = new Map<
+    string,
+    { seq: number; receipt_id: string | null; updated_at: string }
+  >();
 
   get activeGroups(): Group[] {
     return this.groups.filter((g) => g.status !== 'archived');
@@ -407,6 +413,7 @@ export class AppStore {
     }
     this.archiveToastIds.clear();
     this.archiveMutationSeq.clear();
+    this.receiptMutations.clear();
     this.user = null;
     this.groups = [];
     this.groupsLoaded = false;
@@ -482,6 +489,7 @@ export class AppStore {
     const epoch = this.sessionEpoch;
     const seq = ++this.refreshSeq;
     const archiveSeqAtStart = this.archiveMutationSeq.get(groupId) ?? 0;
+    const receiptSeqAtStart = this.receiptMutationSeq;
     if (!silent) {
       this.loadingGroup = true;
     }
@@ -520,7 +528,15 @@ export class AppStore {
       this.upsertGroupInList(mergedGroup);
 
       this.members = snapshot.members;
-      this.expenses = sortExpensesChronologically(snapshot.expenses);
+      const mergedExpenses =
+        this.receiptMutationSeq !== receiptSeqAtStart
+          ? snapshot.expenses.map((exp) => {
+              const mut = this.receiptMutations.get(exp.id);
+              if (!mut || mut.seq <= receiptSeqAtStart) return exp;
+              return { ...exp, receipt_id: mut.receipt_id, updated_at: mut.updated_at };
+            })
+          : snapshot.expenses;
+      this.expenses = sortExpensesChronologically(mergedExpenses);
       this.balances = snapshot.balances;
       this.settlements = snapshot.settlements;
       this.lastGroupSyncAt = Date.now();
@@ -806,6 +822,47 @@ export class AppStore {
     }
     await this.syncGroupsQuietly();
     toast.success('Expense updated');
+    return updated;
+  }
+
+  async setExpenseReceipt(
+    expenseId: string,
+    receiptId: string,
+    expectedReceiptId?: string,
+  ): Promise<Expense> {
+    const updated = await api.expenses.setReceipt(expenseId, receiptId, expectedReceiptId);
+    if (this.activeGroupId === updated.group_id) {
+      const seq = ++this.receiptMutationSeq;
+      this.receiptMutations.set(expenseId, {
+        seq,
+        receipt_id: updated.receipt_id ?? null,
+        updated_at: updated.updated_at,
+      });
+      if (this.expenses.some((e) => e.id === expenseId)) {
+        this.expenses = this.expenses.map((e) => (e.id === expenseId ? updated : e));
+      }
+      this.lastGroupSyncAt = Date.now();
+    }
+    return updated;
+  }
+
+  async deleteExpenseReceipt(
+    expenseId: string,
+    expectedReceiptId?: string,
+  ): Promise<Expense> {
+    const updated = await api.expenses.deleteReceipt(expenseId, expectedReceiptId);
+    if (this.activeGroupId === updated.group_id) {
+      const seq = ++this.receiptMutationSeq;
+      this.receiptMutations.set(expenseId, {
+        seq,
+        receipt_id: updated.receipt_id ?? null,
+        updated_at: updated.updated_at,
+      });
+      if (this.expenses.some((e) => e.id === expenseId)) {
+        this.expenses = this.expenses.map((e) => (e.id === expenseId ? updated : e));
+      }
+      this.lastGroupSyncAt = Date.now();
+    }
     return updated;
   }
 

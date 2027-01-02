@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +27,15 @@ type ItemizedHandlers struct {
 	handoffs            *handoffStore
 	scanUserLimiter     *userDailyRateLimiter
 	scanGlobalLimiter   *userDailyRateLimiter
+	uploadUserLimiter   *userDailyRateLimiter
+	extractMu           sync.Mutex
+	extractLocks        map[string]*receiptExtractLock
 	lastOrphanPurgeUnix atomic.Int64
+}
+
+type receiptExtractLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 const expenseClaimsPattern = "PUT /api/v1/expenses/{id}/claims"
@@ -40,6 +49,10 @@ func NewItemizedHandlers(st *store.Store, cfg config.Config, receiptSvc *receipt
 	if userDailyLimit < 1 {
 		userDailyLimit = defaultUserDailyScanLimit
 	}
+	uploadDailyLimit := defaultUserDailyUploadLimit
+	if userDailyLimit > uploadDailyLimit {
+		uploadDailyLimit = userDailyLimit
+	}
 	var globalLimiter *userDailyRateLimiter
 	if cfg.ReceiptGlobalDailyLimit > 0 {
 		globalLimiter = newUserDailyRateLimiter(cfg.ReceiptGlobalDailyLimit, defaultUserDailyScanWindow)
@@ -51,6 +64,8 @@ func NewItemizedHandlers(st *store.Store, cfg config.Config, receiptSvc *receipt
 		handoffs:          newHandoffStore(),
 		scanUserLimiter:   newUserDailyRateLimiter(userDailyLimit, defaultUserDailyScanWindow),
 		scanGlobalLimiter: globalLimiter,
+		uploadUserLimiter: newUserDailyRateLimiter(uploadDailyLimit, defaultUserDailyScanWindow),
+		extractLocks:      make(map[string]*receiptExtractLock),
 	}
 }
 

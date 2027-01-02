@@ -7,12 +7,16 @@
   import { flushSync, tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
+  import ReceiptCaptureModal from './ReceiptCaptureModal.svelte';
+  import ReceiptLightbox from './ReceiptLightbox.svelte';
+  import ReceiptSlot from './ReceiptSlot.svelte';
   import Sheet from './Sheet.svelte';
   import type { ScanReceiptOpenOptions } from './ScanReceiptModal.svelte';
   import SplitPopover from './SplitPopover.svelte';
   import CompactComposer, { type ComposerView } from './composer/CompactComposer.svelte';
   import type { ComposerFx } from './composer/ComposerFxRow.svelte';
   import SharesFooter from './composer/SharesFooter.svelte';
+  import { api } from '../api/client';
   import {
     formatMinor,
     getCurrencyInfo,
@@ -20,6 +24,7 @@
     parseToMinor,
     amountPlaceholder,
   } from '../currency';
+  import { compressReceiptImage } from '../imageCompress';
   import type {
     CreateExpensePayload,
     FXRateApplied,
@@ -30,6 +35,8 @@
   import { focusInView } from '../focusInView';
   import { useOverlay } from '../overlays/stack.svelte';
   import { SplitEditor, type SplitEditorConfig } from '../splitEditor.svelte';
+  import { extractErrorMessage } from '../stores/app.svelte';
+  import { toast } from '../stores/toast.svelte';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -83,6 +90,18 @@
   let fxAutoPrefilled = $state(false);
   let splitResetNonce = $state(0);
   let mobileSheetOpen = $state(false);
+
+  // Staged receipt photo ($0 raw upload — zero AI until user enters Itemize)
+  let stagedReceiptId = $state<string | null>(null);
+  let stagedPreviewUrl = $state<string | null>(null);
+  let committedPreviewUrl: string | null = null;
+  let uploadingReceipt = $state(false);
+  let barDragActive = $state(false);
+  let captureModalOpen = $state(false);
+  let lightboxOpen = $state(false);
+  let receiptUploadSeq = 0;
+  let receiptUploadAbort: AbortController | null = null;
+  let barDragDepth = 0;
 
   let composerView = $state<ComposerView>('form');
   let composerRef = $state<{ returnToForm: () => Promise<void>; showSplitChoices: () => void } | null>(null);
@@ -233,6 +252,49 @@
     return formatLocalDate();
   }
 
+  function abortReceiptUpload(): void {
+    receiptUploadSeq += 1;
+    if (receiptUploadAbort) {
+      receiptUploadAbort.abort();
+      receiptUploadAbort = null;
+    }
+    uploadingReceipt = false;
+  }
+
+  function revokeStagedPreview(url: string | null = stagedPreviewUrl): void {
+    if (url && url.startsWith('blob:')) {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function clearStagedReceipt(): void {
+    abortReceiptUpload();
+    revokeStagedPreview(stagedPreviewUrl);
+    if (committedPreviewUrl && committedPreviewUrl !== stagedPreviewUrl) {
+      revokeStagedPreview(committedPreviewUrl);
+    }
+    committedPreviewUrl = null;
+    stagedReceiptId = null;
+    stagedPreviewUrl = null;
+    lightboxOpen = false;
+  }
+
+  $effect(() => {
+    return () => {
+      abortReceiptUpload();
+      revokeStagedPreview(stagedPreviewUrl);
+      if (committedPreviewUrl && committedPreviewUrl !== stagedPreviewUrl) {
+        revokeStagedPreview(committedPreviewUrl);
+      }
+      committedPreviewUrl = null;
+    };
+  });
+
+  function isSupportedImageFile(file: File): boolean {
+    if (file.type.startsWith('image/')) return true;
+    return /\.(jpe?g|png|webp|heic|heif|gif)$/i.test(file.name);
+  }
+
   function resetToDefaults(): void {
     title = '';
     amountInput = '';
@@ -244,6 +306,7 @@
     fxAutoPrefilled = false;
     splitResetNonce += 1;
     isSheetDraft = false;
+    clearStagedReceipt();
   }
 
   function showSheet(): void {
@@ -316,9 +379,198 @@
     await focusTitle();
   }
 
+  /** Stage an image file directly into the composer ($0 upload, zero AI). */
+  export async function stageImageFile(file: File): Promise<void> {
+    if (containedSheet || submitting) return;
+    if (!isSupportedImageFile(file)) {
+      toast.error('Drop a JPEG, PNG, or WebP receipt photo');
+      return;
+    }
+
+    abortReceiptUpload();
+    const seq = ++receiptUploadSeq;
+    const controller = new AbortController();
+    receiptUploadAbort = controller;
+
+    const prevReceiptId = stagedReceiptId;
+    let nextPreviewUrl: string | null = null;
+    uploadingReceipt = true;
+
+    try {
+      const prepared = await compressReceiptImage(file);
+      if (seq !== receiptUploadSeq || controller.signal.aborted) return;
+
+      nextPreviewUrl = URL.createObjectURL(prepared);
+      stagedPreviewUrl = nextPreviewUrl;
+
+      const res = await api.receipts.upload(prepared, controller.signal);
+      if (seq !== receiptUploadSeq || controller.signal.aborted) {
+        if (nextPreviewUrl) URL.revokeObjectURL(nextPreviewUrl);
+        return;
+      }
+
+      if (committedPreviewUrl && committedPreviewUrl !== nextPreviewUrl) {
+        revokeStagedPreview(committedPreviewUrl);
+      }
+      committedPreviewUrl = nextPreviewUrl;
+      stagedReceiptId = res.receipt_id;
+      uploadingReceipt = false;
+      receiptUploadAbort = null;
+
+      await focusAfterReceiptStaged();
+    } catch (err) {
+      if (nextPreviewUrl) {
+        URL.revokeObjectURL(nextPreviewUrl);
+      }
+      if (
+        seq !== receiptUploadSeq ||
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      stagedReceiptId = prevReceiptId;
+      stagedPreviewUrl = committedPreviewUrl;
+      uploadingReceipt = false;
+      receiptUploadAbort = null;
+      toast.error(extractErrorMessage(err, 'Could not upload receipt photo'));
+    }
+  }
+
+  async function focusAfterReceiptStaged(): Promise<void> {
+    if (forceMobile || (typeof window !== 'undefined' && window.innerWidth < 768)) {
+      if (!mobileSheetOpen) {
+        showSheet();
+      }
+      await tick();
+      if (!title.trim()) {
+        mobileTitleEl?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    await tick();
+    if (!title.trim()) {
+      focusInView(desktopTitleEl);
+    } else if (paidMinor <= 0) {
+      focusInView(desktopAmountEl);
+    }
+  }
+
+  /** Open photo-only capture to stage a receipt in the composer ($0, no AI). */
+  export function openPhotoCapture(): void {
+    if (submitting) return;
+    if (containedSheet) {
+      openItemizedModal('scan');
+      return;
+    }
+    captureModalOpen = true;
+  }
+
+  function handleReceiptSlotClick(): void {
+    if (submitting || uploadingReceipt) return;
+    if (stagedReceiptId || stagedPreviewUrl) {
+      lightboxOpen = true;
+    } else {
+      captureModalOpen = true;
+    }
+  }
+
+  async function handleCaptureUploaded(result: {
+    receiptId: string;
+    previewUrl: string;
+    file: File;
+  }): Promise<void> {
+    abortReceiptUpload();
+    revokeStagedPreview(stagedPreviewUrl);
+    if (committedPreviewUrl && committedPreviewUrl !== stagedPreviewUrl) {
+      revokeStagedPreview(committedPreviewUrl);
+    }
+    committedPreviewUrl = result.previewUrl;
+    stagedReceiptId = result.receiptId;
+    stagedPreviewUrl = result.previewUrl;
+    captureModalOpen = false;
+    await focusAfterReceiptStaged();
+  }
+
+  function hasDraggedFiles(e: DragEvent): boolean {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  }
+
+  function handleBarDragEnter(e: DragEvent): void {
+    if (containedSheet || submitting || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    barDragDepth += 1;
+    barDragActive = true;
+  }
+
+  function handleBarDragOver(e: DragEvent): void {
+    if (containedSheet || submitting || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    barDragActive = true;
+  }
+
+  function handleBarDragLeave(e: DragEvent): void {
+    if (!barDragActive) return;
+    e.preventDefault();
+    barDragDepth = Math.max(0, barDragDepth - 1);
+    if (barDragDepth === 0) {
+      barDragActive = false;
+    }
+  }
+
+  function handleBarDrop(e: DragEvent): void {
+    if (containedSheet || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    barDragDepth = 0;
+    barDragActive = false;
+    if (submitting) return;
+    const files = e.dataTransfer?.files;
+    const file = files?.[0];
+    if (files && files.length > 1) {
+      toast.info('Only one receipt photo per expense — using the first photo');
+    }
+    if (file) {
+      void stageImageFile(file);
+    }
+  }
+
+  function handleBarPaste(e: ClipboardEvent): void {
+    if (containedSheet || submitting) return;
+    const data = e.clipboardData;
+    if (!data) return;
+
+    let imageFile: File | null = null;
+    if (data.items && data.items.length > 0) {
+      for (const item of Array.from(data.items)) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          imageFile = item.getAsFile();
+          if (imageFile) break;
+        }
+      }
+    }
+    if (!imageFile && data.files && data.files.length > 0) {
+      for (const file of Array.from(data.files)) {
+        if (file.type.startsWith('image/')) {
+          imageFile = file;
+          break;
+        }
+      }
+    }
+    if (imageFile) {
+      e.preventDefault();
+      void stageImageFile(imageFile);
+    }
+  }
+
   /** `fromSplit`: Items in the split itemizes this expense, and Back on a phone comes back to the split. */
   function openItemizedModal(initialTab: 'scan' | 'manual', fromSplit = false): void {
-    if (submitting) return;
+    if (submitting || uploadingReceipt) return;
     const fromSheet = mobileSheetOpen;
     mobileSheetOpen = false;
     onOpenScanReceipt?.({
@@ -326,14 +578,17 @@
       title: title.trim() || undefined,
       currency: paidCurrency,
       paidByMemberId: paidByMemberId || undefined,
+      receiptId: stagedReceiptId ?? undefined,
+      previewUrl: stagedPreviewUrl ?? undefined,
       fromQuickAdd: true,
       fromComposer: fromSplit,
       backToComposer: fromSplit && fromSheet,
-      camera: initialTab === 'scan',
+      camera: initialTab === 'scan' && !stagedReceiptId,
     });
   }
 
-  const openItemsFromSplit = (): void => openItemizedModal('manual', true);
+  const openItemsFromSplit = (): void =>
+    openItemizedModal(stagedReceiptId ? 'scan' : 'manual', true);
 
   /** Back from Items: the sheet again, at the split Items was opened from, draft as it was. */
   export async function returnFromItems(): Promise<void> {
@@ -542,6 +797,7 @@
 
   let canSubmit = $derived(
     !submitting &&
+      !uploadingReceipt &&
       title.trim().length > 0 &&
       !amountError &&
       paidMinor > 0 &&
@@ -587,6 +843,7 @@
       split_scope: splitDraft.split_scope,
       expense_date: effectiveDate,
       splits: splitDraft.splits,
+      ...(stagedReceiptId ? { receipt_id: stagedReceiptId } : {}),
     };
 
     if (hasActiveManualFx) {
@@ -660,6 +917,39 @@
 
   function handleFormKeydown(e: KeyboardEvent): void {
     if (e.isComposing) return;
+    if (
+      !forceMobile &&
+      !mobileSheetOpen &&
+      !containedSheet &&
+      !submitting &&
+      !uploadingReceipt &&
+      !captureModalOpen &&
+      !lightboxOpen &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.repeat &&
+      e.key.toLowerCase() === 'p'
+    ) {
+      const target = e.target as HTMLElement | null;
+      const isTitleTyping =
+        target === desktopTitleEl ||
+        target === mobileTitleEl ||
+        target?.tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable);
+      if (
+        !isTitleTyping &&
+        !document.querySelector(
+          '.ps-menu, .sp-popover, .modal-backdrop, [data-lightbox-open="true"]',
+        )
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleReceiptSlotClick();
+        return;
+      }
+    }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !(e.target instanceof HTMLButtonElement))) {
       if (canSubmit) {
         e.preventDefault();
@@ -734,8 +1024,13 @@
       void handleSubmit();
     }}
     onkeydown={handleFormKeydown}
+    onpaste={handleBarPaste}
+    ondragenter={handleBarDragEnter}
+    ondragover={handleBarDragOver}
+    ondragleave={handleBarDragLeave}
+    ondrop={handleBarDrop}
   >
-    <div class="qa-main-row {amountError ? 'has-error' : ''}">
+    <div class="qa-main-row {amountError ? 'has-error' : ''} {barDragActive ? 'drag-active' : ''}">
       <div class="qa-title-wrap">
         <span class="qa-plus-icon" aria-hidden="true">
           <Icon name="plus" size={14} strokeWidth={2} />
@@ -809,6 +1104,26 @@
       {/if}
 
       <div class="qa-actions">
+        {#if !containedSheet}
+          <span class="qa-photo-wrap">
+            <kbd class="qa-photo-kbd" aria-hidden="true">P</kbd>
+            <ReceiptSlot
+              receiptId={stagedReceiptId}
+              previewUrl={stagedPreviewUrl}
+              uploading={uploadingReceipt}
+              disabled={submitting}
+              variant="bar"
+              ariaLabel={stagedReceiptId || stagedPreviewUrl
+                ? 'View staged receipt'
+                : 'Add receipt'}
+              title={stagedReceiptId || stagedPreviewUrl
+                ? 'View receipt (P)'
+                : 'Add receipt (P)'}
+              onclick={handleReceiptSlotClick}
+            />
+          </span>
+        {/if}
+
         <button
           type="submit"
           class="btn btn-sm btn-primary qa-submit-btn"
@@ -817,19 +1132,6 @@
           <span>{submitting ? 'Adding...' : 'Add'}</span>
           <span class="qa-enter-glyph" aria-hidden="true">↵</span>
         </button>
-
-        {#if onOpenScanReceipt}
-          <button
-            type="button"
-            class="btn btn-sm qa-scan-btn"
-            title="Scan receipt (R)"
-            aria-label="Scan receipt"
-            onclick={() => openItemizedModal('scan')}
-          >
-            <Icon name="camera" size={13} />
-            <span class="qa-scan-label">Scan</span>
-          </button>
-        {/if}
       </div>
     </div>
 
@@ -946,6 +1248,22 @@
         </button>
       {/if}
       <h2 class="qa-sheet-title">{sheetTitle}</h2>
+      {#if composerView === 'form' && !containedSheet}
+        <ReceiptSlot
+          receiptId={stagedReceiptId}
+          previewUrl={stagedPreviewUrl}
+          uploading={uploadingReceipt}
+          disabled={submitting}
+          variant="header"
+          ariaLabel={stagedReceiptId || stagedPreviewUrl
+            ? 'View staged receipt'
+            : 'Add receipt'}
+          title={stagedReceiptId || stagedPreviewUrl
+            ? 'View receipt'
+            : 'Add receipt'}
+          onclick={handleReceiptSlotClick}
+        />
+      {/if}
       <button
         type="button"
         class="btn-icon qa-sheet-nav"
@@ -997,6 +1315,36 @@
   </form>
 </Sheet>
 
+{#if !containedSheet}
+  <ReceiptCaptureModal
+    open={captureModalOpen}
+    title={stagedReceiptId ? 'Replace receipt' : 'Add receipt'}
+    onClose={() => (captureModalOpen = false)}
+    onUploaded={handleCaptureUploaded}
+  />
+
+  <ReceiptLightbox
+    open={lightboxOpen}
+    src={stagedPreviewUrl || (stagedReceiptId ? api.receipts.getImageUrl(stagedReceiptId) : null)}
+    title={title.trim() || 'Receipt'}
+    canEdit={!submitting && !uploadingReceipt}
+    onClose={() => (lightboxOpen = false)}
+    onItemize={onOpenScanReceipt && stagedReceiptId
+      ? () => {
+          lightboxOpen = false;
+          openItemizedModal('scan', false);
+        }
+      : undefined}
+    onReplace={() => {
+      lightboxOpen = false;
+      captureModalOpen = true;
+    }}
+    onRemove={() => {
+      clearStagedReceipt();
+    }}
+  />
+{/if}
+
 <style>
   .qa-bar {
     box-sizing: border-box;
@@ -1046,6 +1394,12 @@
   .qa-main-row.has-error:focus-within {
     border-color: var(--neg-ink);
     box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.12);
+  }
+
+  .qa-main-row.drag-active {
+    border-color: var(--focus-ring);
+    background: var(--bg-selected);
+    box-shadow: 0 0 0 3px var(--focus-ring-soft);
   }
 
   .qa-amount-input.is-invalid {
@@ -1123,14 +1477,14 @@
     flex-shrink: 0;
   }
 
-  .qa-amount-wrap :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)) {
+  .qa-amount-wrap :global(button.ps-trigger.compact.qa-currency-trigger:hover:not(:disabled)),
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger.open),
+  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible) {
     background: var(--bg-hover);
     border-color: var(--border-hairline);
     color: var(--ink-primary);
   }
 
-  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger.open),
-  .qa-amount-wrap :global(.ps-trigger.compact.qa-currency-trigger:focus-visible),
   .qa-amount-wrap :global(.qa-currency-trigger .ps-label) {
     display: none;
   }
@@ -1222,19 +1576,61 @@
     margin-left: auto;
   }
 
+  .qa-photo-wrap {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .qa-photo-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    max-width: 0;
+    min-width: 0;
+    height: 16px;
+    padding: 0;
+    margin-right: 0;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1;
+    color: var(--ink-muted);
+    background: var(--bg-canvas);
+    border: none;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px var(--border-hairline);
+    overflow: hidden;
+    flex-shrink: 0;
+    opacity: 0;
+    transform: scale(0.88);
+    transform-origin: center;
+    pointer-events: none;
+    user-select: none;
+    transition:
+      max-width 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      margin-right 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 170ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .qa-bar:focus-within:not(:has(.qa-title-input:focus)):not(:has(.ps-trigger.open)) .qa-photo-kbd {
+    max-width: 16px;
+    margin-right: 4px;
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .qa-photo-kbd {
+      display: none;
+    }
+  }
+
   .qa-submit-btn {
     flex-shrink: 0;
     gap: 4px;
-  }
-
-  .qa-scan-btn {
-    flex-shrink: 0;
-    gap: 5px;
-    color: var(--ink-secondary);
-  }
-
-  .qa-scan-btn:hover {
-    color: var(--ink-primary);
   }
 
   @container (max-width: 660px) {
@@ -1253,17 +1649,6 @@
 
     .qa-paidby :global(.ps-trigger) {
       max-width: 112px;
-    }
-
-    .qa-scan-label {
-      display: none;
-    }
-
-    .qa-scan-btn {
-      width: 28px;
-      height: 28px;
-      padding: 0;
-      justify-content: center;
     }
   }
 

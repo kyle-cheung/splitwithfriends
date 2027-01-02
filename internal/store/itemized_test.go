@@ -1456,3 +1456,235 @@ func TestR20_R21_R19_ReceiptStorageHygiene(t *testing.T) {
 		t.Fatalf("expected group-linked receipt deleted with group, got %v", err)
 	}
 }
+
+func TestAllExpenseReceiptStorageAndAudit(t *testing.T) {
+	env := setupItemizedTestEnv(t)
+	ctx := context.Background()
+
+	aliceCtx := WithAuditActor(ctx, domain.AuditActor{
+		UserID:     env.aliceUserID,
+		MemberID:   env.kyleMemID,
+		Name:       "Kyle",
+		AuthMethod: "session",
+	})
+
+	// 1. UpdateReceiptExtraction updates extraction_json and rejects missing receipts.
+	if err := env.s.UpdateReceiptExtraction(ctx, "rcp_missing", `{"provider":"mock"}`); !errors.Is(err, ErrReceiptNotFound) {
+		t.Fatalf("expected ErrReceiptNotFound for missing receipt, got %v", err)
+	}
+	rcp1, err := env.s.SaveReceipt(ctx, &domain.ExpenseReceipt{
+		UploadedBy:  env.aliceUserID,
+		ContentType: "image/png",
+		ImageData:   []byte("receipt-one"),
+	})
+	if err != nil {
+		t.Fatalf("save rcp1: %v", err)
+	}
+	if err := env.s.UpdateReceiptExtraction(ctx, rcp1.ID, `{"provider":"mock","merchant":"Cafe"}`); err != nil {
+		t.Fatalf("UpdateReceiptExtraction: %v", err)
+	}
+	reloadedRcp1, err := env.s.GetReceipt(ctx, rcp1.ID)
+	if err != nil || reloadedRcp1.ExtractionJSON == nil || *reloadedRcp1.ExtractionJSON != `{"provider":"mock","merchant":"Cafe"}` {
+		t.Fatalf("expected persisted extraction_json, got rcp=%+v err=%v", reloadedRcp1, err)
+	}
+
+	// 2. CreateExpense atomically attaches receipt for non-itemized expense and rolls back on error.
+	bobRcp, err := env.s.SaveReceipt(ctx, &domain.ExpenseReceipt{
+		UploadedBy:  env.bobUserID,
+		ContentType: "image/png",
+		ImageData:   []byte("bob-receipt"),
+	})
+	if err != nil {
+		t.Fatalf("save bobRcp: %v", err)
+	}
+
+	badExp := &domain.Expense{
+		GroupID:           env.groupID,
+		Title:             "Should Rollback",
+		PaidCurrency:      "USD",
+		PaidAmountMinor:   2000,
+		SettleCurrency:    "USD",
+		SettleAmountMinor: 2000,
+		PaidByMemberID:    env.aliceMemID,
+		SplitType:         domain.SplitTypeEqual,
+		SplitScope:        domain.SplitScopeAllGroup,
+		ReceiptID:         &bobRcp.ID,
+		ExpenseDate:       "2026-06-01",
+		CreatedBy:         env.aliceUserID,
+		Splits: []domain.ExpenseSplit{
+			{MemberID: env.aliceMemID, ShareMinor: 1000},
+			{MemberID: env.bobMemID, ShareMinor: 1000},
+		},
+	}
+	if _, err := env.s.CreateExpense(aliceCtx, badExp); !errors.Is(err, ErrReceiptForbidden) {
+		t.Fatalf("expected ErrReceiptForbidden when attaching another user's receipt, got %v", err)
+	}
+	if _, err := env.s.GetExpense(ctx, badExp.ID, true); !errors.Is(err, ErrExpenseNotFound) {
+		t.Fatalf("expected failed CreateExpense transaction to roll back expense insert, got %v", err)
+	}
+
+	equalExp, err := env.s.CreateExpense(aliceCtx, &domain.Expense{
+		GroupID:           env.groupID,
+		Title:             "Coffee Run",
+		PaidCurrency:      "USD",
+		PaidAmountMinor:   1600,
+		SettleCurrency:    "USD",
+		SettleAmountMinor: 1600,
+		PaidByMemberID:    env.aliceMemID,
+		SplitType:         domain.SplitTypeEqual,
+		SplitScope:        domain.SplitScopeAllGroup,
+		ReceiptID:         &rcp1.ID,
+		ExpenseDate:       "2026-06-01",
+		CreatedBy:         env.aliceUserID,
+		Splits: []domain.ExpenseSplit{
+			{MemberID: env.aliceMemID, ShareMinor: 800},
+			{MemberID: env.bobMemID, ShareMinor: 800},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateExpense with receipt: %v", err)
+	}
+	if equalExp.ReceiptID == nil || *equalExp.ReceiptID != rcp1.ID {
+		t.Fatalf("expected ReceiptID=%s on created equal expense, got %v", rcp1.ID, equalExp.ReceiptID)
+	}
+
+	// Cross-expense theft is rejected on CreateExpense.
+	if _, err := env.s.CreateExpense(aliceCtx, &domain.Expense{
+		GroupID:           env.groupID,
+		Title:             "Theft Attempt",
+		PaidCurrency:      "USD",
+		PaidAmountMinor:   1000,
+		SettleCurrency:    "USD",
+		SettleAmountMinor: 1000,
+		PaidByMemberID:    env.aliceMemID,
+		SplitType:         domain.SplitTypeEqual,
+		SplitScope:        domain.SplitScopeAllGroup,
+		ReceiptID:         &rcp1.ID,
+		ExpenseDate:       "2026-06-01",
+		CreatedBy:         env.aliceUserID,
+		Splits: []domain.ExpenseSplit{
+			{MemberID: env.aliceMemID, ShareMinor: 500},
+			{MemberID: env.bobMemID, ShareMinor: 500},
+		},
+	}); !errors.Is(err, ErrReceiptAlreadyAttached) {
+		t.Fatalf("expected ErrReceiptAlreadyAttached, got %v", err)
+	}
+
+	// 3. SetExpenseReceipt (added -> idempotent same -> replaced) and DeleteExpenseReceipt (removed -> idempotent).
+	plainExp, err := env.s.CreateExpense(aliceCtx, &domain.Expense{
+		GroupID:           env.groupID,
+		Title:             "Groceries",
+		PaidCurrency:      "USD",
+		PaidAmountMinor:   3000,
+		SettleCurrency:    "USD",
+		SettleAmountMinor: 3000,
+		PaidByMemberID:    env.aliceMemID,
+		SplitType:         domain.SplitTypeExact,
+		SplitScope:        domain.SplitScopeSelectedMembers,
+		ExpenseDate:       "2026-06-02",
+		CreatedBy:         env.aliceUserID,
+		Splits: []domain.ExpenseSplit{
+			{MemberID: env.aliceMemID, ShareMinor: 1000},
+			{MemberID: env.bobMemID, ShareMinor: 2000},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateExpense plain: %v", err)
+	}
+
+	rcpA, err := env.s.SaveReceipt(ctx, &domain.ExpenseReceipt{
+		UploadedBy:  env.aliceUserID,
+		ContentType: "image/jpeg",
+		ImageData:   []byte("receipt-A"),
+	})
+	if err != nil {
+		t.Fatalf("save rcpA: %v", err)
+	}
+	rcpB, err := env.s.SaveReceipt(ctx, &domain.ExpenseReceipt{
+		UploadedBy:  env.aliceUserID,
+		ContentType: "image/jpeg",
+		ImageData:   []byte("receipt-B"),
+	})
+	if err != nil {
+		t.Fatalf("save rcpB: %v", err)
+	}
+
+	// Attach A ("added") with optimistic lock expecting empty slot
+	emptyExpected := ""
+	afterAdd, err := env.s.SetExpenseReceipt(aliceCtx, plainExp.ID, env.groupID, rcpA.ID, env.aliceUserID, &emptyExpected)
+	if err != nil {
+		t.Fatalf("SetExpenseReceipt add: %v", err)
+	}
+	if afterAdd.ReceiptID == nil || *afterAdd.ReceiptID != rcpA.ID {
+		t.Fatalf("expected ReceiptID=%s after add, got %v", rcpA.ID, afterAdd.ReceiptID)
+	}
+
+	// Stale expected_receipt_id ("") must fail with ErrReceiptConflict without wiping rcpA
+	if _, err := env.s.SetExpenseReceipt(aliceCtx, plainExp.ID, env.groupID, rcpB.ID, env.aliceUserID, &emptyExpected); !errors.Is(err, ErrReceiptConflict) {
+		t.Fatalf("expected ErrReceiptConflict on stale SetExpenseReceipt, got %v", err)
+	}
+
+	// Re-attaching A is idempotent (no duplicate audit event)
+	if _, err := env.s.SetExpenseReceipt(aliceCtx, plainExp.ID, env.groupID, rcpA.ID, env.aliceUserID, &rcpA.ID); err != nil {
+		t.Fatalf("SetExpenseReceipt idempotent: %v", err)
+	}
+
+	// Replace A with B ("replaced"); old receipt A is deleted
+	afterReplace, err := env.s.SetExpenseReceipt(aliceCtx, plainExp.ID, env.groupID, rcpB.ID, env.aliceUserID, &rcpA.ID)
+	if err != nil {
+		t.Fatalf("SetExpenseReceipt replace: %v", err)
+	}
+	if afterReplace.ReceiptID == nil || *afterReplace.ReceiptID != rcpB.ID {
+		t.Fatalf("expected ReceiptID=%s after replace, got %v", rcpB.ID, afterReplace.ReceiptID)
+	}
+	if _, err := env.s.GetReceipt(ctx, rcpA.ID); !errors.Is(err, ErrReceiptNotFound) {
+		t.Fatalf("expected superseded rcpA deleted, got %v", err)
+	}
+
+	// Stale DeleteExpenseReceipt expecting rcpA must fail with ErrReceiptConflict without removing rcpB
+	if _, err := env.s.DeleteExpenseReceipt(aliceCtx, plainExp.ID, env.groupID, env.aliceUserID, &rcpA.ID); !errors.Is(err, ErrReceiptConflict) {
+		t.Fatalf("expected ErrReceiptConflict on stale DeleteExpenseReceipt, got %v", err)
+	}
+
+	// Delete receipt ("removed"); second delete is idempotent
+	afterDel, err := env.s.DeleteExpenseReceipt(aliceCtx, plainExp.ID, env.groupID, env.aliceUserID, &rcpB.ID)
+	if err != nil {
+		t.Fatalf("DeleteExpenseReceipt: %v", err)
+	}
+	if afterDel.ReceiptID != nil {
+		t.Fatalf("expected nil ReceiptID after delete, got %v", *afterDel.ReceiptID)
+	}
+	if len(afterDel.Splits) != 2 || afterDel.Splits[0].ShareMinor+afterDel.Splits[1].ShareMinor != 3000 {
+		t.Fatalf("expected splits untouched after receipt removal, got %+v", afterDel.Splits)
+	}
+	if _, err := env.s.DeleteExpenseReceipt(aliceCtx, plainExp.ID, env.groupID, env.aliceUserID, nil); err != nil {
+		t.Fatalf("DeleteExpenseReceipt idempotent: %v", err)
+	}
+
+	// Verify exact audit sequence and cryptographic chain integrity (no receipt IDs stored in changes).
+	events, total, err := env.s.ListExpenseAuditEvents(ctx, env.groupID, plainExp.ID, 20, 0)
+	if err != nil {
+		t.Fatalf("ListExpenseAuditEvents: %v", err)
+	}
+	if total != 4 || len(events) != 4 {
+		t.Fatalf("expected 4 audit events (created, added, replaced, removed), got total=%d len=%d", total, len(events))
+	}
+	// Ordered newest-first: removed, replaced, added, created.
+	wantReceipts := []string{"removed", "replaced", "added"}
+	for i, want := range wantReceipts {
+		if events[i].Action != domain.AuditActionUpdated {
+			t.Fatalf("event %d action=%q, want updated", i, events[i].Action)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(events[i].Changes, &payload); err != nil {
+			t.Fatalf("unmarshal event %d changes: %v", i, err)
+		}
+		if payload["receipt"] != want || len(payload) != 1 {
+			t.Fatalf("event %d changes=%s, want only receipt=%q", i, string(events[i].Changes), want)
+		}
+	}
+	validChain, err := env.s.VerifyExpenseAuditChain(ctx, env.groupID, plainExp.ID)
+	if err != nil || !validChain {
+		t.Fatalf("expected valid audit chain, valid=%v err=%v", validChain, err)
+	}
+}

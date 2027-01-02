@@ -373,6 +373,7 @@ type auditExpenseUpdatedChanges struct {
 	SplitScope       *auditStringDiff         `json:"split_scope,omitempty"`
 	Splits           []auditSplitDiff         `json:"splits,omitempty"`
 	ItemClaims       []auditItemClaimsDiff    `json:"item_claims,omitempty"`
+	Receipt          string                   `json:"receipt,omitempty"`
 	SettleCurrency   string                   `json:"settle_currency,omitempty"`
 	SplitTypeCurrent string                   `json:"split_type_current,omitempty"`
 }

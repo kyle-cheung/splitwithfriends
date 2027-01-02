@@ -67,7 +67,8 @@ test('drawer to palette to composer uses one entry throughout', async ({ page })
 test('Back closes a receipt photo, not the scan screen behind it', async ({ page }) => {
   const photo = await page.screenshot();
   const viewer = sheet(page, 'Receipt photo');
-  await bar(page).getByRole('button', { name: 'Scan receipt' }).click();
+  await openDrawer(page);
+  await drawer(page).getByRole('button', { name: 'Scan receipt' }).click();
   const scan = page.getByRole('dialog', { name: 'Add items' });
   await scan.locator('input[type="file"]').first().setInputFiles({
     name: 'receipt.png',

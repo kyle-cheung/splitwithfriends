@@ -557,6 +557,12 @@ func (s *Store) CreateExpense(ctx context.Context, exp *domain.Expense) (*domain
 		return nil, err
 	}
 
+	if exp.ReceiptID != nil && strings.TrimSpace(*exp.ReceiptID) != "" {
+		if err := attachReceiptToExpenseTx(ctx, tx, *exp.ReceiptID, exp.ID, exp.GroupID, exp.CreatedBy); err != nil {
+			return nil, err
+		}
+	}
+
 	created, err := getExpenseWithExec(ctx, tx, exp.ID, false)
 	if err != nil {
 		return nil, err

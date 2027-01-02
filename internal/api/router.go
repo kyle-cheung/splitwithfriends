@@ -299,7 +299,9 @@ func routeRateLimitMiddlewareFull(authLimiter, joinLimiter, scanLimiter, general
 			strings.HasPrefix(r.URL.Path, "/api/v1/scan-handoff/") ||
 			r.URL.Path == "/api/v1/receipt-handoffs":
 			limiter = joinLimiter
-		case r.URL.Path == "/api/v1/receipts/scan":
+		case r.URL.Path == "/api/v1/receipts/scan" ||
+			(r.Method == http.MethodPost && r.URL.Path == "/api/v1/receipts") ||
+			(r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/receipts/") && strings.HasSuffix(r.URL.Path, "/extract")):
 			limiter = scanLimiter
 		case strings.HasPrefix(r.URL.Path, "/api/v1/"):
 			limiter = generalLimiter

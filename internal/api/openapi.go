@@ -674,8 +674,9 @@ func buildOpenAPISpec() map[string]any {
 					"responses": map[string]any{
 						"201": map[string]any{"description": "Expense created", "content": jsonContent("Expense")},
 						"400": errorResponse("Validation or split sum mismatch error"),
-						"403": errorResponse("Not a group member or insufficient scope"),
-						"409": errorResponse("Idempotency conflict"),
+						"403": errorResponse("Not a group member, receipt belongs to another user, or insufficient scope"),
+						"404": errorResponse("Group or receipt not found (RECEIPT_NOT_FOUND)"),
+						"409": errorResponse("Idempotency conflict or receipt already attached (RECEIPT_ALREADY_ATTACHED)"),
 					},
 				},
 			},
@@ -808,6 +809,93 @@ func buildOpenAPISpec() map[string]any {
 					"responses": map[string]any{
 						"200": map[string]any{"description": "Restored expense", "content": jsonContent("Expense")},
 						"404": errorResponse("Expense not found"),
+					},
+				},
+			},
+			"/api/v1/expenses/{id}/receipt": map[string]any{
+				"put": map[string]any{
+					"tags":        []string{"Expenses", "Receipts"},
+					"summary":     "Attach or replace a receipt photo on an expense of any split type",
+					"operationId": "setExpenseReceipt",
+					"security":    scopedSecurity(auth.ScopeWriteExpenses),
+					"parameters":  []map[string]any{{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"requestBody": map[string]any{
+						"required": true,
+						"content":  jsonContent("SetExpenseReceiptRequest"),
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Updated expense with attached receipt", "content": jsonContent("Expense")},
+						"400": errorResponse("Validation error"),
+						"403": errorResponse("Not a full group member or receipt belongs to another user"),
+						"404": errorResponse("Expense or receipt not found"),
+						"409": errorResponse("Receipt already attached (RECEIPT_ALREADY_ATTACHED) or stale expected_receipt_id (RECEIPT_CONFLICT)"),
+					},
+				},
+				"delete": map[string]any{
+					"tags":        []string{"Expenses", "Receipts"},
+					"summary":     "Remove an attached receipt photo from an expense of any split type",
+					"operationId": "deleteExpenseReceipt",
+					"security":    scopedSecurity(auth.ScopeWriteExpenses),
+					"parameters": []map[string]any{
+						{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}},
+						{"name": "expected_receipt_id", "in": "query", "required": false, "description": "Optional optimistic lock; returns 409 RECEIPT_CONFLICT unless current receipt ID matches", "schema": map[string]any{"type": "string"}},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Updated expense with receipt removed", "content": jsonContent("Expense")},
+						"403": errorResponse("Not a full group member"),
+						"404": errorResponse("Expense not found"),
+						"409": errorResponse("Stale expected_receipt_id (RECEIPT_CONFLICT)"),
+					},
+				},
+			},
+			"/api/v1/receipts": map[string]any{
+				"post": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Upload and store a receipt photo without running AI extraction or charging AI scan quotas",
+					"operationId": "uploadReceipt",
+					"security":    scopedSecurity(auth.ScopeWriteExpenses),
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"multipart/form-data": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"image"},
+									"properties": map[string]any{
+										"image": map[string]any{"type": "string", "format": "binary", "description": "JPEG, PNG, or WebP receipt image (max 5 MB)"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"201": map[string]any{"description": "Receipt photo stored", "content": jsonContent("UploadReceiptResponse")},
+						"400": errorResponse("Invalid image or multipart request"),
+						"413": errorResponse("Receipt image exceeds maximum upload size"),
+						"429": errorResponse("Rate limited"),
+					},
+				},
+			},
+			"/api/v1/receipts/{receiptId}/extract": map[string]any{
+				"post": map[string]any{
+					"tags":        []string{"Receipts"},
+					"summary":     "Run on-demand multimodal AI extraction on a stored receipt (serves cached extraction when already extracted)",
+					"operationId": "extractReceipt",
+					"security":    scopedSecurity(auth.ScopeWriteExpenses),
+					"parameters":  []map[string]any{{"name": "receiptId", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
+					"requestBody": map[string]any{
+						"required": false,
+						"content":  jsonContent("ExtractReceiptRequest"),
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Receipt extraction result (cached or newly extracted)", "content": jsonContent("ScanReceiptResponse")},
+						"400": errorResponse("Invalid request body"),
+						"403": errorResponse("Forbidden (unattached receipts are uploader-only; attached receipts require full group membership)"),
+						"404": errorResponse("Receipt or expense not found"),
+						"413": errorResponse("Request body or stored receipt exceeds maximum allowed size (BODY_TOO_LARGE)"),
+						"429": errorResponse("Rate limited or AI scan quota exceeded"),
+						"502": errorResponse("Receipt extraction provider failed"),
+						"503": errorResponse("Receipt scanning is not configured"),
 					},
 				},
 			},
@@ -944,7 +1032,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/v1/receipts/{receiptId}": map[string]any{
 				"get": map[string]any{
 					"tags":        []string{"Receipts"},
-					"summary":     "Download an uploaded receipt image (authorized via expense access, uploader, or group membership)",
+					"summary":     "Download an uploaded receipt image (strictly authorized via expense access when attached, or uploader ownership when unattached)",
 					"operationId": "getReceipt",
 					"security":    scopedSecurity(auth.ScopeReadGroups),
 					"parameters":  []map[string]any{{"name": "receiptId", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}},
@@ -1716,7 +1804,7 @@ func buildOpenAPISpec() map[string]any {
 							"additionalProperties": true,
 							"description": "Action-specific structured payload: " +
 								"`created` (full initial snapshot including optional fx_source, fx_rate_micros, and per-split input_value); " +
-								"`updated`/`bulk_updated` (only changed fields: title, expense_date, paid_amount, settle_amount, fx_source, fx_rate_micros, paid_by, split_type, split_scope, splits with share/input diffs, settle_currency, split_type_current, is_fx); " +
+								"`updated`/`bulk_updated` (only changed fields: title, expense_date, paid_amount, settle_amount, fx_source, fx_rate_micros, paid_by, split_type, split_scope, splits with share/input diffs, receipt added/replaced/removed, settle_currency, split_type_current, is_fx); " +
 								"`deleted` (`bulk`, `title`, `settle_amount_minor`, `settle_currency`); " +
 								"`restored` (`title`, `settle_amount_minor`, `settle_currency`); " +
 								"`backfilled` (`added_member_id`, `added_member_name`, `source`, `settle_currency`, `splits`); " +
@@ -2139,6 +2227,29 @@ func buildOpenAPISpec() map[string]any {
 						"confidence":               map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
 						"notes":                    map[string]any{"type": "string"},
 						"discrepancies":            map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/ReceiptDiscrepancy"}},
+					},
+				},
+				"UploadReceiptResponse": map[string]any{
+					"type":     "object",
+					"required": []string{"receipt_id", "image_url"},
+					"properties": map[string]any{
+						"receipt_id": map[string]any{"type": "string"},
+						"image_url":  map[string]any{"type": "string"},
+					},
+				},
+				"ExtractReceiptRequest": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"group_id": map[string]any{"type": "string", "description": "Optional group ID for fallback currency resolution"},
+						"currency": map[string]any{"type": "string", "description": "Optional ISO 4217 fallback currency code"},
+					},
+				},
+				"SetExpenseReceiptRequest": map[string]any{
+					"type":     "object",
+					"required": []string{"receipt_id"},
+					"properties": map[string]any{
+						"receipt_id":          map[string]any{"type": "string"},
+						"expected_receipt_id": map[string]any{"type": "string", "description": "Optional optimistic lock (\"\" expects no current receipt); returns 409 RECEIPT_CONFLICT on mismatch"},
 					},
 				},
 				"ScanReceiptResponse": map[string]any{
