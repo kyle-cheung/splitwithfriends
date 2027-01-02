@@ -3,6 +3,8 @@
   import ClaimSaveBar from './ClaimSaveBar.svelte';
   import Icon from './Icon.svelte';
   import ItemRoundsGrid, { type RoundsMember } from './ItemRoundsGrid.svelte';
+  import ReceiptLightbox from './ReceiptLightbox.svelte';
+  import ReceiptSlot from './ReceiptSlot.svelte';
   import { APIError, api } from '../api/client';
   import {
     formatMinor,
@@ -192,6 +194,9 @@
     onDeleteExpense?: () => Promise<void>;
     onSettleMember?: (memberId: string, amountMinor: number) => void;
     onNeedIdentity?: () => void;
+    canEditReceipt?: boolean;
+    receiptBusy?: boolean;
+    onReceiptSlotClick?: () => void;
   }
 
   let {
@@ -215,6 +220,9 @@
     onDeleteExpense,
     onSettleMember,
     onNeedIdentity,
+    canEditReceipt = false,
+    receiptBusy = false,
+    onReceiptSlotClick,
   }: Props = $props();
 
   // Derived currencies & summary helpers
@@ -388,10 +396,6 @@
   let taxInputEl = $state<HTMLInputElement | null>(null);
 
   let receiptLightboxOpen = $state(false);
-  useOverlay(() => ({
-    open: receiptLightboxOpen && Boolean(detail.receipt_id),
-    onClose: () => (receiptLightboxOpen = false),
-  }));
   const menuOverlay = useOverlay(() => ({
     open: menuOpen && showOverflowMenu,
     onClose: closeMenu,
@@ -720,7 +724,6 @@
   // Capture-phase Escape isolation
   let hasEscapeLayer = $derived(
     confirmingRemoval !== null ||
-    receiptLightboxOpen ||
       inlineAddItemId !== null ||
       pickerAddOpen ||
       picker !== null ||
@@ -734,14 +737,12 @@
     const handleKeydown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       // Leave it to whatever is on top, or to the expense's edit form while that hides these items.
-      if (document.querySelector('.modal-backdrop, [data-sheet-blocking]') || !rootEl?.offsetParent) return;
+      if (document.querySelector('.modal-backdrop, [data-sheet-blocking], [data-lightbox-open="true"]') || !rootEl?.offsetParent) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
       if (confirmingRemoval !== null) {
         confirmingRemoval = null;
-      } else if (receiptLightboxOpen) {
-        receiptLightboxOpen = false;
       } else if (inlineAddItemId !== null) {
         cancelInlineAdd();
       } else if (pickerAddOpen) {
@@ -1889,43 +1890,55 @@
         {/if}
       </div>
 
-      <div class="ei-total mono-num">
-        {formatMinor(detail.summary.total_minor, paidCurrency)}
-        {#if isForeignFx}
-          <span class="ei-total-fx">
-            ≈ {formatMinor(detail.summary.settle_total_minor, settleCurrency)}
-          </span>
-        {/if}
-      </div>
+      <div class="ei-head-body">
+        <div class="ei-head-info">
+          <div class="ei-total mono-num">
+            {formatMinor(detail.summary.total_minor, paidCurrency)}
+            {#if isForeignFx}
+              <span class="ei-total-fx">
+                ≈ {formatMinor(detail.summary.settle_total_minor, settleCurrency)}
+              </span>
+            {/if}
+          </div>
 
-      <div class="ei-meta">
-        <span>{formatExpenseDate(detail.expense.expense_date)}</span>
-        <span class="ei-dot-sep" aria-hidden="true">·</span>
-        <span class="ei-paid-by">
-          Paid by
-          {#if payer}
-            <span
-              class="ei-av ei-av-on ei-av-xs"
-              style={getMemberBadge(payer.id).style}
-              aria-hidden="true"
-            >
-              {getMemberBadge(payer.id).initials}
+          <div class="ei-meta">
+            <span>{formatExpenseDate(detail.expense.expense_date)}</span>
+            <span class="ei-dot-sep" aria-hidden="true">·</span>
+            <span class="ei-paid-by">
+              Paid by
+              {#if payer}
+                <span
+                  class="ei-av ei-av-on ei-av-xs"
+                  style={getMemberBadge(payer.id).style}
+                  aria-hidden="true"
+                >
+                  {getMemberBadge(payer.id).initials}
+                </span>
+                <span class="ei-payer-name">{payer.display_name}</span>
+              {:else}
+                <span class="ei-payer-name">Unknown</span>
+              {/if}
             </span>
-            <span class="ei-payer-name">{payer.display_name}</span>
-          {:else}
-            <span class="ei-payer-name">Unknown</span>
-          {/if}
-        </span>
-        {#if detail.has_receipt && detail.receipt_id}
-          <span class="ei-dot-sep" aria-hidden="true">·</span>
-          <button
-            type="button"
-            class="ei-receipt-link"
-            onclick={() => (receiptLightboxOpen = true)}
-          >
-            <Icon name="image" size={12} />
-            <span>Receipt</span>
-          </button>
+          </div>
+        </div>
+
+        {#if canEditReceipt || (detail.has_receipt && detail.receipt_id)}
+          <ReceiptSlot
+            receiptId={detail.has_receipt && detail.receipt_id ? detail.receipt_id : null}
+            uploading={receiptBusy}
+            variant="inspector"
+            ariaLabel={detail.has_receipt && detail.receipt_id
+              ? `View receipt for ${detail.expense.title}`
+              : `Add receipt to ${detail.expense.title}`}
+            title={detail.has_receipt && detail.receipt_id ? 'View receipt' : 'Add receipt'}
+            onclick={() => {
+              if (onReceiptSlotClick) {
+                onReceiptSlotClick();
+              } else if (detail.has_receipt && detail.receipt_id) {
+                receiptLightboxOpen = true;
+              }
+            }}
+          />
         {/if}
       </div>
 
@@ -3223,39 +3236,13 @@
 {/if}
 
 <!-- Receipt Lightbox -->
-{#if receiptLightboxOpen && detail.receipt_id}
-  <div
-    {@attach portal}
-    class="ei-lightbox-backdrop"
-    data-lightbox-open="true"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Receipt photo"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) receiptLightboxOpen = false;
-    }}
-    onkeydown={(e) => {
-      if (e.key === 'Escape') receiptLightboxOpen = false;
-    }}
-  >
-    <div class="ei-lightbox-frame">
-      <button
-        type="button"
-        class="ei-lightbox-close"
-        aria-label="Close receipt preview"
-        onclick={() => (receiptLightboxOpen = false)}
-      >
-        <Icon name="x" size={16} />
-      </button>
-      <img
-        src={api.receipts.getImageUrl(detail.receipt_id)}
-        alt="Receipt for {detail.expense.title}"
-        class="ei-lightbox-img"
-      />
-    </div>
-  </div>
-{/if}
+<ReceiptLightbox
+  open={receiptLightboxOpen && Boolean(detail.receipt_id)}
+  src={detail.receipt_id ? api.receipts.getImageUrl(detail.receipt_id) : null}
+  alt={`Receipt for ${detail.expense.title}`}
+  title={detail.expense.title}
+  onClose={() => (receiptLightboxOpen = false)}
+/>
 
 <style>
   .ei-sheet {
@@ -3322,6 +3309,19 @@
     flex-wrap: wrap;
   }
 
+  .ei-head-body {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 6px;
+  }
+
+  .ei-head-info {
+    min-width: 0;
+    flex: 1;
+  }
+
   .ei-total-fx {
     font-size: 12.5px;
     font-weight: 500;
@@ -3351,22 +3351,6 @@
   .ei-payer-name {
     color: var(--ink-primary);
     font-weight: 500;
-  }
-
-  .ei-receipt-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12px;
-    color: var(--ink-secondary);
-    padding: 1px 6px;
-    border-radius: var(--radius-xs);
-    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast);
-  }
-
-  .ei-receipt-link:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
   }
 
   /* ---------- Buttons ---------- */
@@ -5033,54 +5017,6 @@
     padding: 0 12px;
     min-width: 0;
     flex: 1;
-  }
-
-  /* ---------- Receipt Lightbox ---------- */
-  :global(.ei-lightbox-backdrop) {
-    position: fixed;
-    inset: 0;
-    z-index: var(--z-popover);
-    background: rgba(15, 23, 42, 0.72);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-  }
-
-  .ei-lightbox-frame {
-    position: relative;
-    max-width: min(92vw, 680px);
-    max-height: 88vh;
-    border-radius: 12px;
-    overflow: hidden;
-    background: var(--bg-canvas);
-    box-shadow: var(--shadow-modal);
-  }
-
-  .ei-lightbox-close {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: rgba(17, 24, 39, 0.72);
-    color: #ffffff;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .ei-lightbox-close:hover {
-    background: rgba(17, 24, 39, 0.9);
-  }
-
-  .ei-lightbox-img {
-    display: block;
-    max-width: 100%;
-    max-height: 88vh;
-    object-fit: contain;
   }
 
   @media (max-width: 767px) {

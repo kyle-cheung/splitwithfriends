@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"log/slog"
 	"mime/multipart"
@@ -16,6 +17,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kyle-cheung/splitwithfriends/internal/auth"
@@ -1431,5 +1433,664 @@ func TestHardeningB1_F26_ReceiptCreateExpenseScopeCheck(t *testing.T) {
 	})
 	if recOK.Code != http.StatusCreated {
 		t.Fatalf("expected 201 with write:expenses + manage:groups, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+}
+
+type countingMockExtractor struct {
+	inner receipt.Extractor
+	calls atomic.Int64
+}
+
+func (c *countingMockExtractor) ProviderName() string {
+	return c.inner.ProviderName()
+}
+
+func (c *countingMockExtractor) Extract(ctx context.Context, imageBytes []byte, contentType string) (*receipt.RawExtraction, error) {
+	c.calls.Add(1)
+	return c.inner.Extract(ctx, imageBytes, contentType)
+}
+
+func TestReceiptRawUploadAndOnDemandExtract(t *testing.T) {
+	pngBytes := makeTestPNGBytes(t)
+
+	// 1. Raw upload works when AI provider is unconfigured (nil extractor) and rejects invalid/oversized payloads.
+	unconfEnv := newItemizedTestEnv(t, nil, 512)
+	aliceUnconf := unconfEnv.registerUser(t, "Alice", "alice-raw-unconf@example.com", "", "")
+	upRec := doMultipartUpload(t, unconfEnv.handler, "/api/v1/receipts", "image", "r.png", pngBytes, nil, aliceUnconf.headers(), aliceUnconf.cookie)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 from raw upload with nil extractor, got %d: %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp uploadReceiptResponse
+	if err := json.Unmarshal(upRec.Body.Bytes(), &upResp); err != nil {
+		t.Fatalf("decode upload response: %v", err)
+	}
+	if upResp.ReceiptID == "" || upResp.ImageURL != "/api/v1/receipts/"+upResp.ReceiptID+"/image" {
+		t.Fatalf("unexpected upload response: %+v", upResp)
+	}
+
+	// Unconfigured extract returns 503 RECEIPT_SCAN_UNAVAILABLE.
+	extractUnconf := doJSONReq(t, unconfEnv.handler, http.MethodPost, "/api/v1/receipts/"+upResp.ReceiptID+"/extract", nil, aliceUnconf.headers(), aliceUnconf.cookie)
+	if extractUnconf.Code != http.StatusServiceUnavailable || !strings.Contains(extractUnconf.Body.String(), "RECEIPT_SCAN_UNAVAILABLE") {
+		t.Fatalf("expected 503 RECEIPT_SCAN_UNAVAILABLE, got %d: %s", extractUnconf.Code, extractUnconf.Body.String())
+	}
+
+	badRec := doMultipartUpload(t, unconfEnv.handler, "/api/v1/receipts", "image", "bad.txt", []byte("not-an-image"), nil, aliceUnconf.headers(), aliceUnconf.cookie)
+	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "INVALID_IMAGE") {
+		t.Fatalf("expected 400 INVALID_IMAGE, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+	bigRec := doMultipartUpload(t, unconfEnv.handler, "/api/v1/receipts", "image", "big.png", bytes.Repeat([]byte{0x89}, 1024), nil, aliceUnconf.headers(), aliceUnconf.cookie)
+	if bigRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(bigRec.Body.String(), "BODY_TOO_LARGE") {
+		t.Fatalf("expected 413 BODY_TOO_LARGE, got %d: %s", bigRec.Code, bigRec.Body.String())
+	}
+
+	// 2. Raw uploads do NOT consume AI scan quota; on-demand extract caches extraction_json and enforces authz.
+	st, err := store.Open(filepath.Join(t.TempDir(), "extract_quota_test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	countingExt := &countingMockExtractor{inner: receipt.NewMockExtractor()}
+	cfg := config.Config{
+		AppEnv:                "test",
+		BaseURL:               "https://split.example.com",
+		ReceiptMaxUploadBytes: 2 * 1024 * 1024,
+		ReceiptUserDailyLimit: 1, // Strict 1 AI extraction per user per day
+	}
+	env := &itemizedTestEnv{
+		st:      st,
+		authSvc: auth.NewService(st),
+		handler: NewRouterWithReceiptService(st, cfg, nil, receipt.NewService(countingExt, cfg.ReceiptMaxUploadBytes)),
+	}
+
+	alice := env.registerUser(t, "Alice", "alice-ext@example.com", "", "")
+	bob := env.registerUser(t, "Bob", "bob-ext@example.com", "", "")
+	guest := env.registerUser(t, "Guest", "guest-ext@example.com", "", "")
+	outsider := env.registerUser(t, "Outsider", "outsider-ext@example.com", "", "")
+
+	grp := env.createGroup(t, alice, "Tokyo Trip", "JPY", []string{"Guest Seat"})
+	invRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/invites", nil, nil, alice.cookie)
+	var inv struct {
+		InviteToken string `json:"invite_token"`
+	}
+	_ = json.Unmarshal(invRec.Body.Bytes(), &inv)
+	if joinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/join/"+inv.InviteToken, map[string]any{"display_name": "Bob"}, bob.headers(), bob.cookie); joinRec.Code != http.StatusOK {
+		t.Fatalf("bob join failed (%d): %s", joinRec.Code, joinRec.Body.String())
+	}
+
+	// Two raw uploads succeed despite ReceiptUserDailyLimit=1 (raw upload consumes 0 AI quota).
+	raw1Rec := doMultipartUpload(t, env.handler, "/api/v1/receipts", "image", "r1.png", pngBytes, nil, alice.headers(), alice.cookie)
+	raw2Rec := doMultipartUpload(t, env.handler, "/api/v1/receipts", "image", "r2.png", pngBytes, nil, alice.headers(), alice.cookie)
+	if raw1Rec.Code != http.StatusCreated || raw2Rec.Code != http.StatusCreated {
+		t.Fatalf("expected both raw uploads to succeed without hitting AI quota, got %d and %d", raw1Rec.Code, raw2Rec.Code)
+	}
+	var raw1, raw2 uploadReceiptResponse
+	_ = json.Unmarshal(raw1Rec.Body.Bytes(), &raw1)
+	_ = json.Unmarshal(raw2Rec.Body.Bytes(), &raw2)
+
+	// Unattached raw upload is uploader-only for both image download and extract.
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+raw1.ReceiptID+"/image", nil, nil, alice.cookie); r.Code != http.StatusOK {
+		t.Fatalf("uploader expected 200 on unattached receipt image, got %d", r.Code)
+	}
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+raw1.ReceiptID+"/image", nil, nil, bob.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("same-group non-uploader expected 403 on unattached receipt image, got %d", r.Code)
+	}
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw1.ReceiptID+"/extract", nil, bob.headers(), bob.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("non-uploader expected 403 on unattached receipt extract, got %d", r.Code)
+	}
+
+	// First extract (with empty body) succeeds and calls extractor exactly once.
+	ext1 := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw1.ReceiptID+"/extract", nil, alice.headers(), alice.cookie)
+	if ext1.Code != http.StatusOK {
+		t.Fatalf("first extract failed (%d): %s", ext1.Code, ext1.Body.String())
+	}
+	if countingExt.calls.Load() != 1 {
+		t.Fatalf("expected 1 extractor call, got %d", countingExt.calls.Load())
+	}
+	var extResp1 scanReceiptResponse
+	_ = json.Unmarshal(ext1.Body.Bytes(), &extResp1)
+	if extResp1.ReceiptID != raw1.ReceiptID || extResp1.Extraction == nil || extResp1.Extraction.Merchant == "" {
+		t.Fatalf("unexpected extract response: %+v", extResp1)
+	}
+
+	// Second extract on raw1 hits cache: returns 200, does NOT call extractor again, and does NOT trigger 429 quota limit.
+	ext1Cached := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw1.ReceiptID+"/extract", map[string]any{"currency": "CAD"}, alice.headers(), alice.cookie)
+	if ext1Cached.Code != http.StatusOK {
+		t.Fatalf("cached extract expected 200 despite daily limit=1, got %d: %s", ext1Cached.Code, ext1Cached.Body.String())
+	}
+	if countingExt.calls.Load() != 1 {
+		t.Fatalf("expected cached extract not to invoke AI provider, got %d calls", countingExt.calls.Load())
+	}
+
+	// Extracting a different uncached receipt (raw2) by Alice hits Alice's daily quota (1/day -> 429).
+	ext2Limited := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw2.ReceiptID+"/extract", nil, alice.headers(), alice.cookie)
+	if ext2Limited.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 RATE_LIMITED on second uncached extract for Alice, got %d: %s", ext2Limited.Code, ext2Limited.Body.String())
+	}
+
+	// Attach raw2 to an itemized expense and share it with an expense_only guest.
+	itemExpRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/expenses/itemized", map[string]any{
+		"title":      "Izakaya",
+		"receipt_id": raw2.ReceiptID,
+		"items": []map[string]any{
+			{"description": "Yakitori", "quantity": 1, "amount_minor": 1500},
+		},
+	}, alice.headers(), alice.cookie)
+	if itemExpRec.Code != http.StatusCreated {
+		t.Fatalf("create itemized with raw2 failed (%d): %s", itemExpRec.Code, itemExpRec.Body.String())
+	}
+	var itemDetail itemizedDetailResponse
+	_ = json.Unmarshal(itemExpRec.Body.Bytes(), &itemDetail)
+	shareRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+itemDetail.Expense.ID+"/share-link", map[string]any{}, alice.headers(), alice.cookie)
+	var shareResp struct {
+		ShareToken string `json:"share_token"`
+	}
+	_ = json.Unmarshal(shareRec.Body.Bytes(), &shareResp)
+	guestSeatID := memberIDByName(t, grp.Members, "Guest Seat")
+	if gjRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+shareResp.ShareToken+"/join", map[string]any{"member_id": guestSeatID}, guest.headers(), guest.cookie); gjRec.Code != http.StatusOK {
+		t.Fatalf("guest join failed (%d): %s", gjRec.Code, gjRec.Body.String())
+	}
+
+	// Expense-only guest and outsider are BOTH forbidden from triggering AI extract on attached raw2.
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw2.ReceiptID+"/extract", nil, guest.headers(), guest.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for expense_only guest triggering extract, got %d: %s", r.Code, r.Body.String())
+	}
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw2.ReceiptID+"/extract", nil, outsider.headers(), outsider.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for outsider triggering extract, got %d: %s", r.Code, r.Body.String())
+	}
+	if countingExt.calls.Load() != 1 {
+		t.Fatalf("unauthorized extract attempts must not call AI provider, got %d calls", countingExt.calls.Load())
+	}
+
+	// Full group member Bob CAN extract attached raw2 (and uses his own fresh quota).
+	bobExt := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw2.ReceiptID+"/extract", nil, bob.headers(), bob.cookie)
+	if bobExt.Code != http.StatusOK {
+		t.Fatalf("full group member Bob expected 200 on attached receipt extract, got %d: %s", bobExt.Code, bobExt.Body.String())
+	}
+	if countingExt.calls.Load() != 2 {
+		t.Fatalf("expected 2 total extractor calls, got %d", countingExt.calls.Load())
+	}
+}
+
+func TestAllSplitTypesExpenseReceiptAttachReplaceRemoveAndAuthz(t *testing.T) {
+	env := newItemizedTestEnv(t, receipt.NewMockExtractor(), 2*1024*1024)
+	pngBytes := makeTestPNGBytes(t)
+
+	alice := env.registerUser(t, "Alice", "alice-all@example.com", "", "")
+	bob := env.registerUser(t, "Bob", "bob-all@example.com", "", "")
+	guest := env.registerUser(t, "Guest", "guest-all@example.com", "", "")
+	outsider := env.registerUser(t, "Outsider", "outsider-all@example.com", "", "")
+
+	grp := env.createGroup(t, alice, "Road Trip", "USD", nil)
+	invRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/invites", nil, nil, alice.cookie)
+	var inv struct {
+		InviteToken string `json:"invite_token"`
+	}
+	_ = json.Unmarshal(invRec.Body.Bytes(), &inv)
+	if joinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/join/"+inv.InviteToken, map[string]any{"display_name": "Bob"}, bob.headers(), bob.cookie); joinRec.Code != http.StatusOK {
+		t.Fatalf("bob join failed (%d): %s", joinRec.Code, joinRec.Body.String())
+	}
+
+	grpGetRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID, nil, nil, alice.cookie)
+	var fullGrp groupDTO
+	_ = json.Unmarshal(grpGetRec.Body.Bytes(), &fullGrp)
+	aliceMemID := memberIDByName(t, fullGrp.Members, "Alice")
+	bobMemID := memberIDByName(t, fullGrp.Members, "Bob")
+
+	uploadFor := func(u testSessionUser) string {
+		t.Helper()
+		rec := doMultipartUpload(t, env.handler, "/api/v1/receipts", "image", "r.png", pngBytes, nil, u.headers(), u.cookie)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("upload receipt failed (%d): %s", rec.Code, rec.Body.String())
+		}
+		var resp uploadReceiptResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return resp.ReceiptID
+	}
+
+	// 1. Attach receipts during POST /groups/{id}/expenses for equal, exact, and percentage split types.
+	equalRcp := uploadFor(alice)
+	exactRcp := uploadFor(alice)
+	pctRcp := uploadFor(alice)
+
+	createCases := []struct {
+		name    string
+		payload map[string]any
+		rcpID   string
+	}{
+		{
+			name: "equal",
+			payload: map[string]any{
+				"title":             "Gas Station",
+				"paid_amount_minor": 4000,
+				"split_type":        "equal",
+				"receipt_id":        equalRcp,
+			},
+			rcpID: equalRcp,
+		},
+		{
+			name: "exact",
+			payload: map[string]any{
+				"title":             "Snacks",
+				"paid_amount_minor": 3000,
+				"split_type":        "exact",
+				"receipt_id":        exactRcp,
+				"splits": []map[string]any{
+					{"member_id": aliceMemID, "input_value_minor": 1000},
+					{"member_id": bobMemID, "input_value_minor": 2000},
+				},
+			},
+			rcpID: exactRcp,
+		},
+		{
+			name: "percentage",
+			payload: map[string]any{
+				"title":             "Hotel",
+				"paid_amount_minor": 10000,
+				"split_type":        "percentage",
+				"receipt_id":        pctRcp,
+				"splits": []map[string]any{
+					{"member_id": aliceMemID, "input_value_minor": 6000},
+					{"member_id": bobMemID, "input_value_minor": 4000},
+				},
+			},
+			rcpID: pctRcp,
+		},
+	}
+
+	createdByType := make(map[string]expenseResponse, len(createCases))
+	for _, tc := range createCases {
+		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/expenses", tc.payload, alice.headers(), alice.cookie)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s expense with receipt failed (%d): %s", tc.name, rec.Code, rec.Body.String())
+		}
+		var exp expenseResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &exp)
+		if exp.ReceiptID == nil || *exp.ReceiptID != tc.rcpID {
+			t.Fatalf("%s create response expected receipt_id=%s, got %v", tc.name, tc.rcpID, exp.ReceiptID)
+		}
+		createdByType[tc.name] = exp
+
+		// Verify GET /expenses/{id} emits receipt_id.
+		getRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+exp.ID, nil, nil, bob.cookie)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("get %s expense failed (%d): %s", tc.name, getRec.Code, getRec.Body.String())
+		}
+		var got expenseResponse
+		_ = json.Unmarshal(getRec.Body.Bytes(), &got)
+		if got.ReceiptID == nil || *got.ReceiptID != tc.rcpID {
+			t.Fatalf("%s GET /expenses/{id} expected receipt_id=%s, got %v", tc.name, tc.rcpID, got.ReceiptID)
+		}
+	}
+
+	// Verify GET /groups/{id}/expenses and GET /groups/{id}/snapshot emit receipt_id for all non-itemized expenses.
+	listRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/expenses", nil, nil, alice.cookie)
+	var listResp struct {
+		Expenses []expenseResponse `json:"expenses"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	listByID := make(map[string]expenseResponse)
+	for _, e := range listResp.Expenses {
+		listByID[e.ID] = e
+	}
+	for _, tc := range createCases {
+		id := createdByType[tc.name].ID
+		if listByID[id].ReceiptID == nil || *listByID[id].ReceiptID != tc.rcpID {
+			t.Fatalf("list expenses missing receipt_id for %s: %+v", tc.name, listByID[id])
+		}
+	}
+
+	snapRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/snapshot", nil, nil, alice.cookie)
+	if snapRec.Code != http.StatusOK {
+		t.Fatalf("snapshot failed (%d): %s", snapRec.Code, snapRec.Body.String())
+	}
+	var snapResp struct {
+		Expenses []expenseResponse `json:"expenses"`
+	}
+	_ = json.Unmarshal(snapRec.Body.Bytes(), &snapResp)
+	snapByID := make(map[string]expenseResponse)
+	for _, e := range snapResp.Expenses {
+		snapByID[e.ID] = e
+	}
+	for _, tc := range createCases {
+		id := createdByType[tc.name].ID
+		if snapByID[id].ReceiptID == nil || *snapByID[id].ReceiptID != tc.rcpID {
+			t.Fatalf("snapshot missing receipt_id for %s: %+v", tc.name, snapByID[id])
+		}
+	}
+
+	// Reject cross-expense theft (409), another user's receipt (403), and missing receipt (404) on POST /expenses.
+	bobRcp := uploadFor(bob)
+	for _, errCase := range []struct {
+		name     string
+		rcpID    string
+		wantCode int
+		wantErr  string
+	}{
+		{"already_attached", equalRcp, http.StatusConflict, "RECEIPT_ALREADY_ATTACHED"},
+		{"other_users_receipt", bobRcp, http.StatusForbidden, "FORBIDDEN"},
+		{"not_found", "rcp_does_not_exist", http.StatusNotFound, "RECEIPT_NOT_FOUND"},
+	} {
+		rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/expenses", map[string]any{
+			"title":             "Bad Receipt " + errCase.name,
+			"paid_amount_minor": 1000,
+			"split_type":        "equal",
+			"receipt_id":        errCase.rcpID,
+		}, alice.headers(), alice.cookie)
+		if rec.Code != errCase.wantCode || !strings.Contains(rec.Body.String(), errCase.wantErr) {
+			t.Fatalf("%s: expected %d %s, got %d: %s", errCase.name, errCase.wantCode, errCase.wantErr, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. PUT & DELETE /api/v1/expenses/{id}/receipt: attach, replace, remove, audit history, untouched balances, authz.
+	plainRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/expenses", map[string]any{
+		"title":             "Tolls",
+		"paid_amount_minor": 2000,
+		"split_type":        "equal",
+	}, alice.headers(), alice.cookie)
+	if plainRec.Code != http.StatusCreated {
+		t.Fatalf("create plain expense failed (%d): %s", plainRec.Code, plainRec.Body.String())
+	}
+	var plainExp expenseResponse
+	_ = json.Unmarshal(plainRec.Body.Bytes(), &plainExp)
+
+	balancesBefore := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/balances", nil, nil, alice.cookie).Body.String()
+
+	// Empty receipt_id -> 400.
+	if r := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+plainExp.ID+"/receipt", map[string]any{"receipt_id": "   "}, alice.headers(), alice.cookie); r.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for blank receipt_id, got %d", r.Code)
+	}
+	// Cross-expense theft -> 409, another user's receipt -> 403.
+	if r := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+plainExp.ID+"/receipt", map[string]any{"receipt_id": equalRcp}, alice.headers(), alice.cookie); r.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on PUT cross-expense receipt, got %d", r.Code)
+	}
+	if r := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+plainExp.ID+"/receipt", map[string]any{"receipt_id": bobRcp}, alice.headers(), alice.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on PUT another user's receipt, got %d", r.Code)
+	}
+
+	rcpA := uploadFor(alice)
+	rcpB := uploadFor(alice)
+
+	putAdd := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+plainExp.ID+"/receipt", map[string]any{"receipt_id": rcpA}, alice.headers(), alice.cookie)
+	if putAdd.Code != http.StatusOK {
+		t.Fatalf("PUT add receipt failed (%d): %s", putAdd.Code, putAdd.Body.String())
+	}
+	var afterAdd expenseResponse
+	_ = json.Unmarshal(putAdd.Body.Bytes(), &afterAdd)
+	if afterAdd.ReceiptID == nil || *afterAdd.ReceiptID != rcpA {
+		t.Fatalf("expected receipt_id=%s after PUT add, got %v", rcpA, afterAdd.ReceiptID)
+	}
+
+	putReplace := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+plainExp.ID+"/receipt", map[string]any{"receipt_id": rcpB}, alice.headers(), alice.cookie)
+	if putReplace.Code != http.StatusOK {
+		t.Fatalf("PUT replace receipt failed (%d): %s", putReplace.Code, putReplace.Body.String())
+	}
+	var afterReplace expenseResponse
+	_ = json.Unmarshal(putReplace.Body.Bytes(), &afterReplace)
+	if afterReplace.ReceiptID == nil || *afterReplace.ReceiptID != rcpB {
+		t.Fatalf("expected receipt_id=%s after PUT replace, got %v", rcpB, afterReplace.ReceiptID)
+	}
+
+	delRec := doJSONReq(t, env.handler, http.MethodDelete, "/api/v1/expenses/"+plainExp.ID+"/receipt", nil, bob.headers(), bob.cookie)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE receipt by group member Bob failed (%d): %s", delRec.Code, delRec.Body.String())
+	}
+	var afterDel expenseResponse
+	_ = json.Unmarshal(delRec.Body.Bytes(), &afterDel)
+	if afterDel.ReceiptID != nil {
+		t.Fatalf("expected nil receipt_id after DELETE, got %v", *afterDel.ReceiptID)
+	}
+	if !reflect.DeepEqual(plainExp.Splits, afterDel.Splits) {
+		t.Fatalf("expected splits unchanged by receipt attach/replace/delete: before=%+v after=%+v", plainExp.Splits, afterDel.Splits)
+	}
+	balancesAfter := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/balances", nil, nil, alice.cookie).Body.String()
+	if balancesBefore != balancesAfter {
+		t.Fatalf("expected group balances unchanged by receipt mutations")
+	}
+
+	// Verify audit history has added, replaced, removed and never leaks receipt IDs.
+	histRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+grp.ID+"/expenses/"+plainExp.ID+"/history", nil, nil, alice.cookie)
+	if histRec.Code != http.StatusOK {
+		t.Fatalf("get history failed (%d): %s", histRec.Code, histRec.Body.String())
+	}
+	if strings.Contains(histRec.Body.String(), rcpA) || strings.Contains(histRec.Body.String(), rcpB) {
+		t.Fatalf("audit history must never leak receipt IDs: %s", histRec.Body.String())
+	}
+	var histResp struct {
+		Events []domain.ExpenseAuditEvent `json:"events"`
+	}
+	_ = json.Unmarshal(histRec.Body.Bytes(), &histResp)
+	if len(histResp.Events) != 4 {
+		t.Fatalf("expected 4 history events, got %d", len(histResp.Events))
+	}
+	for i, want := range []string{"removed", "replaced", "added"} {
+		var ch map[string]any
+		_ = json.Unmarshal(histResp.Events[i].Changes, &ch)
+		if histResp.Events[i].Action != domain.AuditActionUpdated || ch["receipt"] != want {
+			t.Fatalf("history event %d got action=%s changes=%s, want updated receipt=%s", i, histResp.Events[i].Action, string(histResp.Events[i].Changes), want)
+		}
+	}
+
+	// 3. Create shared itemized expense to verify guest and outsider are rejected on PUT/DELETE receipt,
+	//    and to test tightened GetReceiptImage authorization.
+	itemRcp := uploadFor(alice)
+	itemRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/expenses/itemized", map[string]any{
+		"title":      "Dinner",
+		"receipt_id": itemRcp,
+		"items":      []map[string]any{{"description": "Pasta", "quantity": 1, "amount_minor": 2000}},
+	}, alice.headers(), alice.cookie)
+	var itemDetail itemizedDetailResponse
+	_ = json.Unmarshal(itemRec.Body.Bytes(), &itemDetail)
+	shareRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/expenses/"+itemDetail.Expense.ID+"/share-link", map[string]any{}, alice.headers(), alice.cookie)
+	var share struct {
+		ShareToken string `json:"share_token"`
+	}
+	_ = json.Unmarshal(shareRec.Body.Bytes(), &share)
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+share.ShareToken+"/join", map[string]any{"display_name": "Guest"}, guest.headers(), guest.cookie); r.Code != http.StatusOK {
+		t.Fatalf("guest join failed (%d): %s", r.Code, r.Body.String())
+	}
+
+	guestRcp := uploadFor(guest)
+	outsiderRcp := uploadFor(outsider)
+	for _, tc := range []struct {
+		name   string
+		method string
+		body   any
+		user   testSessionUser
+	}{
+		{"guest_put", http.MethodPut, map[string]any{"receipt_id": guestRcp}, guest},
+		{"guest_delete", http.MethodDelete, nil, guest},
+		{"outsider_put", http.MethodPut, map[string]any{"receipt_id": outsiderRcp}, outsider},
+		{"outsider_delete", http.MethodDelete, nil, outsider},
+	} {
+		rec := doJSONReq(t, env.handler, tc.method, "/api/v1/expenses/"+itemDetail.Expense.ID+"/receipt", tc.body, tc.user.headers(), tc.user.cookie)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403 FORBIDDEN, got %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Tightened GetReceiptImage authorization:
+	// (a) Unattached scanned receipt with group_id is STILL uploader-only (other group members get 403).
+	scanDraftRec := doMultipartUpload(t, env.handler, "/api/v1/receipts/scan", "image", "draft.png", pngBytes, map[string]string{"group_id": grp.ID}, alice.headers(), alice.cookie)
+	if scanDraftRec.Code != http.StatusOK {
+		t.Fatalf("scan draft failed (%d): %s", scanDraftRec.Code, scanDraftRec.Body.String())
+	}
+	var scanDraft scanReceiptResponse
+	_ = json.Unmarshal(scanDraftRec.Body.Bytes(), &scanDraft)
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+scanDraft.ReceiptID+"/image", nil, nil, alice.cookie); r.Code != http.StatusOK {
+		t.Fatalf("uploader expected 200 on unattached scanned draft, got %d", r.Code)
+	}
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+scanDraft.ReceiptID+"/image", nil, nil, bob.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("other group member expected 403 on unattached scanned draft, got %d", r.Code)
+	}
+
+	// (b) Attached receipt is readable by group member and granted guest, but NOT after soft-delete (even for uploader!).
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+itemRcp+"/image", nil, nil, bob.cookie); r.Code != http.StatusOK {
+		t.Fatalf("group member expected 200 on attached receipt, got %d", r.Code)
+	}
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+itemRcp+"/image", nil, nil, guest.cookie); r.Code != http.StatusOK {
+		t.Fatalf("granted guest expected 200 on attached receipt, got %d", r.Code)
+	}
+	if r := doJSONReq(t, env.handler, http.MethodDelete, "/api/v1/expenses/"+itemDetail.Expense.ID, nil, alice.headers(), alice.cookie); r.Code != http.StatusNoContent {
+		t.Fatalf("soft-delete expense failed (%d): %s", r.Code, r.Body.String())
+	}
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+itemRcp+"/image", nil, nil, alice.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 even for original uploader after expense soft-delete, got %d", r.Code)
+	}
+
+	// (c) Attached receipt is NOT readable by original uploader after uploader is removed from the group.
+	bobAttachedRcp := uploadFor(bob)
+	bobExpRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/expenses", map[string]any{
+		"title":             "Bob Parking",
+		"paid_amount_minor": 1200,
+		"paid_by_member_id": aliceMemID,
+		"split_type":        "equal",
+		"splits":            []map[string]any{{"member_id": aliceMemID}},
+		"receipt_id":        bobAttachedRcp,
+	}, bob.headers(), bob.cookie)
+	if bobExpRec.Code != http.StatusCreated {
+		t.Fatalf("create bobExp failed (%d): %s", bobExpRec.Code, bobExpRec.Body.String())
+	}
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+bobAttachedRcp+"/image", nil, nil, bob.cookie); r.Code != http.StatusOK {
+		t.Fatalf("bob expected 200 while still a group member, got %d", r.Code)
+	}
+	// Remove Bob from the group (via seat release or member removal; release unclaims Bob's user_id).
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/members/"+bobMemID+"/release", nil, alice.headers(), alice.cookie); r.Code != http.StatusOK {
+		t.Fatalf("release Bob seat failed (%d): %s", r.Code, r.Body.String())
+	}
+	if r := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+bobAttachedRcp+"/image", nil, nil, bob.cookie); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for removed member even though he uploaded the attached receipt, got %d", r.Code)
+	}
+}
+
+type staticRawExtractor struct {
+	raw   *receipt.RawExtraction
+	calls atomic.Int32
+}
+
+func (s *staticRawExtractor) ProviderName() string { return "mock" }
+func (s *staticRawExtractor) Extract(_ context.Context, _ []byte, _ string) (*receipt.RawExtraction, error) {
+	s.calls.Add(1)
+	cp := *s.raw
+	return &cp, nil
+}
+
+func TestReceiptReviewHardeningInvariants(t *testing.T) {
+	ext := &staticRawExtractor{
+		raw: &receipt.RawExtraction{
+			Merchant:   "Bistro",
+			Currency:   "", // ambiguous currency -> depends on fallback currency precision
+			Subtotal:   "12.50",
+			Total:      "12.50",
+			Confidence: receipt.ConfidenceHigh,
+			Items: []receipt.RawLineItem{
+				{Description: "Latte", Quantity: "1", TotalPrice: "12.50"},
+			},
+		},
+	}
+	env := newItemizedTestEnv(t, ext, 2*1024*1024)
+	alice := env.registerUser(t, "Alice", "alice-hardening@example.com", "", "")
+	grp := env.createGroup(t, alice, "Hardening Group", "USD", nil)
+
+	// 1. Server-side JPEG EXIF (APP1) stripping on POST /api/v1/receipts.
+	var jpegBuf bytes.Buffer
+	if err := jpeg.Encode(&jpegBuf, image.NewRGBA(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	baseJPEG := jpegBuf.Bytes()
+	// Inject a synthetic APP1 (0xFFE1) EXIF payload right after SOI (0xFFD8).
+	exifPayload := []byte("Exif\x00\x00SECRET_GPS_COORDS")
+	app1Seg := make([]byte, 4+len(exifPayload))
+	app1Seg[0], app1Seg[1] = 0xFF, 0xE1
+	app1Seg[2], app1Seg[3] = byte((len(exifPayload)+2)>>8), byte((len(exifPayload)+2)&0xFF)
+	copy(app1Seg[4:], exifPayload)
+	jpegWithExif := append(append([]byte{}, baseJPEG[:2]...), app1Seg...)
+	jpegWithExif = append(jpegWithExif, baseJPEG[2:]...)
+
+	upRec := doMultipartUpload(t, env.handler, "/api/v1/receipts", "image", "exif.jpg", jpegWithExif, nil, alice.headers(), alice.cookie)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("upload jpeg with exif failed (%d): %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp uploadReceiptResponse
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+
+	imgRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/receipts/"+upResp.ReceiptID+"/image", nil, nil, alice.cookie)
+	if imgRec.Code != http.StatusOK {
+		t.Fatalf("download uploaded jpeg failed (%d)", imgRec.Code)
+	}
+	if bytes.Contains(imgRec.Body.Bytes(), []byte("SECRET_GPS_COORDS")) {
+		t.Fatalf("expected server to strip JPEG APP1 EXIF metadata on upload")
+	}
+
+	// 2. Cached extraction re-reconciles raw extraction using current fallback currency (JPY -> USD) without a second AI call.
+	jpyExtRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+upResp.ReceiptID+"/extract", map[string]any{"currency": "JPY"}, alice.headers(), alice.cookie)
+	if jpyExtRec.Code != http.StatusOK {
+		t.Fatalf("JPY extract failed (%d): %s", jpyExtRec.Code, jpyExtRec.Body.String())
+	}
+	usdExtRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+upResp.ReceiptID+"/extract", map[string]any{"currency": "USD"}, alice.headers(), alice.cookie)
+	if usdExtRec.Code != http.StatusOK {
+		t.Fatalf("USD cached extract failed (%d): %s", usdExtRec.Code, usdExtRec.Body.String())
+	}
+	if ext.calls.Load() != 1 {
+		t.Fatalf("expected cached extract to reuse raw extraction without a second AI call, got %d calls", ext.calls.Load())
+	}
+	var usdResp scanReceiptResponse
+	_ = json.Unmarshal(usdExtRec.Body.Bytes(), &usdResp)
+	if usdResp.Extraction == nil || usdResp.Extraction.Currency != "USD" || len(usdResp.Extraction.Items) != 1 || usdResp.Extraction.Items[0].AmountMinor != 1250 {
+		t.Fatalf("expected USD re-reconciled amount 1250 minor units, got %+v", usdResp.Extraction)
+	}
+
+	// 3. Optimistic lock (expected_receipt_id) prevents stale PUT / DELETE Undo from clobbering a newer receipt.
+	expRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+grp.ID+"/expenses", map[string]any{
+		"title":             "Coffee",
+		"paid_amount_minor": 1250,
+		"split_type":        "equal",
+	}, alice.headers(), alice.cookie)
+	if expRec.Code != http.StatusCreated {
+		t.Fatalf("create expense failed (%d): %s", expRec.Code, expRec.Body.String())
+	}
+	var exp expenseResponse
+	_ = json.Unmarshal(expRec.Body.Bytes(), &exp)
+
+	pngBytes := makeTestPNGBytes(t)
+	up2Rec := doMultipartUpload(t, env.handler, "/api/v1/receipts", "image", "r2.png", pngBytes, nil, alice.headers(), alice.cookie)
+	var up2 uploadReceiptResponse
+	_ = json.Unmarshal(up2Rec.Body.Bytes(), &up2)
+
+	// Attach receipt 1 expecting empty slot ("") -> 200.
+	put1 := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+exp.ID+"/receipt", map[string]any{
+		"receipt_id":          upResp.ReceiptID,
+		"expected_receipt_id": "",
+	}, alice.headers(), alice.cookie)
+	if put1.Code != http.StatusOK {
+		t.Fatalf("initial PUT expected 200, got %d: %s", put1.Code, put1.Body.String())
+	}
+	// Stale PUT still expecting "" -> 409 RECEIPT_CONFLICT.
+	stalePut := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+exp.ID+"/receipt", map[string]any{
+		"receipt_id":          up2.ReceiptID,
+		"expected_receipt_id": "",
+	}, alice.headers(), alice.cookie)
+	if stalePut.Code != http.StatusConflict {
+		t.Fatalf("stale PUT expected 409 RECEIPT_CONFLICT, got %d: %s", stalePut.Code, stalePut.Body.String())
+	}
+	// Replace receipt 1 with receipt 2 expecting receipt 1 -> 200.
+	put2 := doJSONReq(t, env.handler, http.MethodPut, "/api/v1/expenses/"+exp.ID+"/receipt", map[string]any{
+		"receipt_id":          up2.ReceiptID,
+		"expected_receipt_id": upResp.ReceiptID,
+	}, alice.headers(), alice.cookie)
+	if put2.Code != http.StatusOK {
+		t.Fatalf("replace PUT expected 200, got %d: %s", put2.Code, put2.Body.String())
+	}
+	// Stale DELETE Undo expecting receipt 1 -> 409 RECEIPT_CONFLICT (must preserve receipt 2!).
+	staleDel := doJSONReq(t, env.handler, http.MethodDelete, "/api/v1/expenses/"+exp.ID+"/receipt?expected_receipt_id="+upResp.ReceiptID, nil, alice.headers(), alice.cookie)
+	if staleDel.Code != http.StatusConflict {
+		t.Fatalf("stale DELETE expected 409 RECEIPT_CONFLICT, got %d: %s", staleDel.Code, staleDel.Body.String())
+	}
+	// Verify receipt 2 is still attached.
+	getExp := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+exp.ID, nil, nil, alice.cookie)
+	var afterStaleDel expenseResponse
+	_ = json.Unmarshal(getExp.Body.Bytes(), &afterStaleDel)
+	if afterStaleDel.ReceiptID == nil || *afterStaleDel.ReceiptID != up2.ReceiptID {
+		t.Fatalf("expected receipt 2 (%s) preserved after stale DELETE, got %v", up2.ReceiptID, afterStaleDel.ReceiptID)
 	}
 }

@@ -34,6 +34,7 @@
     onOpenGroupSettings?: () => void;
     onSettleUp?: () => void;
     onNewExpense: () => void;
+    onAttachReceiptPhoto?: () => void;
     onScanReceipt?: () => void;
     onNewGroup: () => void;
     onCopyInviteLink: () => void;
@@ -55,6 +56,7 @@
     onOpenGroupSettings,
     onSettleUp,
     onNewExpense,
+    onAttachReceiptPhoto,
     onScanReceipt,
     onNewGroup,
     onCopyInviteLink,
@@ -144,6 +146,18 @@
         icon: 'plus',
         onSelect: onNewExpense,
       },
+      ...(onAttachReceiptPhoto
+        ? [
+            {
+              id: 'action:attach-receipt-photo',
+              section: 'Actions' as const,
+              label: 'Add receipt',
+              keywords: 'attach upload receipt photo camera image composer',
+              icon: 'camera' as IconName,
+              onSelect: onAttachReceiptPhoto,
+            },
+          ]
+        : []),
       ...(onScanReceipt
         ? [
             {

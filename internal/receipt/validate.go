@@ -100,6 +100,189 @@ func ValidateImage(data []byte, maxBytes int64) (string, error) {
 	}
 }
 
+// StripImageMetadata losslessly removes EXIF, XMP, IPTC, MPF, and text/comment metadata
+// segments from validated JPEG, PNG, and WebP payloads while preserving pixel data.
+// If the container cannot be safely parsed, the original slice is returned unchanged.
+func StripImageMetadata(data []byte, contentType string) []byte {
+	switch contentType {
+	case "image/jpeg":
+		return stripJPEGMetadata(data)
+	case "image/png":
+		return stripPNGMetadata(data)
+	case "image/webp":
+		return stripWebPMetadata(data)
+	default:
+		return data
+	}
+}
+
+func stripJPEGMetadata(data []byte) []byte {
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return data
+	}
+	out := make([]byte, 0, len(data))
+	out = append(out, 0xFF, 0xD8)
+	i := 2
+	for i < len(data) {
+		if data[i] != 0xFF {
+			return data
+		}
+		for i < len(data) && data[i] == 0xFF {
+			i++
+		}
+		if i >= len(data) {
+			return data
+		}
+		marker := data[i]
+		i++
+
+		if marker == 0xD9 { // EOI: stop here so trailing multi-picture (MPF) thumbnails/EXIF are dropped
+			out = append(out, 0xFF, marker)
+			return out
+		}
+		if marker == 0xDA { // SOS: copy header, then scan entropy data to next non-stuffed/non-RST marker
+			if i+2 > len(data) {
+				return data
+			}
+			segLen := int(binary.BigEndian.Uint16(data[i : i+2]))
+			if segLen < 2 || i+segLen > len(data) {
+				return data
+			}
+			out = append(out, 0xFF, marker)
+			out = append(out, data[i:i+segLen]...)
+			i += segLen
+
+			scanStart := i
+			foundNextMarker := false
+			for i < len(data) {
+				if data[i] != 0xFF {
+					i++
+					continue
+				}
+				j := i + 1
+				for j < len(data) && data[j] == 0xFF {
+					j++
+				}
+				if j >= len(data) {
+					return data
+				}
+				next := data[j]
+				if next == 0x00 || (next >= 0xD0 && next <= 0xD7) {
+					i = j + 1
+					continue
+				}
+				out = append(out, data[scanStart:i]...)
+				foundNextMarker = true
+				break
+			}
+			if !foundNextMarker {
+				return data
+			}
+			continue
+		}
+		if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			out = append(out, 0xFF, marker)
+			continue
+		}
+		if i+2 > len(data) {
+			return data
+		}
+		segLen := int(binary.BigEndian.Uint16(data[i : i+2]))
+		if segLen < 2 || i+segLen > len(data) {
+			return data
+		}
+		// Drop APP1 (EXIF/GPS/XMP), APP2 MPF pointer, APP13 (IPTC/Photoshop), and COM (comments).
+		isMPF := marker == 0xE2 && segLen >= 6 && bytes.Equal(data[i+2:i+6], []byte("MPF\x00"))
+		if marker != 0xE1 && marker != 0xED && marker != 0xFE && !isMPF {
+			out = append(out, 0xFF, marker)
+			out = append(out, data[i:i+segLen]...)
+		}
+		i += segLen
+	}
+	return out
+}
+
+func stripWebPMetadata(data []byte) []byte {
+	if len(data) < 20 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
+		return data
+	}
+	riffSize := binary.LittleEndian.Uint32(data[4:8])
+	riffEnd := uint64(8) + uint64(riffSize)
+	if riffSize < 12 || riffEnd > uint64(len(data)) {
+		return data
+	}
+	end := int(riffEnd)
+
+	out := make([]byte, 0, end)
+	out = append(out, data[:12]...)
+	vp8xPayloadOffset := -1
+
+	i := 12
+	for i < end {
+		if i+8 > end {
+			return data
+		}
+		chunkType := string(data[i : i+4])
+		chunkSize := binary.LittleEndian.Uint32(data[i+4 : i+8])
+		padded := uint64(chunkSize) + uint64(chunkSize&1)
+		total := uint64(8) + padded
+		if uint64(i)+total > uint64(end) {
+			return data
+		}
+		switch chunkType {
+		case "EXIF", "XMP ":
+			// Drop EXIF/GPS and XMP metadata chunks.
+		case "VP8X":
+			if chunkSize < 10 {
+				return data
+			}
+			vp8xPayloadOffset = len(out) + 8
+			out = append(out, data[i:i+int(total)]...)
+		default:
+			out = append(out, data[i:i+int(total)]...)
+		}
+		i += int(total)
+	}
+
+	if vp8xPayloadOffset >= 0 && vp8xPayloadOffset < len(out) {
+		// Clear VP8X EXIF (bit 3 = 0x08) and XMP (bit 2 = 0x04) feature flags.
+		out[vp8xPayloadOffset] &^= 0x0C
+	}
+	binary.LittleEndian.PutUint32(out[4:8], uint32(len(out)-8))
+	return out
+}
+
+func stripPNGMetadata(data []byte) []byte {
+	if len(data) < 8 || !bytes.Equal(data[:8], pngMagic) {
+		return data
+	}
+	out := make([]byte, 0, len(data))
+	out = append(out, data[:8]...)
+	i := 8
+	for i < len(data) {
+		if i+12 > len(data) {
+			return data
+		}
+		chunkLen := uint64(binary.BigEndian.Uint32(data[i : i+4]))
+		chunkType := string(data[i+4 : i+8])
+		total := uint64(12) + chunkLen
+		if uint64(i)+total > uint64(len(data)) {
+			return data
+		}
+		switch chunkType {
+		case "eXIf", "tEXt", "iTXt", "zTXt", "tIME":
+			// Drop metadata chunk.
+		default:
+			out = append(out, data[i:i+int(total)]...)
+		}
+		i += int(total)
+		if chunkType == "IEND" {
+			return out
+		}
+	}
+	return out
+}
+
 func validateImageDimensions(width, height int) error {
 	if width <= 0 || height <= 0 {
 		return fmt.Errorf("%w: invalid image dimensions %dx%d", ErrInvalidImage, width, height)

@@ -5,6 +5,7 @@
   import Modal from './Modal.svelte';
   import PhoneHandoffPanel from './PhoneHandoffPanel.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
+  import ReceiptLightbox from './ReceiptLightbox.svelte';
   import WebcamCapture, { requestWebcamStream } from './WebcamCapture.svelte';
   import { api, APIError } from '../api/client';
   import {
@@ -22,7 +23,6 @@
   import { hasSentScanPhoto, rememberScanPhotoSent } from '../scanNote';
   import { resolveGroupEmoji } from '../groupEmoji';
   import { MAX_ITEM_QUANTITY, MAX_ITEMS_PER_EXPENSE } from '../itemized';
-  import { useOverlay } from '../overlays/stack.svelte';
   import { extractErrorMessage } from '../stores/app.svelte';
   import { toast } from '../stores/toast.svelte';
   import type {
@@ -33,6 +33,7 @@
     Group,
     GroupMember,
     ReceiptDiscrepancy,
+    ReceiptScanResponse,
   } from '../types';
   import { focusInView } from '../focusInView';
 
@@ -41,6 +42,9 @@
     title?: string;
     currency?: string;
     paidByMemberId?: string;
+    /** Already-uploaded unattached receipt staged in the composer; triggers AI extraction on open. */
+    receiptId?: string;
+    previewUrl?: string;
     fromQuickAdd?: boolean;
     /** Itemizing the expense being composed: its group is already chosen, so don't ask for it again. */
     fromComposer?: boolean;
@@ -56,6 +60,8 @@
     initialTitle?: string;
     initialCurrency?: string;
     initialPaidByMemberId?: string;
+    initialReceiptId?: string;
+    initialPreviewUrl?: string;
     groups: Group[];
     activeGroup: Group | null;
     activeMembers: GroupMember[];
@@ -92,21 +98,14 @@
     return `srm-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
   }
 
-  function portal(node: HTMLElement): () => void {
-    document.body.appendChild(node);
-    return () => {
-      if (node.parentNode) {
-        node.parentNode.removeChild(node);
-      }
-    };
-  }
-
   let {
     open,
     initialTab = 'scan',
     initialTitle = '',
     initialCurrency,
     initialPaidByMemberId,
+    initialReceiptId,
+    initialPreviewUrl,
     groups,
     activeGroup,
     activeMembers,
@@ -131,12 +130,9 @@
 
   let receiptId = $state<string | null>(null);
   let previewUrl = $state<string | null>(null);
+  let ownsPreviewUrl = false;
   let previewExpanded = $state(false);
   let lightboxOpen = $state(false);
-  useOverlay(() => ({
-    open: lightboxOpen && Boolean(previewUrl),
-    onClose: () => (lightboxOpen = false),
-  }));
   let discrepancies = $state<ReceiptDiscrepancy[]>([]);
   let extractedTotalMinor = $state<number | null>(null);
   let extractedSubtotalMinor = $state<number | null>(null);
@@ -164,10 +160,11 @@
   let items = $state<DraftLineItem[]>([]);
 
   let openedWith = $state({ title: '', expenseDate: '' });
+  let borrowedPreviewUrl = $state<string | null>(null);
 
-  // A photo, or anything typed. One-tap choices (group, currency, payer) are quick to make again.
+  // A photo chosen in this modal, or anything typed. Borrowed staged previews from the composer stay in the composer on Back.
   let dirty = $derived(
-    Boolean(previewUrl) ||
+    Boolean(previewUrl && previewUrl !== borrowedPreviewUrl) ||
       items.some((row) => row.description.trim() || row.amount.trim() || row.qty.trim() !== '1') ||
       [taxInput, tipInput, feeInput, discountInput, friendDraftInput].some((text) => text.trim()) ||
       pendingFriends.length > 0 ||
@@ -242,9 +239,10 @@
   }
 
   function revokePreview(): void {
-    if (previewUrl && previewUrl.startsWith('blob:')) {
+    if (ownsPreviewUrl && previewUrl && previewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrl);
     }
+    ownsPreviewUrl = false;
     previewUrl = null;
   }
 
@@ -418,6 +416,18 @@
     items = [makeItem()];
     submitting = false;
     submitError = null;
+
+    if (initialReceiptId) {
+      const stagedUrl = initialPreviewUrl || api.receipts.getImageUrl(initialReceiptId);
+      receiptId = initialReceiptId;
+      previewUrl = stagedUrl;
+      borrowedPreviewUrl = stagedUrl;
+      ownsPreviewUrl = false;
+      tab = 'scan';
+      void extractStagedReceipt(initialReceiptId);
+    } else {
+      borrowedPreviewUrl = null;
+    }
   }
 
   let wasOpen = false;
@@ -439,22 +449,6 @@
       abortPendingScan();
       stopCapture();
       revokePreview();
-    };
-  });
-
-  // Capture-phase Escape handler for zoom lightbox so Escape closes lightbox without dismissing ScanReceiptModal
-  $effect(() => {
-    if (!lightboxOpen) return;
-    const handleLightboxKeydown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      lightboxOpen = false;
-    };
-    window.addEventListener('keydown', handleLightboxKeydown, true);
-    return () => {
-      window.removeEventListener('keydown', handleLightboxKeydown, true);
     };
   });
 
@@ -770,6 +764,154 @@
       saveDisabledReason === null,
   );
 
+  function applyScanResponse(scanRes: ReceiptScanResponse, isRescan: boolean): void {
+    receiptId = scanRes.receipt_id || receiptId || null;
+    scanProvider = scanRes.provider || null;
+    const nextDiscrepancies = scanRes.discrepancies ?? scanRes.extraction?.discrepancies ?? [];
+    discrepancies = nextDiscrepancies;
+
+    const ext = scanRes.extraction;
+    if (ext) {
+      const rawExtCurrency = (ext.currency || '').trim().toUpperCase();
+      const validScanCurrency = isSupportedCurrency(rawExtCurrency) ? rawExtCurrency : null;
+      scanCurrency = validScanCurrency;
+
+      let validDetected: string | null = null;
+      if (ext.detected_currency !== undefined) {
+        const rawDetected = (ext.detected_currency || '').trim().toUpperCase();
+        if (isSupportedCurrency(rawDetected)) {
+          validDetected = rawDetected;
+        }
+      } else if (
+        validScanCurrency &&
+        !nextDiscrepancies.some(
+          (d) => d.code === 'MISSING_CURRENCY' || d.code === 'UNSUPPORTED_CURRENCY',
+        )
+      ) {
+        validDetected = validScanCurrency;
+      }
+      detectedCurrency = validDetected;
+
+      // Format scanned minor units using the backend's parse currency FIRST so we
+      // preserve the exact printed face-value strings (never re-scaling by 100x).
+      const scanFormatCurrency = validScanCurrency ?? currency;
+
+      // Choose the modal's single receipt currency:
+      // - Existing group: always keep/default to the group's currency (never auto-switch).
+      // - New group (Receipt-First): default to detectedCurrency when explicitly detected.
+      let targetCurrency = currency;
+      if (selectedGroup) {
+        const allowed = normalizeAllowedCurrencies(selectedGroup);
+        if (!allowed.includes(targetCurrency)) {
+          targetCurrency = defaultCurrencyForGroup(selectedGroup, allowed);
+        }
+      } else if (validDetected) {
+        targetCurrency = validDetected;
+      }
+      currency = targetCurrency;
+
+      if (!title.trim() || isRescan) {
+        const nextTitle = (ext.merchant || ext.description || '').trim();
+        if (nextTitle || !title.trim()) {
+          title = nextTitle || 'Receipt';
+        }
+      }
+      if (ext.expense_date && /^\d{4}-\d{2}-\d{2}$/.test(ext.expense_date)) {
+        expenseDate = ext.expense_date;
+      }
+
+      extractedSubtotalMinor = ext.extracted_subtotal_minor ?? null;
+      extractedTotalMinor = ext.extracted_total_minor ?? null;
+
+      const formatAndNormalize = (minor: number): string =>
+        normalizeAmountInputForCurrency(
+          minorToInputString(minor, scanFormatCurrency),
+          targetCurrency,
+        );
+
+      taxInput = ext.tax_minor > 0 ? formatAndNormalize(ext.tax_minor) : '';
+      tipInput = ext.tip_minor > 0 ? formatAndNormalize(ext.tip_minor) : '';
+      feeInput = ext.fee_minor > 0 ? formatAndNormalize(ext.fee_minor) : '';
+      discountInput = ext.discount_minor > 0 ? formatAndNormalize(ext.discount_minor) : '';
+
+      if (ext.items && ext.items.length > 0) {
+        items = ext.items.map((it) => {
+          const discreteQty =
+            typeof it.quantity === 'number' &&
+            Number.isFinite(it.quantity) &&
+            it.quantity >= 1
+              ? Math.min(MAX_ITEM_QUANTITY, Math.max(1, Math.round(it.quantity)))
+              : Math.min(
+                  MAX_ITEM_QUANTITY,
+                  Math.max(1, Math.round((it.quantity_milli ?? 1000) / 1000)),
+                );
+          return makeItem(
+            it.description,
+            String(discreteQty),
+            formatAndNormalize(it.amount_minor),
+          );
+        });
+      } else {
+        items = [makeItem()];
+      }
+    }
+
+    pendingAttempt = null;
+    rescanningView = false;
+    scanComplete = true;
+  }
+
+  async function extractStagedReceipt(targetReceiptId: string): Promise<void> {
+    if (!targetReceiptId) return;
+    stopCapture();
+    abortPendingScan();
+    const seq = ++scanSeq;
+    const controller = new AbortController();
+    scanAbortController = controller;
+
+    cameraError = null;
+    scanError = null;
+    scanUnavailable = false;
+    submitError = null;
+    scanning = true;
+
+    try {
+      rememberScanPhotoSent();
+      const scanRes = await api.receipts.extract(targetReceiptId, {
+        group_id: selectedGroup?.id,
+        currency,
+        signal: controller.signal,
+      });
+
+      if (seq !== scanSeq || !open) return;
+
+      applyScanResponse(scanRes, false);
+    } catch (err) {
+      if (
+        seq !== scanSeq ||
+        !open ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      if (err instanceof APIError && err.code === 'RECEIPT_SCAN_UNAVAILABLE') {
+        scanUnavailable = true;
+        scanError =
+          'AI receipt scanning is not configured on this server. You can enter the line items manually while referencing your photo.';
+      } else {
+        scanError = extractErrorMessage(
+          err,
+          'Could not read receipt image. Retry or enter items manually.',
+        );
+      }
+    } finally {
+      if (seq === scanSeq) {
+        scanning = false;
+        scanAbortController = null;
+      }
+    }
+  }
+
   async function processImageFile(
     rawFile: File,
     opts?: { skipCompression?: boolean },
@@ -791,16 +933,18 @@
     scanning = true;
 
     const isRescan = scanComplete && Boolean(previewUrl);
+    const preserveCommittedPreview = isRescan || Boolean(receiptId && previewUrl);
     const nextPreviewUrl = URL.createObjectURL(rawFile);
-    if (!isRescan) {
+    if (!preserveCommittedPreview) {
       revokePreview();
       previewUrl = nextPreviewUrl;
+      ownsPreviewUrl = true;
     }
 
     try {
       const prepared = skipCompression ? rawFile : await compressReceiptImage(rawFile);
       if (seq !== scanSeq || !open) {
-        if (isRescan) URL.revokeObjectURL(nextPreviewUrl);
+        if (preserveCommittedPreview) URL.revokeObjectURL(nextPreviewUrl);
         return;
       }
 
@@ -813,111 +957,19 @@
       });
 
       if (seq !== scanSeq || !open) {
-        if (isRescan) URL.revokeObjectURL(nextPreviewUrl);
+        if (preserveCommittedPreview) URL.revokeObjectURL(nextPreviewUrl);
         return;
       }
 
-      if (isRescan) {
+      if (preserveCommittedPreview) {
         revokePreview();
         previewUrl = nextPreviewUrl;
+        ownsPreviewUrl = true;
       }
 
-      receiptId = scanRes.receipt_id || null;
-      scanProvider = scanRes.provider || null;
-      const nextDiscrepancies = scanRes.discrepancies ?? scanRes.extraction?.discrepancies ?? [];
-      discrepancies = nextDiscrepancies;
-
-      const ext = scanRes.extraction;
-      if (ext) {
-        const rawExtCurrency = (ext.currency || '').trim().toUpperCase();
-        const validScanCurrency = isSupportedCurrency(rawExtCurrency) ? rawExtCurrency : null;
-        scanCurrency = validScanCurrency;
-
-        let validDetected: string | null = null;
-        if (ext.detected_currency !== undefined) {
-          const rawDetected = (ext.detected_currency || '').trim().toUpperCase();
-          if (isSupportedCurrency(rawDetected)) {
-            validDetected = rawDetected;
-          }
-        } else if (
-          validScanCurrency &&
-          !nextDiscrepancies.some(
-            (d) => d.code === 'MISSING_CURRENCY' || d.code === 'UNSUPPORTED_CURRENCY',
-          )
-        ) {
-          validDetected = validScanCurrency;
-        }
-        detectedCurrency = validDetected;
-
-        // Format scanned minor units using the backend's parse currency FIRST so we
-        // preserve the exact printed face-value strings (never re-scaling by 100x).
-        const scanFormatCurrency = validScanCurrency ?? currency;
-
-        // Choose the modal's single receipt currency:
-        // - Existing group: always keep/default to the group's currency (never auto-switch).
-        // - New group (Receipt-First): default to detectedCurrency when explicitly detected.
-        let targetCurrency = currency;
-        if (selectedGroup) {
-          const allowed = normalizeAllowedCurrencies(selectedGroup);
-          if (!allowed.includes(targetCurrency)) {
-            targetCurrency = defaultCurrencyForGroup(selectedGroup, allowed);
-          }
-        } else if (validDetected) {
-          targetCurrency = validDetected;
-        }
-        currency = targetCurrency;
-
-        if (!title.trim() || isRescan) {
-          const nextTitle = (ext.merchant || ext.description || '').trim();
-          if (nextTitle || !title.trim()) {
-            title = nextTitle || 'Receipt';
-          }
-        }
-        if (ext.expense_date && /^\d{4}-\d{2}-\d{2}$/.test(ext.expense_date)) {
-          expenseDate = ext.expense_date;
-        }
-
-        extractedSubtotalMinor = ext.extracted_subtotal_minor ?? null;
-        extractedTotalMinor = ext.extracted_total_minor ?? null;
-
-        const formatAndNormalize = (minor: number): string =>
-          normalizeAmountInputForCurrency(
-            minorToInputString(minor, scanFormatCurrency),
-            targetCurrency,
-          );
-
-        taxInput = ext.tax_minor > 0 ? formatAndNormalize(ext.tax_minor) : '';
-        tipInput = ext.tip_minor > 0 ? formatAndNormalize(ext.tip_minor) : '';
-        feeInput = ext.fee_minor > 0 ? formatAndNormalize(ext.fee_minor) : '';
-        discountInput = ext.discount_minor > 0 ? formatAndNormalize(ext.discount_minor) : '';
-
-        if (ext.items && ext.items.length > 0) {
-          items = ext.items.map((it) => {
-            const discreteQty =
-              typeof it.quantity === 'number' &&
-              Number.isFinite(it.quantity) &&
-              it.quantity >= 1
-                ? Math.min(MAX_ITEM_QUANTITY, Math.max(1, Math.round(it.quantity)))
-                : Math.min(
-                    MAX_ITEM_QUANTITY,
-                    Math.max(1, Math.round((it.quantity_milli ?? 1000) / 1000)),
-                  );
-            return makeItem(
-              it.description,
-              String(discreteQty),
-              formatAndNormalize(it.amount_minor),
-            );
-          });
-        } else {
-          items = [makeItem()];
-        }
-      }
-
-      pendingAttempt = null;
-      rescanningView = false;
-      scanComplete = true;
+      applyScanResponse(scanRes, isRescan);
     } catch (err) {
-      if (isRescan) {
+      if (preserveCommittedPreview) {
         URL.revokeObjectURL(nextPreviewUrl);
       }
       if (
@@ -957,7 +1009,11 @@
   function handleDrop(e: DragEvent): void {
     e.preventDefault();
     dragActive = false;
-    const file = e.dataTransfer?.files?.[0];
+    const files = e.dataTransfer?.files;
+    const file = files?.[0];
+    if (files && files.length > 1) {
+      toast.info('Only one receipt photo per expense — using the first photo');
+    }
     if (file) {
       void processImageFile(file);
     }
@@ -1121,8 +1177,12 @@
       }
 
       toast.success(`Saved "${result.detail.expense.title}"`);
-      await onCreated(result);
       onClose();
+      try {
+        await onCreated(result);
+      } catch (refreshErr) {
+        toast.error(extractErrorMessage(refreshErr, 'Saved expense, but failed to refresh group'));
+      }
     } catch (err) {
       submitError = extractErrorMessage(err, 'Could not save itemized expense');
     } finally {
@@ -1254,10 +1314,31 @@
         >
           {#if scanning}
             <div class="srm-scanning">
-              <span class="srm-spin-badge">
-                <Icon name="sparkles" size={18} />
-              </span>
+              {#if previewUrl}
+                <img src={previewUrl} alt="Receipt being read" class="srm-scanning-thumb" />
+              {:else}
+                <span class="srm-spin-badge">
+                  <Icon name="sparkles" size={18} />
+                </span>
+              {/if}
               <p class="srm-scan-title">Reading receipt…</p>
+              <p class="srm-privacy-note">
+                Sending photo to AI to extract line items.
+                <a href="/privacy#receipt-scanning" target="_blank" rel="noopener noreferrer">Learn more</a>
+              </p>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost srm-skip-scan-btn"
+                onclick={() => {
+                  abortPendingScan();
+                  scanning = false;
+                  rescanningView = false;
+                  tab = 'manual';
+                  previewExpanded = Boolean(previewUrl);
+                }}
+              >
+                Enter manually instead
+              </button>
             </div>
           {:else}
             {#if phoneLayout.current}
@@ -1346,7 +1427,7 @@
           </div>
           <p class="srm-alert-msg">{scanError}</p>
           <div class="srm-alert-actions">
-            {#if !scanUnavailable && pendingAttempt}
+            {#if !scanUnavailable && (pendingAttempt || receiptId)}
               <button
                 type="button"
                 class="btn btn-sm btn-primary"
@@ -1356,6 +1437,8 @@
                     void processImageFile(pendingAttempt.file, {
                       skipCompression: pendingAttempt.skipCompression,
                     });
+                  } else if (receiptId) {
+                    void extractStagedReceipt(receiptId);
                   }
                 }}
               >
@@ -1376,7 +1459,7 @@
             {:else}
               <button
                 type="button"
-                class="btn btn-sm {scanUnavailable || !pendingAttempt ? 'btn-primary' : ''}"
+                class="btn btn-sm {scanUnavailable || (!pendingAttempt && !receiptId) ? 'btn-primary' : ''}"
                 onclick={() => {
                   rescanningView = false;
                   tab = 'manual';
@@ -1931,34 +2014,13 @@
 </Modal>
 
 <!-- Receipt Zoom Lightbox -->
-{#if previewUrl && lightboxOpen}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    {@attach portal}
-    class="sr-lightbox-backdrop"
-    data-lightbox-open="true"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Receipt photo"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) lightboxOpen = false;
-    }}
-  >
-    <div class="sr-lightbox-frame">
-      <button
-        type="button"
-        class="sr-lightbox-close"
-        aria-label="Close receipt preview"
-        onclick={() => (lightboxOpen = false)}
-      >
-        <Icon name="x" size={16} />
-      </button>
-      <img src={previewUrl} alt="Full size receipt" class="srm-lightbox-img" />
-    </div>
-  </div>
-{/if}
+<ReceiptLightbox
+  open={lightboxOpen && Boolean(previewUrl)}
+  src={previewUrl}
+  alt="Full size receipt"
+  title={title.trim() || 'Receipt photo'}
+  onClose={() => (lightboxOpen = false)}
+/>
 
 <style>
   .srm-root {
@@ -2121,8 +2183,22 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     padding: 8px 0;
+  }
+
+  .srm-scanning-thumb {
+    width: 64px;
+    height: 80px;
+    object-fit: cover;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-xs);
+    animation: srmPulse 1.4s ease-in-out infinite;
+  }
+
+  .srm-skip-scan-btn {
+    margin-top: 2px;
   }
 
   /* Alert / Discrepancies */
@@ -2647,57 +2723,6 @@
     gap: 8px;
   }
 
-  :global(.sr-lightbox-backdrop) {
-    position: fixed;
-    inset: 0;
-    z-index: calc(var(--z-popover) + 10);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
-    background: rgba(17, 24, 39, 0.72);
-    backdrop-filter: blur(2px);
-  }
-
-  :global(.sr-lightbox-frame) {
-    position: relative;
-    max-width: min(92vw, 760px);
-    max-height: 88vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-canvas);
-    border-radius: var(--radius-lg);
-    padding: 10px;
-    box-shadow: var(--shadow-modal);
-  }
-
-  :global(.sr-lightbox-close) {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    width: 30px;
-    height: 30px;
-    border-radius: var(--radius-full);
-    background: rgba(17, 24, 39, 0.72);
-    color: #ffffff;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 2;
-  }
-
-  :global(.sr-lightbox-close:hover) {
-    background: rgba(17, 24, 39, 0.9);
-  }
-
-  :global(.srm-lightbox-img) {
-    max-width: 100%;
-    max-height: 82vh;
-    object-fit: contain;
-    border-radius: var(--radius-sm);
-  }
-
   .srm-privacy-note {
     margin: 12px 0 0;
     max-width: 420px;
@@ -2843,11 +2868,6 @@
     }
 
     .srm-chip-inline-input {
-      height: 44px;
-    }
-
-    .sr-lightbox-close {
-      width: 44px;
       height: 44px;
     }
   }

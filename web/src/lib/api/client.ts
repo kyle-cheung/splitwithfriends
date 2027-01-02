@@ -40,6 +40,7 @@ import type {
   PublicScanHandoffStatus,
   ReceiptHandoffSnapshot,
   ReceiptScanResponse,
+  ReceiptUploadResponse,
   RegisterPayload,
   SetItemClaimsInput,
   Settlement,
@@ -412,6 +413,29 @@ export const api = {
         method: 'POST',
       });
     },
+    setReceipt(
+      expenseId: string,
+      receiptId: string,
+      expectedReceiptId?: string,
+    ): Promise<Expense> {
+      const body: Record<string, string> = { receipt_id: receiptId };
+      if (expectedReceiptId !== undefined) {
+        body.expected_receipt_id = expectedReceiptId;
+      }
+      return request<Expense>(`/expenses/${encodeURIComponent(expenseId)}/receipt`, {
+        method: 'PUT',
+        body,
+      });
+    },
+    deleteReceipt(expenseId: string, expectedReceiptId?: string): Promise<Expense> {
+      const suffix =
+        expectedReceiptId !== undefined
+          ? `?expected_receipt_id=${encodeURIComponent(expectedReceiptId)}`
+          : '';
+      return request<Expense>(`/expenses/${encodeURIComponent(expenseId)}/receipt${suffix}`, {
+        method: 'DELETE',
+      });
+    },
     bulkUpdate(
       groupId: string,
       payload: BulkUpdateExpensesPayload,
@@ -518,6 +542,35 @@ export const api = {
   },
 
   receipts: {
+    upload(file: File, signal?: AbortSignal): Promise<ReceiptUploadResponse> {
+      const formData = new FormData();
+      formData.append('image', file);
+      return request<ReceiptUploadResponse>('/receipts', {
+        method: 'POST',
+        body: formData,
+        signal,
+      });
+    },
+    extract(
+      receiptId: string,
+      opts?: { group_id?: string; currency?: string; signal?: AbortSignal },
+    ): Promise<ReceiptScanResponse> {
+      const body: Record<string, string> = {};
+      if (opts?.group_id !== undefined) {
+        body.group_id = opts.group_id;
+      }
+      if (opts?.currency !== undefined) {
+        body.currency = opts.currency;
+      }
+      return request<ReceiptScanResponse>(
+        `/receipts/${encodeURIComponent(receiptId)}/extract`,
+        {
+          method: 'POST',
+          body,
+          signal: opts?.signal,
+        },
+      );
+    },
     scan(
       file: File,
       opts?: { group_id?: string; currency?: string; signal?: AbortSignal },
@@ -741,6 +794,20 @@ export const api = {
 };
 
 /* Direct named exports for itemized, receipt, and shared-expense endpoints */
+
+export function uploadReceipt(
+  file: File,
+  signal?: AbortSignal,
+): Promise<ReceiptUploadResponse> {
+  return api.receipts.upload(file, signal);
+}
+
+export function extractReceipt(
+  receiptId: string,
+  opts?: { group_id?: string; currency?: string; signal?: AbortSignal },
+): Promise<ReceiptScanResponse> {
+  return api.receipts.extract(receiptId, opts);
+}
 
 export function scanReceipt(
   file: File,

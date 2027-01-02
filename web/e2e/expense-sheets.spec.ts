@@ -376,7 +376,7 @@ test.describe('itemized', () => {
       overlay: menu,
     },
     'receipt photo': {
-      open: (page) => expense(page).getByRole('button', { name: 'Receipt', exact: true }).click(),
+      open: (page) => expense(page).getByRole('button', { name: /View receipt/i }).click(),
       overlay: photo,
     },
   };
@@ -1007,7 +1007,7 @@ test.describe('desktop', () => {
     await expect(scan).toBeHidden();
     await expect(saveBar(panel)).toHaveText(/1 unsaved change/);
 
-    await page.keyboard.press('r');
+    await page.locator('.sidebar').getByRole('button', { name: 'Scan receipt', exact: true }).click();
     await prompt(page).getByRole('button', { name: 'Discard', exact: true }).click();
     await scan.getByRole('tab', { name: 'Enter manually' }).click();
     await scan.getByPlaceholder('e.g. Izakaya Dinner').fill('Lunch');

@@ -127,6 +127,8 @@
       patch: UpdateExpensePayload,
     ) => boolean | void | Promise<boolean | void>;
     onQuickSettleSplit: (expense: Expense, memberId: string) => void;
+    onDropReceiptOnEmpty?: (file: File) => void;
+    onDropReceiptOnRow?: (expense: Expense, file: File) => void;
   }
 
   let {
@@ -149,10 +151,100 @@
     onToggleSelectAll,
     onInlineUpdate,
     onQuickSettleSplit,
+    onDropReceiptOnEmpty,
+    onDropReceiptOnRow,
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
   let headerCheckEl = $state<HTMLInputElement | null>(null);
+
+  // Desktop file drag-and-drop over empty space or individual expense rows
+  let canDropFiles = $derived(
+    !forceMobile && Boolean(onDropReceiptOnEmpty || onDropReceiptOnRow),
+  );
+  let fileDragActive = $state(false);
+  let dropTargetExpenseId = $state<string | null>(null);
+  let wrapDragDepth = 0;
+
+  function hasFilePayload(e: DragEvent): boolean {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  }
+
+  function resetFileDrag(): void {
+    wrapDragDepth = 0;
+    fileDragActive = false;
+    dropTargetExpenseId = null;
+  }
+
+  function resolveDropExpenseId(target: EventTarget | null): string | null {
+    if (!onDropReceiptOnRow) return null;
+    const el = target instanceof Element ? target : null;
+    const rowEl = el?.closest<HTMLElement>('[data-drop-expense-id]');
+    return rowEl?.dataset.dropExpenseId ?? null;
+  }
+
+  function handleWrapDragEnter(e: DragEvent): void {
+    if (!canDropFiles || !hasFilePayload(e)) return;
+    e.preventDefault();
+    wrapDragDepth += 1;
+    fileDragActive = true;
+    dropTargetExpenseId = resolveDropExpenseId(e.target);
+  }
+
+  function handleWrapDragOver(e: DragEvent): void {
+    if (!canDropFiles || !hasFilePayload(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    fileDragActive = true;
+    dropTargetExpenseId = resolveDropExpenseId(e.target);
+  }
+
+  function handleWrapDragLeave(e: DragEvent): void {
+    if (!fileDragActive) return;
+    e.preventDefault();
+    wrapDragDepth = Math.max(0, wrapDragDepth - 1);
+    if (wrapDragDepth === 0) {
+      resetFileDrag();
+    }
+  }
+
+  function handleWrapDrop(e: DragEvent): void {
+    if (!canDropFiles || !hasFilePayload(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const targetId = resolveDropExpenseId(e.target);
+    const files = e.dataTransfer?.files;
+    const file = files?.[0] ?? null;
+    resetFileDrag();
+    if (!file) return;
+    if (files && files.length > 1) {
+      toast.info('Only one receipt photo per expense — using the first photo');
+    }
+
+    if (targetId && onDropReceiptOnRow) {
+      const targetExpense = expenses.find((ex) => ex.id === targetId);
+      if (targetExpense) {
+        onDropReceiptOnRow(targetExpense, file);
+        return;
+      }
+    }
+    onDropReceiptOnEmpty?.(file);
+  }
+
+  $effect(() => {
+    if (!fileDragActive) return;
+    const handleGlobalReset = () => resetFileDrag();
+    window.addEventListener('dragend', handleGlobalReset);
+    window.addEventListener('blur', handleGlobalReset);
+    return () => {
+      window.removeEventListener('dragend', handleGlobalReset);
+      window.removeEventListener('blur', handleGlobalReset);
+    };
+  });
 
   // Hovered row state (takes priority over keyboard focus while pointer actively hovers a row)
   let hoveredExpenseId = $state<string | null>(null);
@@ -1175,7 +1267,15 @@
   });
 </script>
 
-<div bind:this={containerEl} class="et-wrap {forceMobile ? 'et-force-mobile' : ''}">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  bind:this={containerEl}
+  class="et-wrap {forceMobile ? 'et-force-mobile' : ''} {fileDragActive && dropTargetExpenseId === null && onDropReceiptOnEmpty ? 'drop-empty-active' : ''}"
+  ondragenter={handleWrapDragEnter}
+  ondragover={handleWrapDragOver}
+  ondragleave={handleWrapDragLeave}
+  ondrop={handleWrapDrop}
+>
   {#if loading && expenses.length === 0}
     <div class="et-empty">
       <div class="et-skeleton-list">
@@ -1240,8 +1340,9 @@
             role="row"
             tabindex="-1"
             data-row-index={row.idx}
+            data-drop-expense-id={row.expense.id}
             aria-selected={row.isSelected}
-            class="et-row {row.isSelected ? 'selected' : ''} {row.isFocused ? 'focused' : ''} {row.isInspected ? 'inspected' : ''} {row.expense.id === activeHotkeyExpenseId ? 'hotkey-target' : ''}"
+            class="et-row {row.isSelected ? 'selected' : ''} {row.isFocused ? 'focused' : ''} {row.isInspected ? 'inspected' : ''} {row.expense.id === activeHotkeyExpenseId ? 'hotkey-target' : ''} {fileDragActive && dropTargetExpenseId === row.expense.id ? 'drop-target' : ''}"
             onpointerenter={() => {
               hoveredExpenseId = row.expense.id;
             }}
@@ -1625,6 +1726,13 @@
                 </button>
               </div>
             </div>
+
+            {#if fileDragActive && dropTargetExpenseId === row.expense.id}
+              <div class="et-row-drop-pill" aria-hidden="true">
+                <Icon name="camera" size={12} />
+                <span>{row.expense.receipt_id ? 'Replace receipt' : 'Attach receipt'}</span>
+              </div>
+            {/if}
           </div>
         {/each}
       </div>
@@ -1743,15 +1851,58 @@
       {/each}
     </div>
   {/if}
+
+  {#if fileDragActive && dropTargetExpenseId === null && onDropReceiptOnEmpty}
+    <div class="et-empty-drop-indicator" aria-hidden="true">
+      <div class="et-empty-drop-pill">
+        <Icon name="camera" size={14} />
+        <span>Drop receipt to add to new expense</span>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
   .et-wrap {
+    position: relative;
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
     overflow-x: auto;
     background: var(--bg-canvas);
+  }
+
+  .et-wrap.drop-empty-active {
+    background: color-mix(in srgb, var(--focus-ring) 3%, transparent);
+  }
+
+  .et-empty-drop-indicator {
+    flex: 1;
+    min-height: 96px;
+    margin: 12px 18px 20px;
+    border: 1.5px dashed var(--focus-ring);
+    border-radius: var(--radius-lg);
+    background: var(--bg-selected);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .et-empty-drop-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: var(--radius-full);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-selected);
+    color: var(--ink-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: var(--shadow-sm);
   }
 
   /* Empty / Loading States */
@@ -1834,6 +1985,7 @@
   .et-desktop {
     width: 100%;
     min-width: 744px;
+    flex-shrink: 0;
     padding-bottom: 76px;
   }
 
@@ -1900,6 +2052,31 @@
   .et-row.inspected {
     background: #f3f4fd;
     box-shadow: inset 2px 0 0 var(--action-primary);
+  }
+
+  .et-row.drop-target {
+    background: var(--bg-selected);
+    box-shadow: inset 0 0 0 1.5px var(--focus-ring);
+    z-index: 2;
+  }
+
+  .et-row-drop-pill {
+    position: absolute;
+    right: 16px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: var(--radius-full);
+    background: var(--action-primary);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 500;
+    box-shadow: var(--shadow-sm);
+    pointer-events: none;
+    z-index: 3;
   }
 
   .et-col {

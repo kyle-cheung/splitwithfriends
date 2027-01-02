@@ -46,7 +46,10 @@
         <li>We don't sell your data, show ads or use analytics trackers.</li>
       {/if}
       <li>People in your groups can see what you add there, including your payout handle.</li>
-      <li>Receipt photos you scan are sent to an AI provider, and stored by us if the scan succeeds.</li>
+      <li>
+        Receipt photos you attach are stored by us; photos are sent to an AI provider only when you scan a
+        receipt to itemize it.
+      </li>
       <li>We use Google sign-in only to create your account and sign you in.</li>
       <li>If you sign up by email, Resend delivers your code and Cloudflare Turnstile checks for bots.</li>
       <li>To get a copy of your data or delete your account, email {LEGAL_CONFIG.contactEmail}.</li>
@@ -79,12 +82,12 @@
     currencies, line items, who had what, balances, recorded repayments and notes.
   </p>
   <p>
-    <strong>Receipts.</strong> Photos you upload for scanning and the details read from them, such as the
-    merchant, date, items, tax, tip and total. A receipt can reveal more than you expect, including a
-    location, part of a card number or a loyalty number.
+    <strong>Receipts.</strong> Photos you attach to expenses or upload for scanning, and the details read
+    from scanned receipts such as the merchant, date, items, tax, tip and total. A receipt can reveal more
+    than you expect, including a location, part of a card number or a loyalty number.
     <strong>Cover anything you don't want your group or our AI provider to see.</strong>
-    The web app usually shrinks larger photos before upload, which drops hidden metadata such as GPS
-    location, but small images (under 500 KB and within 1600 pixels) and API uploads may be sent unchanged.
+    The web app re-encodes photos before upload and the server strips EXIF, GPS, and text metadata
+    from uploaded JPEG and PNG files before saving them.
   </p>
   <p>
     <strong>API tokens, if you create them.</strong> The token's name, permissions, first few characters,
@@ -314,12 +317,13 @@
     </table>
   </div>
 
-  <h3 id="receipt-scanning">More on receipt scanning</h3>
+  <h3 id="receipt-scanning">More on receipt photos and scanning</h3>
   <p>
-    A photo is sent as soon as you choose it for scanning. Only one AI provider processes each scan. We use
-    paid API services, and under their current terms the provider doesn't use your photos to train or
-    improve its models. Providers may temporarily retain API requests for abuse and safety monitoring as
-    described in their published terms:
+    Photos attached to an expense without itemizing are stored only by {LEGAL_CONFIG.productName} and are
+    not sent to an AI provider. A photo is sent to an AI provider only when you choose to scan and itemize a
+    receipt. Only one AI provider processes each scan. We use paid API services, and under their current
+    terms the provider doesn't use your photos to train or improve its models. Providers may temporarily
+    retain API requests for abuse and safety monitoring as described in their published terms:
     {#if LEGAL_CONFIG.activeAIProvider === 'gemini'}
       see the
       <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API Terms</a>.
@@ -332,7 +336,7 @@
       and
       <a href="https://openai.com/policies/api-data-usage-policies" target="_blank" rel="noopener noreferrer">OpenAI API Data Usage Policies</a>.
     {/if}
-    If you'd rather not use AI, enter the items by hand.
+    If you'd rather not use AI, attach the photo directly or enter the items by hand.
   </p>
 
   <p>
@@ -440,13 +444,15 @@
         </tr>
         <tr>
           <td><strong>Receipt photos on an expense</strong></td>
-          <td>As long as the expense. Replacing a photo deletes the old one.</td>
+          <td>As long as the expense. Removing or replacing a photo deletes the old one.</td>
         </tr>
         <tr>
-          <td><strong>Abandoned scans</strong></td>
+          <td><strong>Unattached receipt uploads</strong></td>
           <td>
-            Photos never attached to an expense become eligible for deletion after 24 hours, and are removed
-            during cleanup after a later successful scan. If a scan fails, we don't keep the photo.
+            Photos uploaded or scanned but never attached to an expense become eligible for deletion after
+            24 hours, and are removed during later cleanup. If a direct scan fails before saving, we don't
+            keep the photo; photos uploaded without scanning remain stored until attached, removed, or
+            cleaned up after 24 hours.
           </td>
         </tr>
         <tr>

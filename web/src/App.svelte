@@ -23,6 +23,7 @@
   } from './lib/landing/content';
   import LegalPage from './lib/components/LegalPage.svelte';
   import MobileActionBar from './lib/components/MobileActionBar.svelte';
+  import Modal from './lib/components/Modal.svelte';
   import OnboardingPayoutModal from './lib/components/OnboardingPayoutModal.svelte';
   import QuickAddBar from './lib/components/QuickAddBar.svelte';
   import ScanHandoffView from './lib/components/ScanHandoffView.svelte';
@@ -40,6 +41,7 @@
   import Sidebar from './lib/components/Sidebar.svelte';
   import ToastHost from './lib/components/ToastHost.svelte';
   import type { EditState } from './lib/editState';
+  import { compressReceiptImage } from './lib/imageCompress';
   import { confirmDiscard, hasOpenOverlay, useOverlay } from './lib/overlays/stack.svelte';
   import {
     activePaymentsFor,
@@ -129,10 +131,19 @@
   let scanReceiptInitialTitle = $state('');
   let scanReceiptInitialCurrency = $state<string | undefined>(undefined);
   let scanReceiptInitialPaidByMemberId = $state<string | undefined>(undefined);
+  let scanReceiptInitialReceiptId = $state<string | undefined>(undefined);
+  let scanReceiptInitialPreviewUrl = $state<string | undefined>(undefined);
   let scanReceiptFromQuickAdd = $state(false);
   let scanReceiptFromComposer = $state(false);
   let scanReceiptBackToComposer = $state(false);
   let scanReceiptRef = $state<ScanReceiptModal | null>(null);
+  interface ReplaceReceiptConfirm {
+    expense: Expense;
+    file: File;
+    newPreviewUrl: string;
+    submitting: boolean;
+  }
+  let replaceReceiptConfirm = $state<ReplaceReceiptConfirm | null>(null);
   let inviteOpen = $state(false);
   let settingsOpen = $state(false);
   let settingsInitialTab = $state<'profile' | 'tokens'>('profile');
@@ -169,6 +180,8 @@
   let quickAddRef = $state<{
     focusTitle: () => Promise<void>;
     openScan: () => void;
+    openPhotoCapture: () => void;
+    stageImageFile: (file: File) => Promise<void>;
     clearDraft: () => void;
     startDraft: (draft: { title: string; amount: string }) => Promise<void>;
     returnFromItems: () => Promise<void>;
@@ -300,10 +313,19 @@
     syncTypingFocus();
     syncPopoverOpen();
 
+    const preventUnhandledFileDrop = (e: DragEvent): void => {
+      const types = e.dataTransfer?.types;
+      if (types && Array.from(types).includes('Files')) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener('popstate', handlePopstate);
     window.addEventListener('resize', handleResize, { passive: true });
     window.addEventListener('focusin', syncTypingFocus, true);
     window.addEventListener('focusout', handleFocusOut, true);
+    window.addEventListener('dragover', preventUnhandledFileDrop);
+    window.addEventListener('drop', preventUnhandledFileDrop);
     document.addEventListener('visibilitychange', handleBackgroundSync);
     window.addEventListener('focus', handleBackgroundSync);
     return () => {
@@ -313,6 +335,8 @@
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('focusin', syncTypingFocus, true);
       window.removeEventListener('focusout', handleFocusOut, true);
+      window.removeEventListener('dragover', preventUnhandledFileDrop);
+      window.removeEventListener('drop', preventUnhandledFileDrop);
       document.removeEventListener('visibilitychange', handleBackgroundSync);
       window.removeEventListener('focus', handleBackgroundSync);
     };
@@ -724,11 +748,21 @@
     });
   }
 
+  function openReceiptPhotoOrScan(): void {
+    if (activeGroup && quickAddRef) {
+      quickAddRef.openPhotoCapture();
+      return;
+    }
+    openScanReceipt('scan');
+  }
+
   function startScanReceipt(opts: ScanReceiptOpenOptions): void {
     scanReceiptInitialTab = opts.initialTab ?? 'scan';
     scanReceiptInitialTitle = opts.title?.trim() ?? '';
     scanReceiptInitialCurrency = opts.currency?.trim() || undefined;
     scanReceiptInitialPaidByMemberId = opts.paidByMemberId?.trim() || undefined;
+    scanReceiptInitialReceiptId = opts.receiptId?.trim() || undefined;
+    scanReceiptInitialPreviewUrl = opts.previewUrl || undefined;
     scanReceiptFromQuickAdd = Boolean(opts.fromQuickAdd);
     scanReceiptFromComposer = Boolean(opts.fromComposer);
     scanReceiptBackToComposer = Boolean(opts.backToComposer);
@@ -928,6 +962,116 @@
       toast.error(extractErrorMessage(err, 'Could not delete expense'));
     } finally {
       savingExpense = false;
+    }
+  }
+
+  async function handleSetExpenseReceipt(
+    expenseId: string,
+    receiptId: string,
+    expectedReceiptId?: string,
+  ): Promise<void> {
+    await appState.setExpenseReceipt(expenseId, receiptId, expectedReceiptId);
+  }
+
+  async function handleDeleteExpenseReceipt(
+    expenseId: string,
+    expectedReceiptId?: string,
+  ): Promise<void> {
+    await appState.deleteExpenseReceipt(expenseId, expectedReceiptId);
+  }
+
+  function isSupportedImageFile(file: File): boolean {
+    if (file.type.startsWith('image/')) return true;
+    return /\.(jpe?g|png|webp|heic|heif|gif)$/i.test(file.name);
+  }
+
+  function closeReplaceReceiptConfirm(): void {
+    const current = replaceReceiptConfirm;
+    if (!current || current.submitting) return;
+    URL.revokeObjectURL(current.newPreviewUrl);
+    replaceReceiptConfirm = null;
+  }
+
+  $effect(() => {
+    return () => {
+      if (replaceReceiptConfirm) {
+        URL.revokeObjectURL(replaceReceiptConfirm.newPreviewUrl);
+      }
+    };
+  });
+
+  function handleDropReceiptOnEmpty(file: File): void {
+    if (!activeGroup || !quickAddRef) return;
+    void quickAddRef.stageImageFile(file);
+  }
+
+  async function handleDropReceiptOnRow(
+    expense: Expense,
+    file: File,
+  ): Promise<void> {
+    if (!isSupportedImageFile(file)) {
+      toast.error('Drop a JPEG, PNG, or WebP receipt photo');
+      return;
+    }
+
+    if (expense.receipt_id) {
+      if (replaceReceiptConfirm) {
+        URL.revokeObjectURL(replaceReceiptConfirm.newPreviewUrl);
+      }
+      replaceReceiptConfirm = {
+        expense,
+        file,
+        newPreviewUrl: URL.createObjectURL(file),
+        submitting: false,
+      };
+      return;
+    }
+
+    const targetExpenseId = expense.id;
+    const targetTitle = expense.title;
+    try {
+      const prepared = await compressReceiptImage(file);
+      const uploaded = await api.receipts.upload(prepared);
+      await appState.setExpenseReceipt(targetExpenseId, uploaded.receipt_id, '');
+      toast.success(`Receipt attached to "${targetTitle}"`, {
+        action: {
+          label: 'Undo',
+          icon: 'undo',
+          shortcut: 'Z',
+          onClick: async () => {
+            try {
+              await appState.deleteExpenseReceipt(targetExpenseId, uploaded.receipt_id);
+            } catch (err) {
+              toast.error(extractErrorMessage(err, 'Could not remove receipt photo'));
+            }
+          },
+        },
+      });
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Could not attach receipt photo'));
+    }
+  }
+
+  async function confirmReplaceRowReceipt(): Promise<void> {
+    const pending = replaceReceiptConfirm;
+    if (!pending || pending.submitting) return;
+    replaceReceiptConfirm = { ...pending, submitting: true };
+    try {
+      const prepared = await compressReceiptImage(pending.file);
+      const uploaded = await api.receipts.upload(prepared);
+      await appState.setExpenseReceipt(
+        pending.expense.id,
+        uploaded.receipt_id,
+        pending.expense.receipt_id ?? '',
+      );
+      URL.revokeObjectURL(pending.newPreviewUrl);
+      replaceReceiptConfirm = null;
+      toast.success(`Receipt replaced on "${pending.expense.title}"`);
+    } catch (err) {
+      if (replaceReceiptConfirm) {
+        replaceReceiptConfirm = { ...replaceReceiptConfirm, submitting: false };
+      }
+      toast.error(extractErrorMessage(err, 'Could not replace receipt photo'));
     }
   }
 
@@ -1239,7 +1383,8 @@
       inviteOpen ||
       settingsOpen ||
       settleContext !== null ||
-      paymentWarning !== null
+      paymentWarning !== null ||
+      replaceReceiptConfirm !== null
     );
   }
 
@@ -1250,7 +1395,7 @@
   function hasOpenPopover(): boolean {
     return Boolean(
       document.querySelector(
-        '.ps-menu, .sp-popover, .ep-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], [data-sheet-blocking], .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
+        '.ps-menu, .sp-popover, .ep-popover, .gh-popover, .ei-picker, .ei-menu, .ei-lightbox-backdrop, .sr-lightbox-backdrop, [data-lightbox-open="true"], [data-sheet-blocking], .modal-backdrop, .bp-breakdown-popover, .bp-amt-breakdown-tip, .im-backfill-tooltip',
       ),
     );
   }
@@ -1592,7 +1737,7 @@
         return;
       }
 
-      // r: open Scan Receipt / Itemize modal
+      // r: open Scan Receipt modal (supports AI itemize & receipt-first new-group creation)
       if (lowerKey === 'r') {
         e.preventDefault();
         exitSidebarFocus({ blurActive: true });
@@ -1835,6 +1980,8 @@
             onToggleSelectAll={handleToggleSelectAll}
             onInlineUpdate={handleInlineUpdateExpense}
             onQuickSettleSplit={handleQuickSettleSplit}
+            onDropReceiptOnEmpty={handleDropReceiptOnEmpty}
+            onDropReceiptOnRow={(expense, file) => void handleDropReceiptOnRow(expense, file)}
           />
 
           <div class="bulk-float">
@@ -1857,7 +2004,8 @@
 
           <MobileActionBar
             hidden={mobileBarHidden}
-            onScan={() => quickAddRef?.openScan()}
+            scanLabel="Add receipt"
+            onScan={() => openReceiptPhotoOrScan()}
             onAdd={() => void focusQuickAdd()}
             onBalances={openMobileBalances}
           />
@@ -1886,6 +2034,8 @@
               onSettleSplit={handleQuickSettleSplit}
               onVoidSettlement={handleVoidSettlement}
               onRefreshGroup={() => appState.refreshActiveGroup({ silent: true })}
+              onSetReceipt={handleSetExpenseReceipt}
+              onDeleteReceipt={handleDeleteExpenseReceipt}
             />
           {/key}
         {:else}
@@ -1966,6 +2116,8 @@
     initialTitle={scanReceiptInitialTitle}
     initialCurrency={scanReceiptInitialCurrency}
     initialPaidByMemberId={scanReceiptInitialPaidByMemberId}
+    initialReceiptId={scanReceiptInitialReceiptId}
+    initialPreviewUrl={scanReceiptInitialPreviewUrl}
     groups={appState.orderedGroups}
     {activeGroup}
     activeMembers={appState.members}
@@ -1975,6 +2127,68 @@
     onBack={scanReceiptBackToComposer ? backFromScanReceipt : undefined}
     onCreated={handleReceiptExpenseCreated}
   />
+
+  <Modal
+    open={replaceReceiptConfirm !== null}
+    onClose={closeReplaceReceiptConfirm}
+    title="Replace receipt?"
+    size="sm"
+    busy={replaceReceiptConfirm?.submitting ?? false}
+  >
+    {#if replaceReceiptConfirm}
+      <div class="rrc-body">
+        <p class="rrc-copy">
+          Replace the receipt photo on <strong>{replaceReceiptConfirm.expense.title}</strong>?
+        </p>
+        <div class="rrc-compare">
+          <div class="rrc-thumb-col">
+            <span class="rrc-thumb-label">Current</span>
+            <div class="rrc-thumb-frame">
+              {#if replaceReceiptConfirm.expense.receipt_id}
+                <img
+                  src={api.receipts.getImageUrl(replaceReceiptConfirm.expense.receipt_id)}
+                  alt="Current receipt"
+                  class="rrc-thumb-img"
+                />
+              {/if}
+            </div>
+          </div>
+          <span class="rrc-arrow" aria-hidden="true">
+            <Icon name="arrow-right" size={14} />
+          </span>
+          <div class="rrc-thumb-col">
+            <span class="rrc-thumb-label">New</span>
+            <div class="rrc-thumb-frame rrc-thumb-new">
+              <img
+                src={replaceReceiptConfirm.newPreviewUrl}
+                alt="New receipt"
+                class="rrc-thumb-img"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
+
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-sm"
+        disabled={replaceReceiptConfirm?.submitting ?? false}
+        onclick={closeReplaceReceiptConfirm}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-primary"
+        disabled={replaceReceiptConfirm?.submitting ?? false}
+        onclick={() => void confirmReplaceRowReceipt()}
+      >
+        {replaceReceiptConfirm?.submitting ? 'Replacing…' : 'Replace'}
+      </button>
+    {/snippet}
+  </Modal>
 
   <InviteModal
     open={inviteOpen}
@@ -2033,6 +2247,7 @@
     onOpenGroupSettings={() => void groupHeaderRef?.openGroupDefaults?.()}
     onSettleUp={() => leaveInspector(handleSettleUpFromPalette)}
     onNewExpense={() => void focusQuickAdd()}
+    onAttachReceiptPhoto={activeGroup ? () => openReceiptPhotoOrScan() : undefined}
     onScanReceipt={() => openScanReceipt('scan')}
     onNewGroup={() => openCreateGroup()}
     onCopyInviteLink={() => void handleCopyInviteLink()}
@@ -2355,5 +2570,75 @@
     .bulk-float {
       bottom: var(--mobile-bar-clearance);
     }
+  }
+
+  /* Replace receipt confirmation modal (row drop onto expense that already has a receipt) */
+  .rrc-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .rrc-copy {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--ink-secondary);
+  }
+
+  .rrc-copy strong {
+    color: var(--ink-primary);
+    font-weight: 600;
+  }
+
+  .rrc-compare {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-sidebar);
+  }
+
+  .rrc-thumb-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rrc-thumb-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-muted);
+  }
+
+  .rrc-thumb-frame {
+    width: 72px;
+    height: 92px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    overflow: hidden;
+    box-shadow: var(--shadow-xs);
+  }
+
+  .rrc-thumb-new {
+    border-color: var(--focus-ring);
+  }
+
+  .rrc-thumb-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .rrc-arrow {
+    color: var(--ink-muted);
+    display: inline-flex;
+    margin-top: 16px;
   }
 </style>

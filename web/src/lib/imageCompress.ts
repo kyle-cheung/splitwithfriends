@@ -7,8 +7,6 @@ export interface CompressReceiptOptions {
 const DEFAULT_MAX_DIMENSION = 1600;
 const DEFAULT_QUALITY = 0.82;
 const DEFAULT_MAX_BYTES = 4.5 * 1024 * 1024;
-const SMALL_FILE_THRESHOLD_BYTES = 500 * 1024;
-const PASSTHROUGH_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -27,8 +25,9 @@ function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<B
 
 /**
  * Pure browser client-side receipt image compression helper.
- * Scales down large photos to `maxDimension` and re-encodes as `image/jpeg`
- * (retrying at lower quality if still above `maxBytes`).
+ * Always draws browser-decoded images onto a `<canvas>` and re-encodes as clean
+ * `image/jpeg` (stripping EXIF/GPS metadata before group-visible upload), scaling
+ * down large photos to `maxDimension` and retrying at lower quality if above `maxBytes`.
  * Gracefully falls back to the original file if running outside a browser
  * or if image decoding fails, allowing backend validation to handle it.
  */
@@ -66,18 +65,6 @@ export async function compressReceiptImage(
     }
 
     const largestSide = Math.max(naturalWidth, naturalHeight);
-    const isPassthroughFormat = PASSTHROUGH_MIME_TYPES.has(file.type.toLowerCase());
-
-    // Already a compact web-ready image within dimension and byte limits.
-    if (
-      isPassthroughFormat &&
-      file.size <= SMALL_FILE_THRESHOLD_BYTES &&
-      file.size <= maxBytes &&
-      largestSide <= maxDimension
-    ) {
-      return file;
-    }
-
     const scale = largestSide > maxDimension ? maxDimension / largestSide : 1;
     const targetWidth = Math.max(1, Math.round(naturalWidth * scale));
     const targetHeight = Math.max(1, Math.round(naturalHeight * scale));
@@ -119,17 +106,8 @@ export async function compressReceiptImage(
       return file;
     }
 
-    // If no resizing occurred and re-encoding increased file size while original is already compliant, keep original.
-    if (
-      isPassthroughFormat &&
-      scale === 1 &&
-      file.size <= maxBytes &&
-      bestBlob.size >= file.size
-    ) {
-      return file;
-    }
-
-    return new File([bestBlob], 'receipt.jpg', {
+    const baseName = file.name.replace(/\.[^.]+$/, '').trim() || 'receipt';
+    return new File([bestBlob], `${baseName}.jpg`, {
       type: 'image/jpeg',
       lastModified: Date.now(),
     });

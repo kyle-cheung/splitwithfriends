@@ -1218,3 +1218,98 @@ func TestMockExtractorAndServiceFromConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestStripImageMetadata(t *testing.T) {
+	t.Run("strips JPEG APP1, APP2 MPF, and trailing multi-picture JPEG GPS payload", func(t *testing.T) {
+		var buf bytes.Buffer
+		img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+			t.Fatalf("jpeg encode: %v", err)
+		}
+		base := buf.Bytes()
+
+		// Inject APP1 EXIF/GPS and APP2 MPF right after SOI, plus a trailing secondary JPEG with GPS after EOI.
+		exifPayload := []byte("Exif\x00\x00GPS_MAIN_SECRET")
+		app1 := append([]byte{0xFF, 0xE1, byte((len(exifPayload) + 2) >> 8), byte((len(exifPayload) + 2) & 0xFF)}, exifPayload...)
+		mpfPayload := []byte("MPF\x00DUMMY_MPF")
+		app2MPF := append([]byte{0xFF, 0xE2, byte((len(mpfPayload) + 2) >> 8), byte((len(mpfPayload) + 2) & 0xFF)}, mpfPayload...)
+		trailingThumb := append([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x16}, []byte("Exif\x00\x00GPS_MPF_SECRET")...)
+		trailingThumb = append(trailingThumb, 0xFF, 0xD9)
+
+		withMeta := make([]byte, 0, len(base)+len(app1)+len(app2MPF)+len(trailingThumb))
+		withMeta = append(withMeta, base[:2]...)
+		withMeta = append(withMeta, app1...)
+		withMeta = append(withMeta, app2MPF...)
+		withMeta = append(withMeta, base[2:]...)
+		withMeta = append(withMeta, trailingThumb...)
+
+		stripped := StripImageMetadata(withMeta, "image/jpeg")
+		if bytes.Contains(stripped, []byte("GPS_MAIN_SECRET")) {
+			t.Fatalf("expected main EXIF GPS payload to be stripped")
+		}
+		if bytes.Contains(stripped, []byte("GPS_MPF_SECRET")) {
+			t.Fatalf("expected trailing MPF EXIF GPS payload to be stripped")
+		}
+		if bytes.Contains(stripped, []byte("DUMMY_MPF")) {
+			t.Fatalf("expected APP2 MPF pointer to be stripped")
+		}
+		if ct, err := ValidateImage(stripped, DefaultMaxUploadBytes); err != nil || ct != "image/jpeg" {
+			t.Fatalf("stripped JPEG failed validation: ct=%q err=%v", ct, err)
+		}
+	})
+
+	t.Run("strips WebP EXIF and XMP chunks and clears VP8X metadata flags", func(t *testing.T) {
+		vp8xPayload := []byte{
+			0x0C, 0x00, 0x00, 0x00, // flags: EXIF (0x08) | XMP (0x04)
+			0x07, 0x00, 0x00, // width - 1 = 7 -> 8px
+			0x05, 0x00, 0x00, // height - 1 = 5 -> 6px
+		}
+		exifPayload := []byte("GPS_WEBP_SECRET") // 15 bytes (odd -> 1 pad byte)
+		xmpPayload := []byte("<xmp>SECRET</xmp>")
+		vp8Payload := []byte{0x00, 0x00, 0x00, 0x9D, 0x01, 0x2A, 0x08, 0x00, 0x06, 0x00}
+
+		appendChunk := func(dst []byte, fourCC string, payload []byte) []byte {
+			dst = append(dst, []byte(fourCC)...)
+			var sz [4]byte
+			binary.LittleEndian.PutUint32(sz[:], uint32(len(payload)))
+			dst = append(dst, sz[:]...)
+			dst = append(dst, payload...)
+			if len(payload)%2 == 1 {
+				dst = append(dst, 0x00)
+			}
+			return dst
+		}
+
+		body := []byte("WEBP")
+		body = appendChunk(body, "VP8X", vp8xPayload)
+		body = appendChunk(body, "VP8 ", vp8Payload)
+		body = appendChunk(body, "EXIF", exifPayload)
+		body = appendChunk(body, "XMP ", xmpPayload)
+
+		webp := make([]byte, 0, 8+len(body))
+		webp = append(webp, []byte("RIFF")...)
+		var riffSz [4]byte
+		binary.LittleEndian.PutUint32(riffSz[:], uint32(len(body)))
+		webp = append(webp, riffSz[:]...)
+		webp = append(webp, body...)
+
+		if ct, err := ValidateImage(webp, DefaultMaxUploadBytes); err != nil || ct != "image/webp" {
+			t.Fatalf("input WebP failed validation: ct=%q err=%v", ct, err)
+		}
+
+		stripped := StripImageMetadata(webp, "image/webp")
+		if bytes.Contains(stripped, []byte("GPS_WEBP_SECRET")) {
+			t.Fatalf("expected WebP EXIF payload to be stripped")
+		}
+		if bytes.Contains(stripped, []byte("<xmp>SECRET</xmp>")) {
+			t.Fatalf("expected WebP XMP payload to be stripped")
+		}
+		// Verify VP8X flags cleared EXIF/XMP bits (offset 20 = 12 RIFF+WEBP + 8 VP8X header)
+		if stripped[20]&0x0C != 0 {
+			t.Fatalf("expected VP8X EXIF/XMP flag bits cleared, got 0x%02x", stripped[20])
+		}
+		if ct, err := ValidateImage(stripped, DefaultMaxUploadBytes); err != nil || ct != "image/webp" {
+			t.Fatalf("stripped WebP failed validation: ct=%q err=%v", ct, err)
+		}
+	})
+}
