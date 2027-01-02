@@ -45,11 +45,13 @@
     GroupMember,
     ItemizedExpenseDetail,
     ItemizedMemberBreakdown,
+    ItemizedSummary,
     UpdateExpenseItemInput,
   } from '../types';
   import { focusInView } from '../focusInView';
   import { canShare, shareLink } from '../share';
   import { shareWidth } from '../shareWidth';
+  import { appState } from '../stores/app.svelte';
 
   const MAX_AMOUNT_MINOR = 1_000_000_000_000_000;
 
@@ -127,6 +129,8 @@
     isEditing: boolean;
     formattedAmount: string;
     subtext: string;
+    /** One unit's price, with ≈ when the total doesn't divide evenly. Multi-quantity items only. */
+    unitLabel: string;
     scope: ScopeViewModel;
     selfState: 'on' | 'part' | 'off';
   }
@@ -164,6 +168,11 @@
     canSelfClaim?: boolean;
     variant?: 'inspector' | 'sheet';
     hideHeader?: boolean;
+    /**
+     * On a link page's receipt slip: calm rows (circles only once someone can claim), quiet tax and breakdown, and
+     * no save bar: the page shows Save and Discard itself through `saveClaims()` and `discardClaims()`.
+     */
+    paper?: boolean;
     onToggleClaim?: (
       itemId: string,
       memberId: string,
@@ -206,6 +215,7 @@
     canSelfClaim = false,
     variant = 'inspector',
     hideHeader = false,
+    paper = false,
     onToggleClaim,
     onSetClaims,
     onBatchSaveClaims,
@@ -313,6 +323,9 @@
     }
     return map;
   });
+
+  /** Opening a bill link joins its group, so the share controls say so. */
+  let shareGroupName = $derived(appState.activeGroup?.name ?? '');
 
   let showOverflowMenu = $derived(
     canAssignOthers && Boolean(onResetLink || onAddPerson || onDeleteExpense),
@@ -443,6 +456,11 @@
       : 'clean';
   }
 
+  /** The summary with unsaved claims applied, so a page can show someone's share before they save. */
+  export function previewSummary(): ItemizedSummary {
+    return displayedSummary;
+  }
+
   export function claimCount(): number {
     return stagedClaims.size;
   }
@@ -457,7 +475,7 @@
     errorNotice = null;
   }
 
-  async function saveClaims(): Promise<void> {
+  export async function saveClaims(): Promise<void> {
     if (!onBatchSaveClaims || !claimCount() || editState() === 'saving' || pendingCount > 0) return;
     for (const [itemId, edits] of stagedClaims) {
       const item = detail.items.find((item) => item.id === itemId);
@@ -1083,6 +1101,13 @@
     return 'off';
   }
 
+  function unitPriceLabel(item: ExpenseItem): string {
+    const qty = normalizeQty(item);
+    if (qty <= 1) return '';
+    const unit = formatMinor(getUnitAmounts(item)[0], paidCurrency);
+    return item.amount_minor % qty === 0 ? unit : `≈ ${unit}`;
+  }
+
   function itemSubtext(item: ExpenseItem): string {
     const qty = normalizeQty(item);
     if (qty > 1) {
@@ -1135,6 +1160,7 @@
         isEditing: editingItemId === item.id,
         formattedAmount: formatMinor(item.amount_minor, paidCurrency),
         subtext: itemSubtext(item),
+        unitLabel: paper ? unitPriceLabel(item) : '',
         scope: buildScopeViewModel(item, null),
         selfState: computeSelfState(item, null),
       };
@@ -1371,6 +1397,12 @@
       });
     }
     return entries;
+  }
+
+  /** Everyone on an item, for the static stack on a link page. Counts show only where they differ. */
+  function paperPeopleOf(item: ExpenseItem): { people: SharedStripEntry[]; showCounts: boolean } {
+    const people = sharedStripEntries(item).filter((entry) => entry.count > 0);
+    return { people, showCounts: new Set(people.map((entry) => entry.count)).size > 1 };
   }
 
   function roundsMembersFor(item: ExpenseItem): RoundsMember[] {
@@ -1842,6 +1874,7 @@
     'ei-sheet',
     variant === 'sheet' && 'ei-sheet-variant',
     !canAssignOthers && 'ei-mode-self',
+    paper && 'ei-paper',
     pendingCount > 0 && 'ei-busy',
   ]}
 >
@@ -1942,6 +1975,10 @@
         {/if}
       </div>
 
+      {#if canAssignOthers && onCopyLink && shareGroupName}
+        <p class="ei-share-note">Anyone with this link can join {shareGroupName}.</p>
+      {/if}
+
       {#if menuOpen && showOverflowMenu && !isNarrowViewport}
         <div bind:this={menuEl} class="ei-menu" role="menu">
           {@render overflowMenuItems()}
@@ -1973,7 +2010,7 @@
 
   <!-- Line Items -->
   <div class="ei-items">
-    {#if itemRows.length > 0}
+    {#if itemRows.length > 0 && (!paper || canSelfClaim)}
       <p class="ei-items-hint">
         {canAssignOthers ? 'Who had what?' : 'Tap the items you had'}
       </p>
@@ -2050,6 +2087,79 @@
             </div>
           </div>
         </form>
+      {:else if paper && !canAssignOthers}
+        <!-- Link page row: name and price, then quantity, people and Unclaimed in words. Circles only once someone can claim. -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          class={[
+            'ei-item',
+            'ei-pr',
+            canSelfClaim && 'ei-pr-tappable',
+            row.selfState === 'on' && 'ei-pr-on',
+            row.selfState === 'part' && 'ei-pr-part',
+          ]}
+          onclick={row.isMulti && !canSelfClaim ? () => onNeedIdentity?.() : undefined}
+        >
+          {#if row.isMulti}
+            <div class="ei-pr-line">
+              <button
+                type="button"
+                class={['ei-pr-main', 'ei-qty', row.isExpanded && 'ei-qty-open']}
+                aria-expanded={row.isExpanded}
+                aria-label="{row.isExpanded ? 'Collapse' : 'Expand'} {row.qty} units of {row.item.description}"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (!canSelfClaim) {
+                    onNeedIdentity?.();
+                    return;
+                  }
+                  toggleExpandUnits(row.item.id);
+                }}
+              >
+                <span class="ei-item-name">{row.item.description}</span>
+                <span class="ei-chev" aria-hidden="true"><Icon name="chevron-right" size={13} /></span>
+              </button>
+              <span class="ei-pr-amt mono-num">{row.formattedAmount}</span>
+              {#if canSelfClaim}
+                {@render selfCheckCircle(row.selfState)}
+              {/if}
+            </div>
+            <div class="ei-pr-sub">
+              <span class="ei-pr-qty mono-num">{row.qty} × {row.unitLabel}</span>
+              {#if canSelfClaim}
+                {#if sharedStripEntries(row.item).length}
+                  {@render sharedStrip(row.item)}
+                {/if}
+              {:else}
+                {@render paperPeople(row.item)}
+              {/if}
+              {@render paperUnclaimed(row)}
+            </div>
+            {#if row.isExpanded}
+              {@render roundsGrid(row)}
+            {/if}
+          {:else}
+            <button
+              type="button"
+              class="ei-pr-main ei-pr-toggle"
+              aria-pressed={canSelfClaim ? row.selfState === 'on' : undefined}
+              onclick={() => handleItemRowClick(row.item)}
+            >
+              <span class="ei-pr-body">
+                <span class="ei-item-name">{row.item.description}</span>
+                <span class="ei-pr-sub">
+                  {@render paperPeople(row.item)}
+                  {@render paperUnclaimed(row)}
+                </span>
+              </span>
+              <span class="ei-pr-amt mono-num">{row.formattedAmount}</span>
+              {#if canSelfClaim}
+                {@render selfCheckCircle(row.selfState)}
+              {/if}
+            </button>
+          {/if}
+        </div>
       {:else if !canAssignOthers}
         <!-- Self-claim row: the title toggle (qty 1) and strip are sibling buttons, never nested. -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2247,7 +2357,7 @@
     {/if}
   </div>
 
-  {#if onBatchSaveClaims}
+  {#if onBatchSaveClaims && !paper}
     <ClaimSaveBar
       count={claimCount()}
       busy={editState() === 'saving'}
@@ -2578,6 +2688,37 @@
       </button>
     {/if}
   </div>
+{/snippet}
+
+{#snippet paperUnclaimed(row: ItemRowViewModel)}
+  {#if row.unclaimedUnits > 0}
+    <span class="ei-pr-unclaimed">
+      {row.unclaimedUnits < row.qty ? `${row.unclaimedUnits} of ${row.qty} unclaimed` : 'Unclaimed'}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet paperPeople(item: ExpenseItem)}
+  {@render paperStack(paperPeopleOf(item))}
+{/snippet}
+
+{#snippet paperStack({ people, showCounts }: { people: SharedStripEntry[]; showCounts: boolean })}
+  {#if people.length}
+    <span
+      class={['ei-pr-stack', showCounts && 'ei-pr-stack-counts']}
+      role="img"
+      aria-label="Shared by {people
+        .map((entry) => (showCounts ? `${entry.member.display_name} (${entry.count})` : entry.member.display_name))
+        .join(', ')}"
+    >
+      {#each people as entry (entry.member.id)}
+        <span class="ei-pr-person" aria-hidden="true">
+          <span class="ei-pr-av" style={entry.style}>{entry.initials}</span>
+          {#if showCounts}<span class="ei-pr-cnt mono-num">×{entry.count}</span>{/if}
+        </span>
+      {/each}
+    </span>
+  {/if}
 {/snippet}
 
 {#snippet unclaimedIndicator(row: ItemRowViewModel)}
@@ -5207,6 +5348,267 @@
 
     .ei-chev {
       transition: none;
+    }
+  }
+  /* ---------- Share note (inspector) ---------- */
+  .ei-share-note {
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--ink-secondary);
+  }
+
+  /* ---------- On a link page's slip (`paper`) ---------- */
+  .ei-paper {
+    background: transparent;
+  }
+
+  .ei-paper .ei-items {
+    padding: 0;
+  }
+
+  .ei-paper .ei-items-hint {
+    padding: 0 20px 12px;
+    font-size: 13.5px;
+    color: var(--ink-secondary);
+    text-align: center;
+  }
+
+  .ei-pr {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 66px;
+    padding: 12px 20px;
+    border: none;
+    border-top: var(--slip-rule, 1px dashed var(--border-strong));
+    border-radius: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .ei-pr:hover {
+    background: transparent;
+  }
+
+  .ei-pr.ei-pr-on {
+    background: var(--bg-selected);
+  }
+
+  .ei-pr.ei-pr-part {
+    background: color-mix(in srgb, var(--bg-selected) 55%, transparent);
+  }
+
+  @media (hover: hover) {
+    .ei-pr:hover {
+      background: var(--bg-sidebar);
+    }
+
+    .ei-pr.ei-pr-on:hover {
+      background: var(--bg-selected);
+    }
+  }
+
+  .ei-pr-line {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .ei-pr-main {
+    color: var(--ink-primary);
+    text-align: left;
+  }
+
+  /* A qty-1 row is one button: name and the small line on the left, the price, then the circle */
+  .ei-pr-toggle {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: calc(100% + 40px);
+    min-height: 66px;
+    margin: -12px -20px;
+    padding: 12px 20px;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+  }
+
+  .ei-pr-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -3px;
+  }
+
+  .ei-pr-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .ei-pr .ei-item-name {
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* The multi-quantity toggle keeps the rounds grid behind a quiet name and chevron */
+  .ei-pr .ei-qty {
+    flex: 1;
+    justify-content: flex-start;
+    min-height: 44px;
+    margin: -7px 0 -7px -6px;
+    padding: 4px 6px;
+  }
+
+  .ei-pr-amt {
+    margin-left: auto;
+    flex-shrink: 0;
+    font-size: 14.5px;
+    font-weight: 500;
+    text-align: right;
+  }
+
+  .ei-pr-sub {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    margin-top: 5px;
+    min-width: 0;
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+  }
+
+  .ei-pr-sub:empty {
+    display: none;
+  }
+
+  /* Clear of the toggle's 44px tap area above */
+  .ei-pr-line + .ei-pr-sub {
+    margin-top: 10px;
+  }
+
+  .ei-pr-qty {
+    white-space: nowrap;
+  }
+
+  .ei-pr-unclaimed {
+    color: var(--neg-ink);
+  }
+
+  .ei-pr-stack {
+    display: inline-flex;
+  }
+
+  .ei-pr-av {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    font-size: 8.5px;
+    font-weight: 600;
+    background: var(--av-bg);
+    color: var(--av-ink);
+    border: 1px var(--av-border, solid) var(--av-ring);
+    box-shadow: 0 0 0 1.5px var(--bg-canvas);
+  }
+
+  .ei-pr-on .ei-pr-av {
+    box-shadow: 0 0 0 1.5px var(--bg-selected);
+  }
+
+  .ei-pr-person {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .ei-pr-person + .ei-pr-person {
+    margin-left: -3px;
+  }
+
+  .ei-pr-stack-counts {
+    gap: 8px;
+  }
+
+  .ei-pr-stack-counts .ei-pr-person + .ei-pr-person {
+    margin-left: 0;
+  }
+
+  .ei-pr-cnt {
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+  }
+
+  .ei-pr .ei-av-cnt {
+    box-shadow: 0 0 0 2px var(--bg-canvas);
+  }
+
+  .ei-pr .ei-rounds-wrap {
+    margin-top: 12px;
+  }
+
+  /* Tax and Breakdown: quiet rows under a dashed rule */
+  .ei-paper .ei-extras,
+  .ei-paper .ei-people-collapsible {
+    border-top: var(--slip-rule, 1px dashed var(--border-strong));
+  }
+
+  .ei-paper .ei-people-collapsible {
+    border-top: none;
+  }
+
+  .ei-paper .ei-extras-row,
+  .ei-paper .ei-people-toggle {
+    min-height: 44px;
+    padding: 8px 20px;
+    color: var(--ink-secondary);
+  }
+
+  .ei-paper .ei-extras {
+    padding-top: 4px;
+  }
+
+  .ei-paper .ei-people-collapsible {
+    padding-bottom: 6px;
+  }
+
+  .ei-paper .ei-extras-lbl,
+  .ei-paper .ei-extras-val,
+  .ei-paper .ei-people-toggle-lbl {
+    font-size: 13.5px;
+    font-weight: 400;
+    color: var(--ink-secondary);
+  }
+
+  .ei-paper .ei-extras-val {
+    font-family: var(--font-mono);
+  }
+
+  .ei-paper .ei-extras-row:hover,
+  .ei-paper .ei-people-toggle:hover {
+    background: transparent;
+    color: var(--ink-primary);
+  }
+
+  .ei-paper .ei-extras-readonly {
+    padding: 0 20px 8px;
+  }
+
+  .ei-paper .ei-people-list-self {
+    padding: 0 12px 6px;
+  }
+
+  @media (forced-colors: active) {
+    .ei-pr.ei-pr-on {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
     }
   }
 </style>
