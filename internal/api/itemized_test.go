@@ -65,6 +65,41 @@ func (u testSessionUser) headers() map[string]string {
 	return map[string]string{CSRFHeaderName: u.csrfToken}
 }
 
+// seedLegacyShareGuest recreates a bill-only (expense_only) guest the way share links made them
+// before claiming on a bill link joined the group. Share links no longer create these seats, but
+// existing ones stay until the guest joins again. claimMemberID picks an unclaimed seat to take
+// over; empty creates a new seat called name. Returns the guest's member ID.
+func seedLegacyShareGuest(t *testing.T, st *store.Store, groupID, expenseID, userID, claimMemberID, name string) string {
+	t.Helper()
+	ctx := context.Background()
+	memberID := claimMemberID
+	if memberID != "" {
+		res, err := st.DB().ExecContext(ctx,
+			`UPDATE group_members SET user_id = ?, claimed_at = CURRENT_TIMESTAMP, access_scope = 'expense_only'
+			 WHERE id = ? AND group_id = ? AND user_id IS NULL`,
+			userID, memberID, groupID)
+		if err != nil {
+			t.Fatalf("seed legacy guest on seat: %v", err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("seed legacy guest: seat %s is not an unclaimed placeholder", memberID)
+		}
+	} else {
+		memberID = store.NewID("mem")
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO group_members (id, group_id, user_id, display_name, role, access_scope, claimed_at)
+			 VALUES (?, ?, ?, ?, 'member', 'expense_only', CURRENT_TIMESTAMP)`,
+			memberID, groupID, userID, name); err != nil {
+			t.Fatalf("seed legacy guest seat: %v", err)
+		}
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO expense_share_grants (expense_id, member_id) VALUES (?, ?)`, expenseID, memberID); err != nil {
+		t.Fatalf("seed legacy guest grant: %v", err)
+	}
+	return memberID
+}
+
 func (e *itemizedTestEnv) registerUser(t *testing.T, name, email, paymentMethod, paymentHandle string) testSessionUser {
 	t.Helper()
 	rec := doJSONReq(t, e.handler, http.MethodPost, "/api/v1/auth/signup", map[string]any{
@@ -684,9 +719,14 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 		t.Fatalf("anon shared preview failed (%d): %s", anonRec.Code, anonRec.Body.String())
 	}
 	anonBody := anonRec.Body.String()
-	for _, forbidden := range []string{"@alice-secret-handle", alice.user.ID, scanResp.ReceiptID, "viewer_net_minor", "viewer_payable_minor"} {
+	for _, forbidden := range []string{"@alice-secret-handle", alice.user.ID, scanResp.ReceiptID, "viewer_net_minor", "viewer_payable_minor", otherDetail.Expense.ID, "Private Taxi"} {
 		if strings.Contains(anonBody, forbidden) {
 			t.Fatalf("SECURITY VIOLATION: anonymous shared preview leaked %q", forbidden)
+		}
+	}
+	for _, path := range []string{"/api/v1/groups/" + groupID, "/api/v1/groups/" + groupID + "/expenses"} {
+		if rec := doJSONReq(t, env.handler, http.MethodGet, path, nil, nil); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected anonymous GET %s to be 401, got %d: %s", path, rec.Code, rec.Body.String())
 		}
 	}
 	var anonResp sharedExpenseResponse
@@ -753,16 +793,15 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 		t.Fatalf("expected 403 SESSION_REQUIRED for Bearer join, got %d: %s", bearerJoinRec.Code, bearerJoinRec.Body.String())
 	}
 
-	// 6. Dave joins via session claiming the unclaimed placeholder seat -> expense_only grant!
-	daveJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+shareToken+"/join", map[string]any{
-		"member_id": placeholderDaveID,
-	}, dave.headers(), dave.cookie)
+	// 6. Dave is a bill-only guest on the placeholder seat from before bill links joined the group.
+	seedLegacyShareGuest(t, env.st, groupID, expID, dave.user.ID, placeholderDaveID, "")
+	daveJoinRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/shared/"+shareToken, nil, nil, dave.cookie)
 	if daveJoinRec.Code != http.StatusOK {
-		t.Fatalf("dave join failed (%d): %s", daveJoinRec.Code, daveJoinRec.Body.String())
+		t.Fatalf("dave shared preview failed (%d): %s", daveJoinRec.Code, daveJoinRec.Body.String())
 	}
 	var daveJoined sharedExpenseResponse
 	if err := json.Unmarshal(daveJoinRec.Body.Bytes(), &daveJoined); err != nil {
-		t.Fatalf("decode dave join: %v", err)
+		t.Fatalf("decode dave preview: %v", err)
 	}
 	if !daveJoined.Authenticated || daveJoined.IsGroupMember || daveJoined.CanAssignOthers {
 		t.Fatalf("expected expense_only guest flags for Dave, got %+v", daveJoined)
@@ -783,12 +822,22 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 		t.Fatalf("expected 409 SEAT_ALREADY_CLAIMED, got %d: %s", eveClaimDupRec.Code, eveClaimDupRec.Body.String())
 	}
 
-	// Eve joins as a new expense_only member with display_name.
+	// Eve joins as someone new and becomes a full member of the group.
 	eveJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+shareToken+"/join", map[string]any{
 		"display_name": "Eve Guest",
 	}, eve.headers(), eve.cookie)
 	if eveJoinRec.Code != http.StatusOK {
 		t.Fatalf("eve join as new member failed (%d): %s", eveJoinRec.Code, eveJoinRec.Body.String())
+	}
+	var eveJoined sharedExpenseResponse
+	if err := json.Unmarshal(eveJoinRec.Body.Bytes(), &eveJoined); err != nil {
+		t.Fatalf("decode eve join: %v", err)
+	}
+	if !eveJoined.IsGroupMember || !eveJoined.CanAssignOthers || eveJoined.ViewerMemberID == nil {
+		t.Fatalf("expected Eve to be a full group member after joining, got %+v", eveJoined)
+	}
+	if rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+otherDetail.Expense.ID+"/itemized", nil, nil, eve.cookie); rec.Code != http.StatusOK {
+		t.Fatalf("expected Eve to read the group's other expense, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 7. Dave CAN access GET /expenses/{id}/itemized and GET /receipts/{receiptId} (both /receipts/{id} and /receipts/{id}/image).
@@ -899,6 +948,27 @@ func TestItemizedV2_SharedPreviewJoinGuestIsolationAndReceipts(t *testing.T) {
 	if outsiderRcp.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for outsider fetching receipt, got %d", outsiderRcp.Code)
 	}
+
+	// 11. Dave joins again (the page's "Go to group"): same seat, same figures, now a full member.
+	var daveBefore sharedExpenseResponse
+	_ = json.Unmarshal(doJSONReq(t, env.handler, http.MethodGet, "/api/v1/shared/"+shareToken, nil, nil, dave.cookie).Body.Bytes(), &daveBefore)
+	daveUpgradeRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+shareToken+"/join", nil, dave.headers(), dave.cookie)
+	if daveUpgradeRec.Code != http.StatusOK {
+		t.Fatalf("dave upgrade join failed (%d): %s", daveUpgradeRec.Code, daveUpgradeRec.Body.String())
+	}
+	var daveUpgraded sharedExpenseResponse
+	if err := json.Unmarshal(daveUpgradeRec.Body.Bytes(), &daveUpgraded); err != nil {
+		t.Fatalf("decode dave upgrade: %v", err)
+	}
+	if !daveUpgraded.IsGroupMember || daveUpgraded.ViewerMemberID == nil || *daveUpgraded.ViewerMemberID != placeholderDaveID {
+		t.Fatalf("expected Dave upgraded in place on seat %s, got %+v", placeholderDaveID, daveUpgraded)
+	}
+	if daveBefore.ViewerNetMinor == nil || daveUpgraded.ViewerNetMinor == nil || *daveUpgraded.ViewerNetMinor != *daveBefore.ViewerNetMinor {
+		t.Fatalf("expected Dave's net to be unchanged by the upgrade, before=%v after=%v", daveBefore.ViewerNetMinor, daveUpgraded.ViewerNetMinor)
+	}
+	if rec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/groups/"+groupID+"/expenses", nil, nil, dave.cookie); rec.Code != http.StatusOK {
+		t.Fatalf("expected upgraded Dave to read the group, got %d: %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestItemizedV2_GuestPayoutHandlesLimitedToPayer(t *testing.T) {
@@ -954,13 +1024,8 @@ func TestItemizedV2_GuestPayoutHandlesLimitedToPayer(t *testing.T) {
 		t.Fatalf("decode share link: %v", err)
 	}
 
-	// Charlie joins via share link as an expense_only guest.
-	charlieJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+shareResp.ShareToken+"/join", map[string]any{
-		"display_name": "Charlie",
-	}, charlie.headers(), charlie.cookie)
-	if charlieJoinRec.Code != http.StatusOK {
-		t.Fatalf("charlie shared join failed (%d): %s", charlieJoinRec.Code, charlieJoinRec.Body.String())
-	}
+	// Charlie is a bill-only guest from before bill links joined the group.
+	guestID := seedLegacyShareGuest(t, env.st, groupID, expID, charlie.user.ID, "", "Charlie")
 
 	// 1. Guest GET /expenses/{id}/itemized must expose payer's handle ONLY (never Bob's or other members').
 	guestDetailRec := doJSONReq(t, env.handler, http.MethodGet, "/api/v1/expenses/"+expID+"/itemized", nil, nil, charlie.cookie)
@@ -1018,11 +1083,6 @@ func TestItemizedV2_GuestPayoutHandlesLimitedToPayer(t *testing.T) {
 	if asOwner.Code != http.StatusOK {
 		t.Fatalf("owner batch (%d): %s", asOwner.Code, asOwner.Body)
 	}
-	var joined sharedExpenseResponse
-	if err := json.Unmarshal(charlieJoinRec.Body.Bytes(), &joined); err != nil || joined.ViewerMemberID == nil {
-		t.Fatalf("missing guest membership (%v): %s", err, charlieJoinRec.Body)
-	}
-	guestID := *joined.ViewerMemberID
 	headers := charlie.headers()
 	headers[IdempotencyKeyHeader] = "charlie-add-claim"
 	claimSelf := map[string]any{"items": []map[string]any{{"item_id": itemID, "member_id": guestID, "on": true}}}
@@ -1254,13 +1314,14 @@ func TestHardeningB1_F03_F04_F07_AccessScopeReleaseSeatAndErrors(t *testing.T) {
 	alice := env.registerUser(t, "Alice", "alice-f04@example.com", "venmo", "@alice")
 	dave := env.registerUser(t, "Dave", "dave-f04@example.com", "", "")
 	eve := env.registerUser(t, "Eve", "eve-f04@example.com", "", "")
+	frank := env.registerUser(t, "Frank", "frank-f04@example.com", "", "")
 
 	g := env.createGroup(t, alice, "Ski Trip", "USD", []string{"Josh", "Charlie"})
 	aliceMemID := memberIDByName(t, g.Members, "Alice")
 	joshMemID := memberIDByName(t, g.Members, "Josh")
 	charlieMemID := memberIDByName(t, g.Members, "Charlie")
 
-	// Give Josh activity on Expense 1 so Josh cannot be claimed via share link on Expense 2.
+	// Give Josh activity on Expense 1; his seat can still be claimed via the share link on Expense 2.
 	exp1Rec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/groups/"+g.ID+"/expenses", map[string]any{
 		"title": "Lift Tickets", "paid_currency": "USD", "paid_amount_minor": 2000,
 		"paid_by_member_id": aliceMemID, "split_type": "equal", "participant_ids": []string{aliceMemID, joshMemID},
@@ -1282,21 +1343,18 @@ func TestHardeningB1_F03_F04_F07_AccessScopeReleaseSeatAndErrors(t *testing.T) {
 	var link shareLinkResponse
 	_ = json.Unmarshal(linkRec.Body.Bytes(), &link)
 
-	// F04: Claiming Josh (active on exp1) via share link -> 409 SEAT_REQUIRES_GROUP_INVITE.
+	// F04: Claiming Josh (active on exp1) via the share link makes Frank a full member on Josh's seat.
 	claimJoshRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+link.ShareToken+"/join", map[string]any{
 		"member_id": joshMemID,
-	}, dave.headers(), dave.cookie)
-	if claimJoshRec.Code != http.StatusConflict || !strings.Contains(claimJoshRec.Body.String(), "SEAT_REQUIRES_GROUP_INVITE") {
-		t.Fatalf("expected 409 SEAT_REQUIRES_GROUP_INVITE, got %d: %s", claimJoshRec.Code, claimJoshRec.Body.String())
+	}, frank.headers(), frank.cookie)
+	var frankJoined sharedExpenseResponse
+	_ = json.Unmarshal(claimJoshRec.Body.Bytes(), &frankJoined)
+	if claimJoshRec.Code != http.StatusOK || !frankJoined.IsGroupMember || frankJoined.ViewerMemberID == nil || *frankJoined.ViewerMemberID != joshMemID {
+		t.Fatalf("expected Frank to claim Josh as a full member, got %d: %s", claimJoshRec.Code, claimJoshRec.Body.String())
 	}
 
-	// Dave joins as expense_only guest.
-	daveJoinRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+link.ShareToken+"/join", map[string]any{
-		"display_name": "Dave Guest",
-	}, dave.headers(), dave.cookie)
-	var daveJoined sharedExpenseResponse
-	_ = json.Unmarshal(daveJoinRec.Body.Bytes(), &daveJoined)
-	daveMemID := *daveJoined.ViewerMemberID
+	// Dave is a bill-only guest from before bill links joined the group.
+	daveMemID := seedLegacyShareGuest(t, env.st, g.ID, exp2.Expense.ID, dave.user.ID, "", "Dave Guest")
 
 	// F27: Promoting an expense_only guest to owner returns 400 VALIDATION_ERROR.
 	promoteRec := doJSONReq(t, env.handler, http.MethodPatch, "/api/v1/groups/"+g.ID+"/members/"+daveMemID, map[string]any{
@@ -1587,9 +1645,7 @@ func TestReceiptRawUploadAndOnDemandExtract(t *testing.T) {
 	}
 	_ = json.Unmarshal(shareRec.Body.Bytes(), &shareResp)
 	guestSeatID := memberIDByName(t, grp.Members, "Guest Seat")
-	if gjRec := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+shareResp.ShareToken+"/join", map[string]any{"member_id": guestSeatID}, guest.headers(), guest.cookie); gjRec.Code != http.StatusOK {
-		t.Fatalf("guest join failed (%d): %s", gjRec.Code, gjRec.Body.String())
-	}
+	seedLegacyShareGuest(t, env.st, grp.ID, itemDetail.Expense.ID, guest.user.ID, guestSeatID, "")
 
 	// Expense-only guest and outsider are BOTH forbidden from triggering AI extract on attached raw2.
 	if r := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/receipts/"+raw2.ReceiptID+"/extract", nil, guest.headers(), guest.cookie); r.Code != http.StatusForbidden {
@@ -1886,9 +1942,7 @@ func TestAllSplitTypesExpenseReceiptAttachReplaceRemoveAndAuthz(t *testing.T) {
 		ShareToken string `json:"share_token"`
 	}
 	_ = json.Unmarshal(shareRec.Body.Bytes(), &share)
-	if r := doJSONReq(t, env.handler, http.MethodPost, "/api/v1/shared/"+share.ShareToken+"/join", map[string]any{"display_name": "Guest"}, guest.headers(), guest.cookie); r.Code != http.StatusOK {
-		t.Fatalf("guest join failed (%d): %s", r.Code, r.Body.String())
-	}
+	seedLegacyShareGuest(t, env.st, grp.ID, itemDetail.Expense.ID, guest.user.ID, "", "Guest")
 
 	guestRcp := uploadFor(guest)
 	outsiderRcp := uploadFor(outsider)
