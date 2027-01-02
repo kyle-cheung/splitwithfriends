@@ -59,7 +59,7 @@ Implemented in [`web/src/App.svelte`](../web/src/App.svelte):
 - **Orange is never text on white or cream.** Warnings use dark orange with a label or icon, never colour alone.
 - **Rose means "you owe", "Unclaimed" or an error**, always with words. Dark orange is for warnings such as a missing exchange rate.
 - **Logo:** use `LogoMark.svelte`, or `BrandMark.svelte` for the mark with its navy wordmark. The wordmark is never blue.
-- **Glass:** main actions on the sign-in pages and the phone composer's Add expense button use `GlassButton`, which takes its colour from `--action-primary-rgb`.
+- **Glass:** main actions on the sign-in pages, and Add expense and Take photo on phones, use `GlassButton`, which takes its colour from `--action-primary-rgb`.
 - **Use tokens, not hex values,** in components, without hex fallbacks. Member badge colours (`memberBadges.ts`) are a separate set.
 
 ### Tokens (`web/src/styles/tokens.css` & `global.css`)

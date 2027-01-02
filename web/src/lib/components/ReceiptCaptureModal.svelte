@@ -1,5 +1,6 @@
 <script lang="ts">
   import { MediaQuery } from 'svelte/reactivity';
+  import GlassButton from './glass/GlassButton.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PhoneHandoffPanel from './PhoneHandoffPanel.svelte';
@@ -342,15 +343,12 @@
       />
     {:else if phoneLayout.current}
       <div class="rcm-phone-actions">
-        <button
-          type="button"
-          class="btn btn-primary rcm-phone-btn"
-          disabled={cameraStarting}
-          onclick={handleTakePhotoClick}
-        >
-          <Icon name="camera" size={18} />
-          <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
-        </button>
+        <div class="rcm-take-photo">
+          <GlassButton disabled={cameraStarting} onclick={handleTakePhotoClick}>
+            <Icon name="camera" size={18} />
+            <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
+          </GlassButton>
+        </div>
         <button
           type="button"
           class="btn rcm-phone-btn"
@@ -552,6 +550,23 @@
     min-height: 48px;
     font-size: 14.5px;
     gap: 8px;
+    border-radius: 13px;
+  }
+
+  .rcm-take-photo {
+    --glass-button-radius: 13px;
+    width: 100%;
+    height: 48px;
+  }
+
+  .rcm-take-photo :global(button) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    font-size: 14.5px;
   }
 
   /* Stack PhoneHandoffPanel vertically inside size="sm" modal width */
