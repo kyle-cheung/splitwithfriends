@@ -4,6 +4,7 @@
   import ExpenseInspector from '../ExpenseInspector.svelte';
   import ExpenseItems from '../ExpenseItems.svelte';
   import ExpenseTable from '../ExpenseTable.svelte';
+  import GlassButton from '../glass/GlassButton.svelte';
   import Icon from '../Icon.svelte';
   import MobileActionBar from '../MobileActionBar.svelte';
   import QuickAddBar from '../QuickAddBar.svelte';
@@ -692,9 +693,9 @@
       {/if}
       {#snippet footer()}
         {#if receiptIsDraft}
-          <button type="button" class="btn btn-primary phone-finalize-btn" data-demo="ei-finalize" onclick={finalizeReceipt}>
-            Add expense
-          </button>
+          <div class="phone-finalize-glass">
+            <GlassButton data-demo="ei-finalize" onclick={finalizeReceipt}>Add expense</GlassButton>
+          </div>
         {:else}
           <button type="button" class="btn phone-finalize-btn" onclick={closeReceipt}>Done</button>
         {/if}
@@ -920,6 +921,19 @@
   .phone-finalize-btn {
     width: 100%;
     min-height: 44px;
+  }
+
+  /* Matches the composer's Add expense */
+  .phone-finalize-glass {
+    --glass-button-radius: 13px;
+    width: 100%;
+    height: 48px;
+  }
+
+  .phone-finalize-glass :global(.glass-button) {
+    width: 100%;
+    height: 100%;
+    font-size: 16px;
   }
 
   .phone-gh {
