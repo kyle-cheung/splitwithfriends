@@ -404,7 +404,8 @@
     if (welcome === '1') {
       mutated = true;
       url.searchParams.delete('welcome');
-      if (appState.user && !appState.user.payment_method) {
+      // Someone who signed up to claim a shared bill stays on it; payout setup can wait for the app
+      if (appState.user && !appState.user.payment_method && sharedToken === null) {
         onboardingPayoutOpen = true;
       }
     }
