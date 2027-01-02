@@ -1,5 +1,6 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
+  import GlassButton from './glass/GlassButton.svelte';
   import Icon from './Icon.svelte';
   import { api, APIError } from '../api/client';
   import { compressReceiptImage } from '../imageCompress';
@@ -232,14 +233,12 @@
         {/if}
 
         <div class="sh-actions">
-          <button
-            type="button"
-            class="btn btn-primary sh-btn-lg"
-            onclick={() => cameraInputEl?.click()}
-          >
-            <Icon name="camera" size={18} />
-            <span>Take photo</span>
-          </button>
+          <div class="sh-take-photo">
+            <GlassButton onclick={() => cameraInputEl?.click()}>
+              <Icon name="camera" size={18} />
+              <span>Take photo</span>
+            </GlassButton>
+          </div>
 
           <button
             type="button"
@@ -482,7 +481,23 @@
     font-weight: 500;
     justify-content: center;
     gap: 9px;
-    border-radius: var(--radius-md);
+    border-radius: 13px;
+  }
+
+  .sh-take-photo {
+    --glass-button-radius: 13px;
+    width: 100%;
+    height: 50px;
+  }
+
+  .sh-take-photo :global(button) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    width: 100%;
+    height: 100%;
+    font-size: 15px;
   }
 
   .sh-error {

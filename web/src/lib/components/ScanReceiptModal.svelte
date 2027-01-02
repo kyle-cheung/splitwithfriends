@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
+  import GlassButton from './glass/GlassButton.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PhoneHandoffPanel from './PhoneHandoffPanel.svelte';
@@ -1343,15 +1344,12 @@
           {:else}
             {#if phoneLayout.current}
               <div class="srm-phone-actions">
-                <button
-                  type="button"
-                  class="btn btn-primary srm-phone-btn"
-                  disabled={cameraStarting}
-                  onclick={handleTakePhotoClick}
-                >
-                  <Icon name="camera" size={18} />
-                  <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
-                </button>
+                <div class="srm-take-photo">
+                  <GlassButton disabled={cameraStarting} onclick={handleTakePhotoClick}>
+                    <Icon name="camera" size={18} />
+                    <span>{cameraStarting ? 'Opening camera…' : 'Take photo'}</span>
+                  </GlassButton>
+                </div>
                 <button
                   type="button"
                   class="btn srm-phone-btn"
@@ -2721,6 +2719,23 @@
     height: 56px;
     font-size: 16px;
     gap: 8px;
+    border-radius: 13px;
+  }
+
+  .srm-take-photo {
+    --glass-button-radius: 13px;
+    width: 100%;
+    height: 56px;
+  }
+
+  .srm-take-photo :global(button) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    font-size: 16px;
   }
 
   .srm-privacy-note {
