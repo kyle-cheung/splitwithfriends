@@ -153,10 +153,6 @@
   }
 
   .mab-add :global(.glass-button) {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
     width: 100%;
     height: 100%;
     padding: 0 12px;

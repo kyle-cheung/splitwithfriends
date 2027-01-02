@@ -1,6 +1,7 @@
 <script lang="ts">
   import AuthView from './AuthView.svelte';
   import BrandMark from './BrandMark.svelte';
+  import GlassButton from './glass/GlassButton.svelte';
   import Icon from './Icon.svelte';
   import LegalLinks from './LegalLinks.svelte';
   import PaperBackdrop from './PaperBackdrop.svelte';
@@ -196,9 +197,11 @@
         <p class="state-copy">
           {loadError || 'This invite link is invalid or has expired.'}
         </p>
-        <button type="button" class="btn btn-primary join-cta" onclick={() => navigateToApp()}>
-          Go to Receipt Club
-        </button>
+        <div class="join-cta">
+          <GlassButton onclick={() => navigateToApp()}>
+            Go to Receipt Club
+          </GlassButton>
+        </div>
       </div>
     {:else}
       <!-- Group Preview Header Card -->
@@ -249,14 +252,12 @@
           <p class="state-copy">
             Signed in as <strong>{appState.user.name}</strong>. Jump straight into {preview.group_name}.
           </p>
-          <button
-            type="button"
-            class="btn btn-primary join-cta"
-            onclick={handleOpenExistingGroup}
-          >
-            <span>Open group</span>
-            <Icon name="arrow-right" size={14} />
-          </button>
+          <div class="join-cta">
+            <GlassButton onclick={handleOpenExistingGroup}>
+              <span>Open group</span>
+              <Icon name="arrow-right" size={14} />
+            </GlassButton>
+          </div>
         </section>
       {:else}
         <!-- Signed in & not yet a member -->
@@ -278,16 +279,16 @@
                 </p>
               </div>
 
-              <button
-                type="button"
-                class="btn btn-primary join-cta"
-                disabled={upgradingGuest || Boolean(claimingMemberId) || joiningNew}
-                onclick={handleUpgradeGuestSeat}
-              >
-                {upgradingGuest
-                  ? 'Upgrading your seat...'
-                  : 'Join group (upgrade your guest seat)'}
-              </button>
+              <div class="join-cta">
+                <GlassButton
+                  disabled={upgradingGuest || Boolean(claimingMemberId) || joiningNew}
+                  onclick={handleUpgradeGuestSeat}
+                >
+                  {upgradingGuest
+                    ? 'Upgrading your seat...'
+                    : 'Join group (upgrade your guest seat)'}
+                </GlassButton>
+              </div>
             </div>
 
             {#if preview.unclaimed_members.length > 0}
@@ -385,13 +386,14 @@
                 </label>
               {/if}
 
-              <button
-                type="submit"
-                class="btn btn-primary join-cta"
-                disabled={upgradingGuest || joiningNew || Boolean(claimingMemberId)}
-              >
-                {joiningNew ? 'Joining group...' : 'Join group'}
-              </button>
+              <div class="join-cta">
+                <GlassButton
+                  type="submit"
+                  disabled={upgradingGuest || joiningNew || Boolean(claimingMemberId)}
+                >
+                  {joiningNew ? 'Joining group...' : 'Join group'}
+                </GlassButton>
+              </div>
             </form>
           {/if}
         </section>
@@ -733,10 +735,17 @@
     line-height: 1.4;
   }
 
+  /* Same size and shape as the account form's button on this page */
   .join-cta {
     width: 100%;
-    height: 38px;
-    font-size: 13px;
+    height: 48px;
+  }
+
+  .join-cta :global(button) {
+    width: 100%;
+    height: 100%;
+    padding: 0 12px;
+    font-size: 15px;
   }
 
   .join-legal-foot {
@@ -775,8 +784,7 @@
       min-height: 54px;
     }
 
-    .join-input,
-    .join-cta {
+    .join-input {
       height: 44px;
       font-size: 14px;
     }

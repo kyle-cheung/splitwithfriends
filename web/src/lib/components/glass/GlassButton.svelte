@@ -28,6 +28,10 @@
       rgba(255, 255, 255, 0.75) 100%
     );
     position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
     padding: 0 20px;
     border-radius: var(--glass-button-radius, 999px);
     color: var(--ink-inverse);
