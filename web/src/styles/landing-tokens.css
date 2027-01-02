@@ -1,8 +1,10 @@
 /*
- * The landing and How it works pages, and the demo phone inside them, keep the neutral colours the app had before the
- * brand palette. Set on the root so menus portaled to <body> match. Delete this file to bring them onto tokens.css.
+ * The landing and How it works pages keep the neutral colours the app had before the brand palette, so their dark main
+ * button doesn't compete with the blue ones in the demo phone. The phone (.phone-screen) and menus portaled to <body>
+ * use the app's colours from tokens.css.
  */
-:root:has(.landing-root, .how) {
+.landing-root,
+.how {
   --bg-selected: #eff6ff;
   --border-selected: #dbeafe;
   --ink-muted: #9ca3af;

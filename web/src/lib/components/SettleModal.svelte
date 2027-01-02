@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import Modal from './Modal.svelte';
+  import GlassButton from './glass/GlassButton.svelte';
   import Icon from './Icon.svelte';
   import PopoverSelect, { type PopoverSelectOption } from './PopoverSelect.svelte';
   import { APIError } from '../api/client';
@@ -75,6 +76,10 @@
     onViewBalances,
     onSubmit,
   }: Props = $props();
+
+  // The same test Modal and Sheet use to choose a phone sheet over a dialog
+  let asSheet = $derived(contained || mobileViewport.current);
+  let submitLabel = $derived(submitting ? 'Recording...' : 'Record settlement');
 
   interface SubmitErrorState {
     message: string;
@@ -705,7 +710,7 @@
                   {#if disableExternalLinks}
                     <button
                       type="button"
-                      class="btn btn-sm btn-primary"
+                      class="btn btn-sm sm-open-app"
                       onclick={() =>
                         onExternalLinkBlocked?.(
                           METHOD_META.venmo.label,
@@ -715,7 +720,7 @@
                       Open Venmo
                     </button>
                   {:else}
-                    <a href={venmoUrl} class="btn btn-sm btn-primary">
+                    <a href={venmoUrl} class="btn btn-sm sm-open-app">
                       Open Venmo
                     </a>
                   {/if}
@@ -723,7 +728,7 @@
                   {#if disableExternalLinks}
                     <button
                       type="button"
-                      class="btn btn-sm btn-primary"
+                      class="btn btn-sm sm-open-app"
                       onclick={() =>
                         onExternalLinkBlocked?.(
                           METHOD_META.cashapp.label,
@@ -737,7 +742,7 @@
                       href={cashAppUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="btn btn-sm btn-primary"
+                      class="btn btn-sm sm-open-app"
                     >
                       Open Cash App
                     </a>
@@ -887,22 +892,56 @@
   {/if}
 
   {#snippet footer({ close })}
-    <button type="button" class="btn" disabled={submitting} onclick={close}>
+    <button type="button" class={['btn', asSheet && 'sm-sheet-cancel']} disabled={submitting} onclick={close}>
       Cancel
     </button>
-    <button
-      type="submit"
-      form="settle-modal-form"
-      data-demo="settle-submit"
-      class="btn btn-primary"
-      disabled={!canSubmit}
-    >
-      {submitting ? 'Recording...' : 'Record settlement'}
-    </button>
+    {#if asSheet}
+      <div class="sm-sheet-submit">
+        <GlassButton type="submit" form="settle-modal-form" data-demo="settle-submit" disabled={!canSubmit}>
+          {submitLabel}
+        </GlassButton>
+      </div>
+    {:else}
+      <button type="submit" form="settle-modal-form" class="btn btn-primary" disabled={!canSubmit}>
+        {submitLabel}
+      </button>
+    {/if}
   {/snippet}
 </Modal>
 
 <style>
+  /* A light tint, so Record settlement stays the one solid blue button */
+  .sm-open-app {
+    background: var(--chosen-bg);
+    border-color: var(--chosen-border);
+    color: var(--chosen-ink);
+  }
+
+  .sm-open-app:hover {
+    border-color: var(--accent-border-strong);
+  }
+
+  /* Phone sheet footer: a glass main button beside Cancel */
+  .sm-sheet-cancel,
+  .sm-sheet-submit {
+    height: 44px;
+  }
+
+  .sm-sheet-cancel {
+    border-radius: 13px;
+  }
+
+  .sm-sheet-submit {
+    --glass-button-radius: 13px;
+    flex: 1;
+  }
+
+  .sm-sheet-submit :global(.glass-button) {
+    width: 100%;
+    height: 100%;
+    font-size: 15px;
+  }
+
   .sm-form {
     display: flex;
     flex-direction: column;
