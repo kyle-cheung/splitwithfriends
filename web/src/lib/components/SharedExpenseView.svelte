@@ -264,10 +264,10 @@
       : '',
   );
 
-  let draftTotalMinor = $derived.by<number | null>(() => {
+  /** The bill with unsaved claims applied, while there are any. */
+  let draftSummary = $derived.by<ItemizedSummary | null>(() => {
     if (!hasClaimChanges || !viewerMemberId || !expenseItemsRef) return null;
-    const preview = expenseItemsRef.previewSummary();
-    return preview.members.find((m) => m.member_id === viewerMemberId)?.total_minor ?? 0;
+    return expenseItemsRef.previewSummary();
   });
 
   // A draft belongs to one person in one seat. Signing out, switching account or losing the seat drops it.
@@ -580,7 +580,7 @@
           bind:height={shareHeight}
           shared={shared!}
           {viewerMemberId}
-          {draftTotalMinor}
+          {draftSummary}
           unsavedCount={claimCount}
           {saving}
           {payStale}
