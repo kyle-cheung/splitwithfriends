@@ -193,24 +193,21 @@
         </button>
       </div>
 
-      {#if payerHandle}
-        <div class="pay-handle-row">
+      <div class="pay-row">
+        {#if payerHandle}
           <span class="pay-handle mono-num">{payerHandle}</span>
           <button type="button" class="btn btn-sm" onclick={() => copyText(payerHandle, 'handle')}>
             <Icon name={copiedField === 'handle' ? 'check' : 'copy'} size={12} />
             <span>{copiedField === 'handle' ? 'Copied' : 'Copy'}</span>
           </button>
-        </div>
-      {/if}
-
-      <div class="pay-actions">
+        {/if}
         {#if payerMethod === 'venmo' && venmoUrl}
-          <a href={venmoUrl} class="btn btn-sm pay-open" rel="noopener noreferrer">
+          <a href={venmoUrl} class="btn btn-sm" rel="noopener noreferrer">
             <span>Open Venmo</span>
             <Icon name="arrow-right" size={12} />
           </a>
         {:else if payerMethod === 'cashapp' && cashAppUrl}
-          <a href={cashAppUrl} target="_blank" class="btn btn-sm pay-open" rel="noopener noreferrer">
+          <a href={cashAppUrl} target="_blank" class="btn btn-sm" rel="noopener noreferrer">
             <span>Open Cash App</span>
             <Icon name="arrow-right" size={12} />
           </a>
@@ -220,11 +217,11 @@
             <span>{copiedField === 'memo' ? 'Memo copied' : 'Copy memo'}</span>
           </button>
         {/if}
-
-        {#if !isUsdCurrency && (payerMethod === 'venmo' || payerMethod === 'cashapp')}
-          <span class="pay-note">Enter {formattedRemaining} manually in {payerMethodLabel}</span>
-        {/if}
       </div>
+
+      {#if !isUsdCurrency && (payerMethod === 'venmo' || payerMethod === 'cashapp')}
+        <p class="pay-note">Enter {formattedRemaining} manually in {payerMethodLabel}</p>
+      {/if}
     </div>
   {/if}
 
@@ -503,10 +500,10 @@
   .pay-drawer {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     max-width: 400px;
-    margin: 0 auto 12px;
-    padding: 12px;
+    margin: 0 auto 10px;
+    padding: 4px 10px 10px 12px;
     border-radius: var(--radius-lg);
     background: var(--bg-canvas);
     box-shadow: var(--shadow-sm);
@@ -529,42 +526,34 @@
     place-items: center;
     width: 44px;
     height: 44px;
-    margin: -10px -8px -10px 0;
+    margin-right: -8px;
     border-radius: var(--radius-full);
     color: var(--ink-secondary);
   }
 
-  .pay-handle-row {
+  .pay-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    min-height: 46px;
-    padding: 6px 6px 6px 10px;
-    border-radius: var(--radius-md);
-    background: var(--bg-sidebar);
+    min-width: 0;
   }
 
   .pay-handle {
+    flex: 1;
+    min-width: 0;
     font-size: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .pay-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .pay-actions :global(.btn),
-  .pay-handle-row :global(.btn) {
-    min-height: 40px;
+  .pay-row :global(.btn) {
+    flex-shrink: 0;
+    min-height: 44px;
   }
 
   .pay-note {
+    margin: 0;
     font-size: 12px;
     color: var(--ink-secondary);
   }
