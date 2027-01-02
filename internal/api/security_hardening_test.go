@@ -791,31 +791,44 @@ func TestHardeningB1_F20_PerUserAndGlobalDailyScanLimiters(t *testing.T) {
 	}
 }
 
-// Preview images are unauthenticated and cost a DB lookup plus a render, so they are rate limited
-// per client IP, while the generic image (a fixed, cached file) and other clients are not affected.
-func TestSecurityHardening_LinkPreviewImagesAreRateLimited(t *testing.T) {
-	st, err := store.Open(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	h := NewRouter(st, config.Config{AppEnv: "test", BaseURL: "https://split.example.com"}, nil)
-
+// Preview lookups are unauthenticated and cost a DB query (plus a render for images), so pages
+// and images each have their own per-IP budget. A page past its budget still loads, with the
+// generic card, and never eats into the image budget; images past theirs get 429.
+func TestSecurityHardening_LinkPreviewLookupsAreRateLimited(t *testing.T) {
+	env := newLinkPreviewEnv(t)
 	get := func(target, ip string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
 		req.RemoteAddr = ip + ":1234"
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
+		env.handler.ServeHTTP(rec, req)
 		return rec
 	}
-	for i := 0; i < linkPreviewRateBurst; i++ {
-		if rec := get("/og/e/tok"+strconv.Itoa(i)+".png", "203.0.113.7"); rec.Code != http.StatusOK {
-			t.Fatalf("request %d: status %d", i, rec.Code)
+	const ip = "203.0.113.7"
+	page := "/e/" + env.shareToken
+	billImage := "https://split.example.com/og/e/" + env.shareToken + ".png"
+
+	for i := 0; i < linkPreviewPageRateBurst; i++ {
+		if got := metaContent(get(page, ip).Body.String(), "og:image"); got != billImage {
+			t.Fatalf("page %d: og:image = %q, want the bill's", i, got)
 		}
 	}
-	blocked := get("/og/join/another.png", "203.0.113.7")
+	limited := get(page, ip)
+	if limited.Code != http.StatusOK || metaContent(limited.Body.String(), "og:image") != "https://split.example.com/og/link.png" {
+		t.Fatalf("page past its budget: status %d, og:image %q, want 200 with the generic card",
+			limited.Code, metaContent(limited.Body.String(), "og:image"))
+	}
+	if got := metaContent(get(page, "198.51.100.9").Body.String(), "og:image"); got != billImage {
+		t.Fatalf("another client lost its page budget: og:image = %q", got)
+	}
+
+	for i := 0; i < linkPreviewImageRateBurst; i++ {
+		if rec := get("/og/e/tok"+strconv.Itoa(i)+".png", ip); rec.Code != http.StatusOK {
+			t.Fatalf("image %d after the page budget ran out: status %d", i, rec.Code)
+		}
+	}
+	blocked := get("/og/join/another.png", ip)
 	if blocked.Code != http.StatusTooManyRequests || blocked.Header().Get("Retry-After") == "" {
-		t.Fatalf("expected 429 with Retry-After after the burst, got %d", blocked.Code)
+		t.Fatalf("expected 429 with Retry-After after the image burst, got %d", blocked.Code)
 	}
 	if rec := get("/og/e/tok.png", "198.51.100.9"); rec.Code != http.StatusOK {
 		t.Fatalf("another client was limited: %d", rec.Code)

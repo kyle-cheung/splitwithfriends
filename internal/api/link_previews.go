@@ -21,14 +21,16 @@ import (
 // first name. Never amounts, other people's names or the token in visible text. The image URL
 // has to carry the token, so /og/ paths are redacted in logs and never cached by shared caches.
 const (
-	linkPreviewLookupTimeout = 2 * time.Second
-	linkPreviewRenderWait    = 5 * time.Second
-	linkPreviewMaxRenders    = 2
-	linkPreviewCacheBytes    = 8 << 20
-	linkPreviewMaxTokenLen   = 128
-	linkPreviewMaxTitleRunes = 200
-	linkPreviewRatePerSec    = 30.0 / 60.0 // 30 images/min sustained per IP
-	linkPreviewRateBurst     = 30
+	linkPreviewLookupTimeout   = 2 * time.Second
+	linkPreviewRenderWait      = 5 * time.Second
+	linkPreviewMaxRenders      = 2
+	linkPreviewCacheBytes      = 8 << 20
+	linkPreviewMaxTokenLen     = 128
+	linkPreviewMaxTitleRunes   = 200
+	linkPreviewImageRatePerSec = 30.0 / 60.0 // 30 images/min sustained per IP
+	linkPreviewImageRateBurst  = 30
+	linkPreviewPageRatePerSec  = 60.0 / 60.0 // 60 page lookups/min sustained per IP
+	linkPreviewPageRateBurst   = 60
 
 	linkPreviewGenericImagePath = "/og/link.png"
 	linkPreviewBillImagePrefix  = "/og/e/"
@@ -53,7 +55,8 @@ type LinkPreviews struct {
 	store             linkPreviewStore // nil: every link gets the generic card
 	baseURL           string
 	renderer          *linkpreview.Renderer
-	limiter           *ipRateLimiter
+	imageLimiter      *ipRateLimiter
+	pageLimiter       *ipRateLimiter // separate, so loading pages never uses up the image budget
 	trustProxyHeaders string
 }
 
@@ -63,7 +66,8 @@ func NewLinkPreviews(st *store.Store, baseURL, trustProxyHeaders string) *LinkPr
 	p := &LinkPreviews{
 		baseURL:           baseURL,
 		renderer:          linkpreview.NewRenderer(linkPreviewMaxRenders, linkPreviewCacheBytes),
-		limiter:           newIPRateLimiter(linkPreviewRatePerSec, linkPreviewRateBurst),
+		imageLimiter:      newIPRateLimiter(linkPreviewImageRatePerSec, linkPreviewImageRateBurst),
+		pageLimiter:       newIPRateLimiter(linkPreviewPageRatePerSec, linkPreviewPageRateBurst),
 		trustProxyHeaders: trustProxyHeaders,
 	}
 	if st != nil {
@@ -171,7 +175,15 @@ func clipRunes(s string, n int) string {
 func (p *LinkPreviews) headTags(r *http.Request, cleanPath string) []byte {
 	origin := publicOrigin(p.baseURL, r)
 	kind, token := linkFromPath(cleanPath)
-	card, ok := p.lookup(r.Context(), kind, token)
+	var card linkpreview.Card
+	ok := false
+	// Only real lookups spend the page budget. Once it runs out the page still loads, with the
+	// generic card: a preview is never worth an error page.
+	if kind != linkpreview.Generic && validLinkToken(token) {
+		if allowed, _ := p.pageLimiter.allow(clientIPWithMode(r, p.trustProxyHeaders)); allowed {
+			card, ok = p.lookup(r.Context(), kind, token)
+		}
+	}
 
 	title, desc, alt, image := linkPreviewGenericTitle, linkPreviewGenericDesc, linkPreviewGenericAlt, origin+linkPreviewGenericImagePath
 	if ok {
@@ -221,7 +233,7 @@ func (p *LinkPreviews) serveGenericImage(w http.ResponseWriter, r *http.Request)
 // the same status and headers as a live one, so the response does not say which it was.
 func (p *LinkPreviews) serveLinkImage(kind linkpreview.Kind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if allowed, retryAfter := p.limiter.allow(clientIPWithMode(r, p.trustProxyHeaders)); !allowed {
+		if allowed, retryAfter := p.imageLimiter.allow(clientIPWithMode(r, p.trustProxyHeaders)); !allowed {
 			writeRateLimited(w, retryAfter)
 			return
 		}
